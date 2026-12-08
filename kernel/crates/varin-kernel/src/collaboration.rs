@@ -338,9 +338,6 @@ impl CollaborationTools {
                 ExecutionTarget::Delegated { operation_id, execution_id, .. } => {
                     handle.operation_id = operation_id; handle.execution_id = Some(execution_id);
                 }
-                ExecutionTarget::External { operation_id:Some(operation_id), turn_id, .. } => {
-                    handle.operation_id = operation_id; handle.execution_id = turn_id;
-                }
                 _ => return Err(error("This target is not a delegated execution")),
             }
         }
@@ -600,10 +597,6 @@ impl ToolExecutor for CollaborationTools {
             if call.name == collaboration::STATUS_TOOL {
                 if let Some(target) = handle.target.as_deref().filter(|target| !target.contains('/')) {
                     let db = self.catalog.lock().map_err(error)?;
-                    if db.resolve_external_agent(target).map_err(error)?.is_some() {
-                        db.capture_external_conversation_overview(&c.run_id,target).map_err(error)?;
-                        return Ok(());
-                    }
                     let thread = db.delegated_agent_thread(target).map_err(error)?;
                     let caller = db.run(&c.run_id).map_err(error)?.thread_id;
                     let read = db.capture_family_read(&caller,Some(&thread),None).map_err(error)?;
@@ -615,12 +608,9 @@ impl ToolExecutor for CollaborationTools {
             if handle.target.is_some() { return Ok(()); }
             if handle.reference.is_some() {
                 let db=self.catalog.lock().map_err(error)?;
-                if db.require_external_child_parent(&c.run_id,&handle.operation_id).map_err(error)?.is_none() {
-                    db.require_delegated_parent(&c.run_id,&handle.operation_id,handle.execution_id.as_deref().unwrap_or(&handle.operation_id)).map_err(error)?;
-                }
+                db.require_delegated_parent(&c.run_id,&handle.operation_id,handle.execution_id.as_deref().unwrap_or(&handle.operation_id)).map_err(error)?;
                 return Ok(());
             }
-            if self.catalog.lock().map_err(error)?.require_external_child_parent(&c.run_id,&handle.operation_id).map_err(error)?.is_some() { return Ok(()); }
             self.catalog
                 .lock()
                 .map_err(error)?
@@ -695,15 +685,6 @@ impl ToolExecutor for CollaborationTools {
             }
             if matches!(call.name.as_str(), collaboration::DISPATCH_TOOL | "code_retrieval") {
                 let input = DispatchInput::from_tool_call(&call.name, &call.arguments).map_err(error)?;
-                let existing_external = self.catalog.lock().map_err(error)?
-                    .require_external_child_parent(&c.run_id, &c.operation_id).map_err(error)?;
-                if let Some(existing) = existing_external {
-                    // Receipt replay cannot accept a changed task or attachment selection,
-                    // even when the external dispatch has already retired its live source.
-                    crate::attachment_tools::original_invocation(&self.catalog, c, call, false)?;
-                    if existing.parent_run_id != c.run_id { return Err(error("external dispatch origin changed")); }
-                    return accepted(&self.catalog,c,"preparing_external_agent");
-                }
                 // A replay after durable admission does not touch a now-retired source permit.
                 let existing = self
                     .catalog
@@ -769,14 +750,14 @@ impl ToolExecutor for CollaborationTools {
                     let handoff = self.binding.as_ref().filter(|_|!has_project).map(|binding| self.resources.child_source_handoff(binding,c,&delegation,false,cancel)
                         .and_then(|v| serde_json::from_value(v).map_err(error))).transpose()?;
                     let admission=(|| {
-                        let p = self.catalog.lock().map_err(error)?.prepare_external_child(c,&input,&selected,&preset,handoff).map_err(error)?;
-                        let (target, branch) = p.target();
+                        let p = self.catalog.lock().map_err(error)?.prepare_harness_child(c,&input,&selected,&preset,handoff).map_err(error)?;
                         let attachments = crate::attachment_tools::prepare(self.attachments.as_ref(), &self.catalog,
-                            c, call, target, branch, &input.attachments, cancel).map_err(staged("attachments"))?;
+                            c, call, &format!("thread:child:{}", c.operation_id), &format!("branch:child:{}", c.operation_id),
+                            &input.attachments, cancel).map_err(staged("attachments"))?;
                         let admitted = (|| {
-                            let p = p.with_attachments(attachments.attachments.clone()).load().map_err(error)?;
+                            let p = p.with_attachments(attachments.attachments.clone()).load_harness().map_err(error)?;
                             if cancel.is_cancelled(){return Err(error("External dispatch cancelled before acceptance"));}
-                            self.catalog.lock().map_err(error)?.accept_external_child(p).map_err(error)
+                            self.catalog.lock().map_err(error)?.accept_child_references(p).map_err(error)
                         })();
                         admitted.map_err(|mut failure| { attachments.release_failed(&self.catalog, &mut failure); failure })
                     })();
@@ -788,7 +769,7 @@ impl ToolExecutor for CollaborationTools {
                         }
                         return Err(failure);
                     }
-                    return accepted(&self.catalog,c,"preparing_external_agent");
+                    return accepted(&self.catalog,c,"preparing_child");
                 }
                 let mut attachments = crate::attachment_tools::prepare(self.attachments.as_ref(), &self.catalog,
                     c, call, &format!("thread:child:{}", c.operation_id), &format!("branch:child:{}", c.operation_id),
@@ -938,11 +919,6 @@ impl ToolExecutor for CollaborationTools {
             if call.name == collaboration::STATUS_TOOL {
                 if let Some(target) = original.target.as_deref().filter(|target| !target.contains('/')) {
                     let db = self.catalog.lock().map_err(error)?;
-                    if db.resolve_external_agent(target).map_err(error)?.is_some() {
-                        let read = db.capture_external_conversation_overview(&c.run_id,target).map_err(error)?;
-                        drop(db);
-                        return Ok(ToolCompletion::Result{outcome:Outcome::Succeeded,effect:Effect::None,content:read.load().map_err(error)?.into()});
-                    }
                     let thread = db.delegated_agent_thread(target).map_err(error)?;
                     let caller = db.run(&c.run_id).map_err(error)?.thread_id;
                     let read = db.capture_family_read(&caller,Some(&thread),None).map_err(error)?;
@@ -963,53 +939,6 @@ impl ToolExecutor for CollaborationTools {
             }
             let mut handle = self.resolve_handle(c, original, call.name != collaboration::STATUS_TOOL)?;
             let db = self.catalog.lock().map_err(error)?;
-            if let Some(child) = db.require_external_child_parent(&c.run_id,&handle.operation_id).map_err(error)? {
-                if handle.execution_id.as_ref().is_some_and(|id| child.turn_id.as_ref()!=Some(id)) { return Err(error("External executionId must identify this dispatch's actual turn")); }
-                drop(db);
-                if call.name == collaboration::WAIT_TOOL {
-                    let preparation = self.catalog.lock().map_err(error)?.prepare_external_child_wait(c,&handle.operation_id).map_err(error)?;
-                    let prepared = preparation.load().map_err(error)?;
-                    self.catalog.lock().map_err(error)?.register_external_child_wait(prepared).map_err(error)?;
-                    return accepted(&self.catalog,c,"awaiting_external_agent");
-                }
-                let read=self.catalog.lock().map_err(error)?.capture_external_child(&c.run_id,&handle.operation_id).map_err(error)?.ok_or_else(||error("External report disappeared"))?;
-                if handle.media.is_some() {return Err(error("This external report is text; open the external conversation to inspect its media"));}
-                let (_,reference,is_execution)=self.catalog.lock().map_err(error)?.external_child_model_reference(&child,&c.run_id).map_err(error)?;
-                let mut content=if call.name==collaboration::REPORT_TOOL {
-                    let first=child.report.as_ref().and_then(|report|report["items"].as_array()).and_then(|items|items.first()).and_then(|item|item["itemId"].as_str());
-                    read.report(handle.item_id.as_deref().or(first),handle.offset.unwrap_or(0),handle.max_bytes.unwrap_or(65536)).map_err(error)?
-                } else {read.status().map_err(error)?};
-                content["ref"]=json!(reference);
-                if call.name==collaboration::REPORT_TOOL {
-                    let mut next=handle.clone();next.target=None;next.reference=None;
-                    next.item_id=content["page"]["itemId"].as_str().map(str::to_owned);
-                    next.offset=content["page"]["next_offset"].as_u64().map(|offset|offset as usize);
-                    if next.offset.is_none() {
-                        next.item_id=child.report.as_ref().and_then(|report|report["items"].as_array()).and_then(|items|items.iter().position(|item|item["itemId"]==content["page"]["itemId"]).and_then(|index|items.get(index+1))).and_then(|item|item["itemId"].as_str()).map(str::to_owned);
-                        next.offset=Some(0);
-                    }
-                    if next.item_id.is_some() && !model_contract.preserve_original {
-                        let reference=self.catalog.lock().map_err(error)?.register_model_reference(ReferenceKind::Report,"child_report",&serde_json::to_value(next).map_err(error)?,&c.run_id).map_err(error)?;
-                        content["nextRead"]=json!({"tool":collaboration::REPORT_TOOL,"arguments":{"ref":reference}});
-                    }
-                }
-                let mut model=status_for_model(&content);
-                if !model_contract.report { model.as_object_mut().expect("status").remove("nextRead"); }
-                if !is_execution && model_contract.report {model["read"]=json!({"tool":collaboration::REPORT_TOOL,"arguments":{"ref":reference}});if model["nextRead"]["arguments"]["target"].is_string(){model["nextRead"]=model["read"].clone();}if let Some(object)=model.as_object_mut(){object.remove("executionRef");}}
-                if let Some(report)=model.get_mut("report").and_then(Value::as_object_mut) {
-                    report.remove("conversationId");report.remove("turnId");
-                    if let Some(Value::Array(items))=report.remove("items") {report.insert("parts".into(),json!(items.len()));}
-                }
-                let mut report_files:Vec<varin_runtime::catalog::attachments::Attachment>=serde_json::from_value(content.get("attachments").cloned().unwrap_or_else(||json!([]))).map_err(error)?;
-                self.catalog.lock().map_err(error)?.project_attachments(&mut report_files,&c.run_id).map_err(error)?;
-                if !report_files.is_empty(){model["attachments"]=json!(report_files.iter().map(|file|file.model_descriptor()).collect::<Vec<_>>());}
-                if let Some(object)=model.as_object_mut(){for key in ["operationId","conversationId"]{object.remove(key);}}
-                if let Some(page)=model.get_mut("page").and_then(Value::as_object_mut){page.remove("itemId");page.remove("next_offset");}
-                let mut output:varin_runtime::output::OutputBody=content.into();
-                if !model_contract.preserve_original { output.model_data=Some(model); }
-                output.parts.extend(report_files.into_iter().map(|attachment|varin_runtime::output::OutputPart::Attachment{attachment}));
-                return Ok(ToolCompletion::Result{outcome:Outcome::Succeeded,effect:Effect::None,content:output});
-            }
             let child = if handle.target.is_some() || handle.reference.is_some() {None}
                 else {Some(db.require_child_parent(&c.run_id,&handle.operation_id).map_err(error)?)};
             if let Some(child)=&child {handle.operation_id=child.operation_id.clone();}

@@ -534,7 +534,6 @@ pub enum FollowupToolInput {
         repeat: FollowupRepeat,
         thread_id: Option<String>,
         branch_id: Option<String>,
-        external_conversation_id: Option<String>,
         first_contact: Option<FirstContactPolicy>,
     },
     Backlog {
@@ -548,7 +547,6 @@ pub enum FollowupToolInput {
         object_id: String,
         thread_id: String,
         branch_id: String,
-        external_conversation_id: Option<String>,
     },
     Register {
         #[serde(default)]

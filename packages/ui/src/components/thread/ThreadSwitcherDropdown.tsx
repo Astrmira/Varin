@@ -4,7 +4,7 @@ import { useThreadStore } from '@/stores/useThreadStore';
 import { Icon } from '@/components/icon/Icon';
 import { AgentAvatar } from '@/components/ui/AgentAvatar';
 import { HarnessIcon } from './HarnessIcon';
-import { openConversationFromNavigation, useExternalAgentStore } from '@/stores/useExternalAgentStore';
+import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -90,9 +90,7 @@ export const ThreadSwitcherDropdown: React.FC<ThreadSwitcherDropdownProps> = ({
 }) => {
   const { t } = useI18n();
   const { activeSessions: sessions, attentionBySession } = useSidebarCatalog();
-  const nativeSelectedId = useThreadStore(state => state.selectedIdentity?.threadId ?? null);
-  const externalSelectedId = useExternalAgentStore(state => state.selectedId);
-  const currentSessionId = externalSelectedId ?? nativeSelectedId;
+  const currentSessionId = useThreadStore(state => state.selectedIdentity?.threadId ?? null);
   const pinnedIds = React.useMemo(() => new Set(sessions.filter(session => session.pinned).map(session => session.id)), [sessions]);
   const projects = useProjectsStore((state) => state.projects);
   const untitled = t('sessions.sidebar.session.untitled');
@@ -113,7 +111,7 @@ export const ThreadSwitcherDropdown: React.FC<ThreadSwitcherDropdownProps> = ({
 
   const select = React.useCallback(async (session: SessionSummary) => {
     try {
-      await openConversationFromNavigation({ directory: session.cwd, threadId: session.id });
+      await openThreadFromNavigation({ directory: session.cwd, threadId: session.id });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     }

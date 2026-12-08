@@ -61,26 +61,38 @@ pub struct ModelPresentation {
     pub request_id: String,
     pub provider_family: String,
     pub model_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
     pub context_tokens: Option<u64>,
     pub complete_input_tokens: Option<u64>,
     pub usage: crate::catalog::inference::InferenceUsage,
 }
 pub struct ModelPresentationRead {
     include_context: bool,
-    steps: Vec<ModelStep>, content: crate::content::ContentStore,
+    steps: Vec<ModelStep>, harness: Vec<ModelPresentation>, content: crate::content::ContentStore,
     _publication: crate::content::ContentPublication,
 }
 impl Catalog {
     /// The trusted history reader supplies IDs obtained from admitted assistant items.
     pub fn capture_model_presentations(&self, ids: &[String], include_context: bool) -> Result<ModelPresentationRead> {
         let publication = self.content.begin_read();
-        let steps = ids.iter().map(|id| record(&self.db, "model_steps", id)).collect::<Result<Vec<ModelStep>>>()?;
-        Ok(ModelPresentationRead { steps, include_context, content: self.content.clone(), _publication: publication })
+        let mut steps = Vec::new();
+        let mut harness = Vec::new();
+        for id in ids {
+            if let Some(presentation) = super::harness_threads::model_presentation(&self.db, id)? {
+                harness.push(presentation);
+            } else {
+                steps.push(record(&self.db, "model_steps", id)?);
+            }
+        }
+        Ok(ModelPresentationRead { steps, harness, include_context, content: self.content.clone(), _publication: publication })
     }
 }
 impl ModelPresentationRead {
     pub fn load(self, cancelled: &dyn Fn() -> bool) -> Result<Vec<ModelPresentation>> {
-        self.steps.into_iter().map(|step| {
+        let mut presentations = self.steps.into_iter().map(|step| {
             if cancelled() { return Err(RuntimeError::DispatchCancelled); }
             let bytes = self.content.load_bytes(&step.request, cancelled)?;
             let context = if self.include_context { Some(crate::context_composition::inspect(&serde_json::from_slice(&bytes)?, cancelled)?) } else { None };
@@ -89,12 +101,14 @@ impl ModelPresentationRead {
             let context_tokens = crate::providers::reported_context_tokens(&metadata.view.binding.provider_family, &usage);
             let complete_input_tokens = crate::providers::reported_input_tokens(&metadata.view.binding.provider_family, &usage);
             Ok(ModelPresentation { generation: step.generation, context, mcp_tools: metadata.view.binding.mcp_tools, request_id: step.id, provider_family: metadata.view.binding.provider_family,
-                model_id: metadata.view.binding.model, context_tokens, complete_input_tokens, usage: crate::catalog::inference::InferenceUsage {
+                model_id: metadata.view.binding.model, model_display_name: None, thinking_level: None, context_tokens, complete_input_tokens, usage: crate::catalog::inference::InferenceUsage {
                     measurement: usage.measurement, input_tokens: usage.input_tokens, output_tokens: usage.output_tokens,
                     cached_input_tokens: usage.cached_input_tokens, cache_write_tokens: usage.cache_write_tokens,
                     reasoning_tokens: usage.reasoning_tokens, pricing_version: usage.pricing_version,
                 } })
-        }).collect()
+        }).collect::<Result<Vec<_>>>()?;
+        presentations.extend(self.harness);
+        Ok(presentations)
     }
 }
 

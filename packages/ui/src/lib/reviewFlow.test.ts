@@ -37,6 +37,7 @@ function fixture() {
   const receipts = new Map<string, InputSubmitReceipt>(); const runs = new Map<string, Run>(); let sequence = 0;
   const submit = vi.fn(async (input: ThreadSubmit) => {
     const previous = receipts.get(input.key); if (previous) return previous;
+    if (!input.model) throw new Error('A native review needs its model selection');
     const view = views.get(input.threadId)!;
     const id = `run:${++sequence}`; const inputId = `input:${sequence}`;
     const run = ownerRun(input, id, 'generating'); run.configuration = { providerId: input.model.providerId, model: input.model.modelId };

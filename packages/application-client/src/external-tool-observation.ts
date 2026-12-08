@@ -8,7 +8,7 @@ const nativeCategories: Record<ExternalHarness, ReadonlyMap<string, ExternalTool
   claude: new Map([
     ['Read', 'read'], ['Grep', 'search'], ['Glob', 'search'], ['LS', 'search'],
     ['Edit', 'file_change'], ['MultiEdit', 'file_change'], ['Write', 'file_change'], ['NotebookEdit', 'file_change'],
-    ['Bash', 'command'], ['WebFetch', 'web'], ['WebSearch', 'web'], ['Task', 'agent'], ['Agent', 'agent'],
+    ['Bash', 'command'], ['PowerShell', 'command'], ['WebFetch', 'web'], ['WebSearch', 'web'], ['Task', 'agent'], ['Agent', 'agent'],
   ]),
   pi: new Map([
     ['read', 'read'], ['grep', 'search'], ['find', 'search'], ['ls', 'search'], ['edit', 'file_change'],
@@ -23,12 +23,9 @@ const nativeCategories: Record<ExternalHarness, ReadonlyMap<string, ExternalTool
   ]),
 };
 
-function toolInput(input: unknown, previous?: { raw: string; parser: PartialJson }) {
-  if (typeof input !== 'string' || !input.trimStart().startsWith('{')) return { input: object(input) };
-  const reusable = previous && input.startsWith(previous.raw) ? previous : undefined;
-  const parser = reusable?.parser ?? new PartialJson();
-  const offset = reusable?.raw.length ?? 0;
-  return { input: object(parser.feed(input.slice(offset))), continuation: { raw: input, parser } };
+function toolInput(input: unknown) {
+  return typeof input === 'string' && input.trimStart().startsWith('{')
+    ? object(new PartialJson().feed(input)) : object(input);
 }
 
 function externalToolObservation(harness: ExternalHarness, tool: ExternalToolObservation, input: Record<string, unknown>,
@@ -61,25 +58,68 @@ export function externalToolText(value: unknown): string {
 /** Read projection shared by timeline, export and approval. Inputs describe what
  * was proposed, so an overwrite with no old content has unknown removals. */
 export function presentExternalTool<T extends Pick<ExternalItem, 'tool' | 'blocks'>>(harness: ExternalHarness, item: T): T {
-  return projectTool(harness, item, toolInput(item.tool?.input).input);
+  return projectTool(harness, item, toolInput(item.tool?.input));
 }
 
-/** Retain the parser only while an observed item is streaming. Stable rows
- * reuse their projection across unrelated live deltas and virtual mounts. */
-export function createExternalToolProjector(harness: ExternalHarness) {
-  const rendered = new WeakMap<ExternalItem, ExternalItem>();
-  const streaming = new Map<string, { raw: string; parser: PartialJson }>();
-  return (item: ExternalItem) => {
-    if (!item.tool) return item;
-    const cached = rendered.get(item);
-    if (cached) return cached;
-    const { input, continuation } = toolInput(item.tool.input, streaming.get(item.id));
-    if (continuation && item.tool.status === 'running') streaming.set(item.id, continuation);
-    else streaming.delete(item.id);
-    const result = projectTool(harness, item, input);
-    rendered.set(item, result);
-    return result;
+/** Translate a harness tool to the conversation tool vocabulary. The original
+ * name and input remain evidence, including for unrecognized tools. */
+export function observeConversationTool(harness: ExternalHarness, item: Pick<ExternalItem, 'blocks' | 'tool'>, cwd?: string) {
+  const args = toolInput(item.tool?.input);
+  const projected = projectTool(harness, item, args);
+  const { tool, blocks } = projected;
+  if (!tool) return;
+  const relative = (path: string) => {
+    const root = cwd?.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!root) return path;
+    const candidate = path.replace(/\\/g, '/');
+    const windows = /^[A-Za-z]:\//.test(root) || root.startsWith('//');
+    const matches = (windows ? candidate.toLowerCase() : candidate).startsWith((windows ? root.toLowerCase() : root) + '/');
+    return matches ? candidate.slice(root.length + 1) : path;
   };
+  const path = tool.path ? relative(tool.path) : undefined;
+  const evidence = { name: tool.name, input: tool.input, output: tool.output, kind: tool.nativeKind, locations: tool.locations };
+  const output = externalToolText(tool.output);
+  const files = blocks?.filter(block => block.kind === 'file_patch' || block.kind === 'file_change');
+  const command = blocks?.find(block => block.kind === 'command');
+  const shape = (name: string, input: Record<string, unknown>, result: Record<string, unknown> = {}) =>
+    ({ name, input, result: { ...result, observation: evidence }, text: output, blocks });
+  if (harness === 'codex' && tool.name === 'mcpToolCall' && typeof args.server === 'string' && typeof args.tool === 'string') {
+    const payload = object(tool.output);
+    return shape('mcp__' + args.server + '__' + args.tool, { ...object(args.arguments), server: args.server, tool: args.tool }, {
+      structuredContent: payload.structuredContent,
+      isError: payload.isError,
+    });
+  }
+  switch (tool.category) {
+    case 'read': return shape('file_read', { path }, { path });
+    case 'search': {
+      const listing = tool.name === 'LS' || tool.name === 'ls';
+      const records = tool.locations?.map(location => ({ path: relative(location.path), data: { line: location.line } }));
+      return shape(listing ? 'file_list' : 'file_search', { query: tool.pattern, paths: path ? [path] : [] }, records ? { records } : {});
+    }
+    case 'file_change': {
+      const write = tool.name === 'Write' || tool.name === 'write';
+      const changes = files?.map(file => ({ ...file, path: relative(file.path),
+        ...(file.kind === 'file_patch' && file.previousPath ? { previousPath: relative(file.previousPath) } : {}) }));
+      return shape(write ? 'file_write' : 'file_edit', { path, ...(write && typeof (args.content ?? args.text) === 'string'
+        ? { content: args.content ?? args.text } : {}) },
+      { path, ...(changes?.length ? { fileDiffs: changes } : {}) });
+    }
+    case 'command': {
+      // Codex supplies the parsed command separately from the platform launch
+      // string, which can include a quoted executable and escaped arguments.
+      const actions = harness === 'codex' && Array.isArray(args.commandActions)
+        ? args.commandActions.map(action => string(object(action).command)).filter(Boolean) : [];
+      const shell = actions.length ? [...new Set(actions)].join('\n') : tool.command;
+      return shape('process_spawn', { command: shell }, {
+      ...(command?.exitCode === undefined ? {} : { snapshot: { status: 'exited', exitCode: command.exitCode } }),
+      ...(output ? { chunks: [{ text: output }] } : {}),
+      });
+    }
+    case 'web': return shape(tool.url ? 'webfetch' : 'websearch', tool.url ? { url: tool.url } : { query: tool.pattern });
+    // A harness's subagent is an observation. It has no Varin delegation Operation.
+    default: return shape(tool.name ? `harness.${tool.name}` : 'harness.tool', { input: tool.input ?? null });
+  }
 }
 
 function projectTool<T extends Pick<ExternalItem, 'tool' | 'blocks'>>(harness: ExternalHarness, item: T, input: Record<string, unknown>): T {

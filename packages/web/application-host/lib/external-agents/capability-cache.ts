@@ -7,10 +7,11 @@ export const capabilityConfiguration = (configuration: ExternalAgentConfiguratio
 
 /** Protocol metadata only: never authentication methods, credentials or transient errors. */
 export function cacheableCapabilities(capabilities: ExternalAgentCapabilities): ExternalAgentCapabilities {
-  const { resume, images, files, steering, models, current, modes, commands, configOptions, protocol, resumeMethods } = capabilities;
+  const { resume, images, files, steering, models, current, modes, modeKind, commands, configOptions, protocol, resumeMethods } = capabilities;
   return structuredClone({ resume, images, steering, models,
     ...(files ? { files } : {}), ...(current ? { current } : {}), ...(modes ? { modes } : {}),
     ...(commands ? { commands } : {}), ...(configOptions ? { configOptions } : {}),
+    ...(modeKind ? { modeKind } : {}),
     ...(protocol ? { protocol } : {}), ...(resumeMethods ? { resumeMethods } : {}),
   });
 }

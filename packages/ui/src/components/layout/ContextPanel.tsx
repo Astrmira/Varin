@@ -38,7 +38,7 @@ import { CONTEXT_SURFACES, availableContextSurfaces, getContextRailMode, getCont
 import { useFeatureFlagsStore } from '@/stores/useFeatureFlagsStore';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { isTerminalEventTarget } from '@/lib/terminalFocus';
-import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
+import { useExternalContextSnapshot } from './useExternalContextSnapshot';
 
 // The context panel itself is part of the desktop shell. Keep its optional
 // surfaces outside that eager graph; each remains mounted only while its tab
@@ -413,7 +413,7 @@ export const ContextPanel: React.FC<{
   const directoryKey = React.useMemo(() => normalizeDirectoryKey(effectiveDirectory), [effectiveDirectory]);
   const panelKey = layoutScope ?? directoryKey;
   const currentSessionId = useThreadStore(state => state.selectedIdentity);
-  const externalId = useExternalAgentStore(state => state.selectedId);
+  const { id: externalId } = useExternalContextSnapshot();
   const gitSessionDirectory = useProjectGit().directory ?? null;
   const gitDirectoryScopeKey = React.useMemo(() => {
     return contextPanelGitDirectoryScopeKey(currentSessionId ? threadComposerKey(useThreadStore.getState().hostKey, currentSessionId) : null, gitSessionDirectory);

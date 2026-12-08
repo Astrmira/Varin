@@ -76,7 +76,7 @@ impl Fixture {
             "acceptance precedes policy preparation"
         );
         assert!(
-            child.launch.policy_models.is_empty(),
+            child.launch.as_ref().unwrap().policy_models.is_empty(),
             "no parent planning inheritance"
         );
         let mut source = child.source.pin().unwrap().source.clone();
@@ -258,7 +258,7 @@ impl Fixture {
         assert!(
             child.source.pin().is_none()
                 && child.source.handoff().is_none()
-                && child.launch.source.is_none()
+                && child.launch.as_ref().unwrap().source.is_none()
         );
         let proposal = varin_runtime::catalog::context::ContextProposal {
             key: "source-free-context".into(),

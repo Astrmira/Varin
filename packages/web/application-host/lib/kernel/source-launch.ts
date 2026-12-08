@@ -107,7 +107,7 @@ export async function startRunFromSource(
   }, signal);
   const delegated = saved?.thread_kind === 'child' || saved?.thread_kind === 'code_retrieval';
   const child = delegated ? await runtime.childExecutionForRun(run.id, signal) : null;
-  const mcp = saved?.selection.mcp_binding ?? child?.launch.mcp_binding;
+  const mcp = saved?.selection.mcp_binding ?? child?.launch?.mcp_binding;
   const needsMcpWorkspace = Object.values(mcp?.provenance.servers ?? {}).some(server => server.owner.execution_scope === 'workspace');
   const authority = await admitRunSourceAuthority(kernel, runtime, selection, { ...options,
     allowMaterialization: needsMcpWorkspace || !child && !selection.environmentRunId });
@@ -137,6 +137,10 @@ export async function admitRunSourceAuthority(
   signal?.throwIfAborted();
   const run = await runtime.run(selection.runId, signal);
   const saved = await runtime.launch(run.id, signal);
+  const child = !saved || saved.thread_kind === 'child' ? await runtime.childExecutionForRun(run.id, signal) : null;
+  const delegatedHarness = !saved && child?.launch === null && child.receipt?.run_id === run.id;
+  const delegatedSource = delegatedHarness && (child.source?.kind === 'ready' || child.source?.kind === 'shared')
+    ? child.source.selection : undefined;
   const processView = options.purpose === 'process_view' && options.operationId
     ? await runtime.operation(options.operationId, signal) : undefined;
   if (processView && (processView.run_id !== run.id || processView.managed_process?.purpose.kind !== 'process_job')) {
@@ -144,7 +148,7 @@ export async function admitRunSourceAuthority(
   }
   const scriptOwner = options.purpose === 'script_environment' && options.operationId
     ? await runtime.operation(options.operationId, signal) : undefined;
-  const sourceSelection = options.fileInvocation?.source ?? processView?.resource_source ?? scriptOwner?.resource_source ?? saved?.selection.source;
+  const sourceSelection = options.fileInvocation?.source ?? processView?.resource_source ?? scriptOwner?.resource_source ?? saved?.selection.source ?? delegatedSource;
   if (!sourceSelection || !isDeepStrictEqual(sourceSelection.resource_owner, selection.resourceOwner) || sourceSelection.workspace_id !== selection.workspaceId
     || sourceSelection.execution_workspace_id !== selection.executionWorkspaceId
     || sourceSelection.mode !== selection.mode
@@ -156,9 +160,9 @@ export async function admitRunSourceAuthority(
     || sourceSelection.live_root?.rootId !== selection.liveRoot?.rootId
     || sourceSelection.live_root?.canonicalRoot !== selection.liveRoot?.canonicalRoot) throw new SourceAdmissionError('source_changed');
   const tools = [...new Set(selection.tools)];
-  if (!saved || (processView
+  if (!saved && !delegatedHarness || (processView
     ? tools.some(tool => tool !== 'process_read' && tool !== 'process_inspect')
-    : JSON.stringify([...tools].sort()) !== JSON.stringify(sourceToolSchemas(saved.selection).map(tool => tool.name).sort()))) throw new Error('Source authority cannot change the admitted tools');
+    : JSON.stringify([...tools].sort()) !== JSON.stringify(saved ? sourceToolSchemas(saved.selection).map(tool => tool.name).sort() : []))) throw new Error('Source authority cannot change the admitted tools');
   if (options.fileInvocation) {
     const operation = await runtime.operation(options.fileInvocation.operationId, signal);
     if (operation.run_id !== run.id || operation.phase !== 'running' || operation.cancel_requested || run.cancel_requested)
@@ -170,7 +174,6 @@ export async function admitRunSourceAuthority(
   }
   const resultOnly = options.purpose === 'result';
   if (resultOnly) {
-    const child = await runtime.childExecutionForRun(run.id, signal);
     if (!child || child.receipt?.run_id !== run.id || child.source?.kind !== 'ready'
       || !['settling', 'candidate', 'published'].includes(child.code_result.kind)
       || !['completed', 'failed', 'cancelled'].includes(run.state)) throw new Error('Fixed result authority requires the original stopped child settlement');
@@ -199,7 +202,7 @@ export async function admitRunSourceAuthority(
     const service = await runtime.managedSource(selection.resourceOwner, signal);
     const binding = await service.bind({ coordinatorHostId: runtime.coordinatorHostId,
       scope: { kind: 'run', threadId: run.thread_id, runId: run.id, epoch: run.epoch },
-      source: { ...selection, tools: options.fileInvocation && !isDeepStrictEqual(saved.selection.source, sourceSelection) ? [] : [...selection.tools] },
+      source: { ...selection, tools: options.fileInvocation && !isDeepStrictEqual(saved?.selection.source, sourceSelection) ? [] : [...selection.tools] },
       purpose: options.purpose ?? 'source', retention: options.fileInvocation ? 'caller' : options.retention ?? 'run',
       ...(options.allowMaterialization === false ? { deferMaterialization: true } : {}),
       ...(options.fileInvocation || options.operationId ? { operationId: options.fileInvocation?.operationId ?? options.operationId } : {}),
@@ -226,7 +229,6 @@ export async function admitRunSourceAuthority(
     } };
   }
   if (selection.mode !== 'live_root' && selection.mode!=='native_workspace') await runtime.admitSourceRegistration(selection, signal);
-  const child = saved.thread_kind === 'child' ? await runtime.childExecutionForRun(run.id, signal) : null;
   const writable = !child?.selected_profile.workbench || child.selected_profile.work_mode !== 'read_only';
   // Do not use old grants from the durable selection. Each Host lifetime issues its own permit.
   const grant = await kernel.issueGrant({
@@ -239,7 +241,7 @@ export async function admitRunSourceAuthority(
     capabilities: ['storage.read', ...(writable ? ['storage.write'] : []),
       ...(selection.mode === 'live_root' && runtime.deviceFileAccess !== false && !processView ? ['filesystem.device'] : []),
       ...(integration ? ['recovery'] : []),
-      ...(writable && (processView || scriptOwner || saved.selection.tools.some(tool => tool.requirements?.process)) ? ['process'] : [])],
+      ...(writable && (processView || scriptOwner || saved?.selection.tools.some(tool => tool.requirements?.process)) ? ['process'] : [])],
     pathScopes: [''],
   }, signal);
 

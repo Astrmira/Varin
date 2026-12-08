@@ -5,6 +5,7 @@ import {
   type ExternalItem,
   type ExternalInteractionResponse,
   type ExternalNativeActivity,
+  type ExternalPermissionDecision,
 } from '@varin/application-client';
 import type { HarnessConnection, HarnessSink, HarnessInput } from './adapter.js';
 import { assertSteeringContent, describeTurnExecution, HarnessSteeringRejected } from './adapter.js';
@@ -15,6 +16,35 @@ import { dedicatedOptions } from './dedicated-options.js';
 import { HarnessProtocolError, HarnessTransport, record, text, type RecordValue } from './transport.js';
 import { codexChildActivity, codexObservedItem, initializeCodex } from './codex-history.js';
 import { observedPlan } from './plan-content.js';
+const SERVICE_TIER = 'codex:service-tier';
+
+function serviceTierOption(model: RecordValue, current: string): ExternalAgentConfigOption | undefined {
+  if (!Array.isArray(model.serviceTiers)) return;
+  const tiers = model.serviceTiers.map(record).flatMap(tier => text(tier.id) && tier.id !== 'default'
+    ? [{ value: text(tier.id), name: text(tier.name) || text(tier.id) }] : []);
+  if (!tiers.length) return;
+  const fast = tiers.length === 1 && tiers[0]!.value === 'fast';
+  return { id: SERVICE_TIER, name: fast ? tiers[0]!.name : 'Service tier', category: 'model_config',
+    type: fast ? 'boolean' : 'select', currentValue: fast ? current === 'fast' : current,
+    options: [{ value: 'default', name: 'Standard' }, ...tiers] };
+}
+
+function approvalOption(decision: unknown, index: number) {
+  const native = record(decision);
+  let kind: ExternalPermissionDecision = 'select';
+  let label = typeof decision === 'string' ? decision : JSON.stringify(decision);
+  if (decision === 'accept') { kind = 'allow_once'; label = 'Allow once'; }
+  else if (decision === 'acceptForSession') { kind = 'allow_always'; label = 'Allow for this session'; }
+  else if (decision === 'decline') { kind = 'deny'; label = 'Deny'; }
+  else if (decision === 'cancel') { kind = 'deny'; label = 'Cancel'; }
+  else if (Object.hasOwn(native, 'acceptWithExecpolicyAmendment')) { kind = 'allow_always'; label = 'Allow with the proposed command rule'; }
+  else if (Object.hasOwn(native, 'applyNetworkPolicyAmendment')) {
+    const action = record(record(native.applyNetworkPolicyAmendment).network_policy_amendment).action;
+    if (action === 'allow') { kind = 'allow_always'; label = 'Apply the proposed network allow rule'; }
+    if (action === 'deny') { kind = 'deny'; label = 'Apply the proposed network deny rule'; }
+  }
+  return { id: typeof decision === 'string' ? decision : `decision:${index}`, label: label ?? 'Select', decision: kind };
+}
 
 async function readCodexCatalog(peer: HarnessTransport, method: 'model/list' | 'permissionProfile/list', params: RecordValue, data: unknown[]) {
   const catalog = method === 'model/list' ? 'model' : 'permission profile';
@@ -83,13 +113,14 @@ export async function connectCodex(
       : [];
   });
   const permissionOption: ExternalAgentConfigOption | undefined = profiles.length ? {
-    id: CODEX_PERMISSION_PROFILE_OPTION, name: 'Codex permissions', type: 'select',
+    id: CODEX_PERMISSION_PROFILE_OPTION, name: 'Codex permissions', purpose: 'permission', type: 'select',
     currentValue: activeCodexPermission(opened),
     options: profiles,
   } : undefined;
   const modes = (Array.isArray(modeCatalog.data) ? modeCatalog.data : []).map(record)
     .filter(preset => text(preset.mode) && text(preset.name));
   let lastAcceptedModel = text(opened.model);
+  let serviceTier = text(opened.serviceTier) || 'default';
   let reroutedModel: string | undefined;
   let settingsRevision = 0;
 
@@ -97,15 +128,16 @@ export async function connectCodex(
     modelData
       .map((value) => {
         const model = record(value);
+        const efforts = (Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : []).map(record);
+        const tier = serviceTierOption(model, serviceTier);
         return {
           id: text(model.model ?? model.id),
           name: text(model.displayName ?? model.model ?? model.id),
-          thinkingLevels: (Array.isArray(model.supportedReasoningEfforts)
-            ? model.supportedReasoningEfforts
-            : []
-          )
-            .map((value) => text(record(value).reasoningEffort))
-            .filter(Boolean),
+          ...(text(model.provider) ? { provider: text(model.provider) } : {}),
+          thinkingLevels: efforts.map(value => text(value.reasoningEffort)).filter(Boolean),
+          thinkingLabels: Object.fromEntries(efforts.flatMap(value => text(value.name) && text(value.reasoningEffort)
+            ? [[text(value.reasoningEffort), text(value.name)]] : [])),
+          ...(tier ? { configOptions: [tier] } : {}),
         };
       })
       .filter((value) => value.id);
@@ -244,6 +276,8 @@ export async function connectCodex(
         mode: text(record(settings.collaborationMode).mode) || undefined,
       };
       lastAcceptedModel = model;
+      serviceTier = text(settings.serviceTier) || 'default';
+      capabilities.models = models();
       if (permissionOption) permissionOption.currentValue = activeCodexPermission(settings);
       settingsRevision++;
       for (const listener of changed) listener();
@@ -447,8 +481,8 @@ export async function connectCodex(
               title: text(params.reason) || 'Codex requests additional permissions for this turn',
               detail: JSON.stringify({ cwd: params.cwd, permissions }, null, 2),
               options: [
-                { id: 'grant', label: 'Grant the displayed permissions for this turn' },
-                { id: 'deny', label: 'Deny' },
+                { id: 'grant', label: 'Grant the displayed permissions for this turn', decision: 'allow_once' },
+                { id: 'deny', label: 'Deny', decision: 'deny' },
               ],
             },
             signal,
@@ -477,11 +511,7 @@ export async function connectCodex(
         const allowed: unknown[] = Array.isArray(params.availableDecisions)
           ? params.availableDecisions
           : ['accept', 'acceptForSession', 'decline', 'cancel'];
-        const decisions = allowed.map((decision, index) => ({
-          id: typeof decision === 'string' ? decision : `decision:${index}`,
-          label: typeof decision === 'string' ? decision : JSON.stringify(decision),
-          decision,
-        }));
+        const decisions = allowed.map(approvalOption);
         if (!decisions.length) throw new Error('Codex supplied no approval decisions');
         const itemId = text(params.itemId) || String(message.id);
         const preview: Omit<ExternalItem, 'turnId'> = items.get(itemId) ?? {
@@ -508,7 +538,7 @@ export async function connectCodex(
                 null,
                 2,
               ),
-              options: decisions.map(({ id, label }) => ({ id, label })),
+              options: decisions,
             },
             signal,
           )
@@ -518,9 +548,9 @@ export async function connectCodex(
           });
         if (answer.cancelled || signal.aborted || sink !== owner || settled)
           return { decision: 'cancel' };
-        const selected = decisions.find((value) => value.id === answer.optionId);
-        if (!selected) throw new Error('Unsupported Codex approval response');
-        return { decision: selected.decision };
+        const selected = decisions.findIndex(value => value.id === answer.optionId);
+        if (selected < 0) throw new Error('Unsupported Codex approval response');
+        return { decision: allowed[selected] };
       }
       throw new Error(`Codex callback is not supported: ${method}`);
     } finally {
@@ -563,13 +593,20 @@ export async function connectCodex(
       if (sink) throw new Error('Codex turn already active');
       if (input.control === 'compact' && tasks.size)
         throw new Error('Wait for Codex background tasks to finish before compacting');
-      const selected = dedicatedOptions(input, 'Codex', capabilities.modes);
+      const { [SERVICE_TIER]: requestedTier, ...config } = input.config ?? {};
+      const selected = dedicatedOptions({ ...input, config }, 'Codex', capabilities.modes);
       compaction = input.control === 'compact';
       const permission = input.permissionProfile;
       if (permission !== undefined && !profiles.some(profile => profile.value === permission))
         throw new Error('This Codex execution Host does not offer the selected permission profile');
       const preset = selected.mode ? modes.find(mode => mode.mode === selected.mode) : undefined;
       const modeModel = selected.model ?? (text(preset?.model) || capabilities.current?.model || lastAcceptedModel);
+      let turnTier: string | undefined;
+      if (requestedTier !== undefined) {
+        const tier = capabilities.models.find(model => model.id === modeModel)?.configOptions?.find(option => option.id === SERVICE_TIER);
+        turnTier = tier?.type === 'boolean' ? ({ true: 'fast', false: 'default' } as Record<string, string>)[requestedTier] : requestedTier;
+        if (!tier?.options.some(option => option.value === turnTier)) throw new Error('This Codex model does not offer the selected service tier');
+      }
       if (preset && !modeModel) throw new Error('Codex did not report a model for this collaboration mode');
       const collaborationMode = preset ? {
         mode: preset.mode,
@@ -621,6 +658,7 @@ export async function connectCodex(
         }
         const result = await peer.request('turn/start', {
           threadId: sessionId,
+          ...(turnTier === undefined ? {} : { serviceTierForTurn: turnTier }),
           ...(permission === undefined ? {} : { permissions: permission }),
           input: [
             { type: 'text', text: fileInputText(input) },

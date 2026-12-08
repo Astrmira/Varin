@@ -42,7 +42,6 @@ const liveNodeTools = new Set(['file_read', 'file_list', 'file_search', 'file_wr
 export interface ManagedSourceServiceOptions {
   liveSourceOnly?: boolean;
   prepareExternalLiveSource?: (workspaceId:string,executionWorkspaceId:string,conversationId:string,signal?:AbortSignal)=>Promise<import('../kernel/protocol.generated.js').LiveRoot>;
-  externalChildSource?: ReturnType<typeof import('../external-agents/managed-child-source.js').createManagedExternalChildSourceOwner>;
   projectManagement?: ReturnType<typeof import('../projects/managed-project-management.js').createManagedProjectManagementOwner>;
   externalProjectSource?: ReturnType<typeof import('../external-agents/managed-project-source.js').createManagedExternalProjectSourceOwner>;
   terminal?:ReturnType<typeof import('../terminal/managed-owner.js').createManagedTerminalOwner>;
@@ -343,11 +342,6 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
       if(authority.scope.kind!=='external'||authority.purpose!=='external_harness')throw new SourceAdmissionError('source_authority_denied');
       return managedExternalCapture(kernel,localScope(principal,input.coordinatorHostId,authority),input,signal);
     },
-    async externalChildSource(principal,input,signal){
-      if(input.action==='prepare')requireReadPrincipal(principal,input.coordinatorHostId);else requirePrincipal(principal,input.coordinatorHostId);
-      if(!options.externalChildSource)throw new SourceAdmissionError('source_unavailable');
-      return options.externalChildSource(principal,input,signal);
-    },
     async projectManagement(principal, input, signal) {
       requireReadPrincipal(principal, input.coordinatorHostId);
       if (!options.projectManagement) throw new SourceAdmissionError('source_unavailable');
@@ -406,9 +400,9 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
       const key = `${input.authorityId}:${input.resourceEpoch}:${input.processId}`;
       let files = externalFiles.get(key);
       if (!files) {
-        const conversationId = authority.scope.conversationId;
         files = createAcpFileAccess(async () => ({ client: kernel.scoped(kernel.sourceAuthorityGrant(authority)), workspaceId: authority.source.workspace_id,
-          rootId: authority.physicalRoot!.rootId, canonicalRoot: authority.physicalRoot!.canonicalRoot, conversationId }));
+          rootId: authority.physicalRoot!.rootId, canonicalRoot: authority.physicalRoot!.canonicalRoot,
+          sourceMode: authority.source.mode === "materialized" ? "materialized" : "live_root" }));
         externalFiles.set(key, files);
       }
       return files(input.input, signal);
@@ -817,7 +811,7 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
           // Preparation already registered the root. Binding checks Storage's
           // recorded physical identity without letting the Operation register another root.
           const registered = alternate ? root : await actor.fileRootRegister({ workspaceId: source.workspace_id, executionWorkspaceId: source.execution_workspace_id,
-            canonicalRoot: root.canonicalRoot }, signal);
+            canonicalRoot: handedPhysical?.canonicalRoot ?? root.canonicalRoot }, signal);
           if (registered.rootId !== root.rootId || typeof registered.canonicalRoot !== 'string'
             || normalizePathIdentity(registered.canonicalRoot) !== normalizePathIdentity(root.canonicalRoot)) throw new SourceAdmissionError('source_changed');
           physicalRoot = root;
@@ -1024,7 +1018,7 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
                 scope.source.environment_run_id ?? scope.scope.runId);
               const operationId = `source-materialize:${location.key}`;
               let materialized = await actor.getOperation(operationId, controller.signal);
-              const needsPhysical = ['binary_write', 'code_capture', 'code_apply', 'external_code_apply', 'integration', 'user_integration',
+              const needsPhysical = ['binary_write', 'code_capture', 'code_apply', 'integration', 'user_integration',
                 'package_capture', 'experiment_admit', 'experiment_capture', 'attachment_capture'].includes(operation.kind)
                 || operation.kind === 'language' && operation.query.method !== 'structure';
               if (needsPhysical && (!materialized || materialized.state !== 'committed')) {

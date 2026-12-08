@@ -132,6 +132,7 @@ export function projectChatTimelineBlocks(
   },
 ): ChatTimelineBlocks {
   const items: ChatTimelineBlock[] = [];
+  const headedRuns = new Set<string>();
   const groups = new Map<string, ChatTimelineBlockGroup>();
   const settledRuns = collapseCompletedWork ? completedRuns(projection.visibleEntries) : undefined;
   const inputs = new Map<string, number>();
@@ -165,7 +166,10 @@ export function projectChatTimelineBlocks(
     for (const entry of entries) aliases.set(entry.id, { runId, id });
     const base = { ownerId, group };
     const hasAssistant = entries.some(entry => entry.type === 'message' && entry.message.role === 'assistant') || liveId || !entries.length;
-    if (hasAssistant) add({ ...base, kind: 'chrome', id: `chrome:${id}` });
+    if (hasAssistant && !headedRuns.has(runId)) {
+      headedRuns.add(runId);
+      add({ ...base, kind: 'chrome', id: `chrome:${id}` });
+    }
     const settled = !dialogue || (inputs.get(runId) ?? 0) > 1 ? settledRuns?.get(runId) : undefined;
     if (settled && !liveId && runId !== activeRunId && runId !== projection.liveAssistant?.runId) {
       const work = projectCompletedWork(settled, showThinking, customIds, executions, projection.resultByCallId);

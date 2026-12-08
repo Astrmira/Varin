@@ -1,32 +1,34 @@
 /** External files cross the same snapshot/three-way merge journal as native peers. */
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from 'node:crypto';
-import { exchangeRemoteExternalCode } from './managed-code-exchange.js';
-import { isDeepStrictEqual } from 'node:util';
-import type { ExternalChild, LaunchSource } from '../kernel/protocol.generated.js';
+import { inspectRemoteOriginalExchange } from './managed-code-exchange.js';
+import type { ChildSourceHandoff, LaunchSource } from '../kernel/protocol.generated.js';
 import type { ToolInvocationAuthority } from '../kernel/tool-invocation.js';
 import {
-  acknowledgedCode,
-  captureCodeSelection,
   openCodeTarget,
   openExchangeScope,
   openFixedCodeSource,
   type CodeExchangeOwners,
   type CodeParticipant,
-  type CodeSelection,
   type ExchangeScope,
 } from '../kernel/code-exchange.js';
 import { savedSourceLaunch } from '../kernel/source-launch.js';
-import { mapSourcePath, sourcePathMap } from '../kernel/source-path-map.js';
-import { scopeSourcePathMap } from '../workspace/working-state/source-paths.js';
 import { integrationCompletion } from '../kernel/integration-tool-owner.js';
 import type { IntegrationPlanInput } from '../workspace/working-state/integration-coordinator.js';
 import type { ToolExecutionReceipt } from '../kernel/tool-bridge.js';
-import { UnconfirmedIntegrationCommitError } from '../recovery/durable-file-operation.js';
-import { normalizePathIdentity } from '../workspace/path-safety.js';
 import { record, text } from './transport.js';
 import type { WorkingResult } from '../workspace/working-state/types.js';
 
-export function externalCodeIntegration(caller:ToolInvocationAuthority,self:CodeParticipant,child:ExternalChild,
+export interface OriginalExchangeJournal {
+  operation_id: string;
+  dispatch_operation_id: string | null;
+  conversation_id: string;
+  parent_branch_id: string;
+  handoff: ChildSourceHandoff | null;
+  source: unknown;
+}
+
+export function externalCodeIntegration(caller:ToolInvocationAuthority,self:CodeParticipant,child:OriginalExchangeJournal,
   direction:'receive'|'send',externalSource:LaunchSource,result:WorkingResult,target:ExchangeScope,signal:AbortSignal):IntegrationPlanInput & {operationId:string} {
   if(!result.root)throw new Error('External exchange snapshot has no retained root');
   const sourceId=direction==='receive'?child.conversation_id:caller.threadId;
@@ -69,23 +71,20 @@ export function externalCodeIntegration(caller:ToolInvocationAuthority,self:Code
 
 }
 
-export async function exchangeExternalCode(
+export async function inspectOriginalExchange(
   owners: CodeExchangeOwners,
   caller: ToolInvocationAuthority,
   self: CodeParticipant,
-  child: ExternalChild,
+  child: OriginalExchangeJournal,
   direction: 'receive' | 'send',
-  files: CodeSelection[] | undefined,
+  result: WorkingResult,
   signal: AbortSignal,
-  options: { frozen?: WorkingResult; defer?: (result: WorkingResult) => Promise<ToolExecutionReceipt> } = {},
 ): Promise<ToolExecutionReceipt> {
   const savedSource=record(child.source);
   const externalSource=record(savedSource.executionSource??savedSource.nativeSource);
   if(self.source.resource_owner.kind==='managed_host'||record(externalSource.resource_owner).kind==='managed_host'
-    ||child.handoff?.source.resource_owner.kind==='managed_host') return exchangeRemoteExternalCode(owners,caller,self,child,direction,files,signal,options);
+    ||child.handoff?.source.resource_owner.kind==='managed_host') return inspectRemoteOriginalExchange(owners,caller,self,child,direction,result,signal);
   const opened: Array<{ release(): Promise<void> }> = [];
-  let integration: (IntegrationPlanInput & { operationId: string }) | undefined;
-  let dispatched = false;
   try {
     const saved = record(child.source),
       handoff = child.handoff,
@@ -105,43 +104,11 @@ export async function exchangeExternalCode(
       !isDeepStrictEqual(handoff.source.resource_owner, self.source.resource_owner)
     )
       throw new Error('These sources belong to different resource owners');
-    const toSelf = scopeSourcePathMap(
-      await sourcePathMap(
-        owners.runtime,
-        { runId: handoff.source_run_id ?? child.parent_run_id, source: handoff.source },
-        self,
-        signal,
-      ),
-      handoff.source_path ?? '',
-    );
-    const mapping = direction === 'receive' ? toSelf : { from: toSelf.to, to: toSelf.from };
-    if (files?.some((file) => !mapSourcePath(typeof file === 'string' ? file : file.path, mapping)))
-      throw new Error('A selected file is outside the receiving source');
     const own =
       self.source.mode === 'fixed_branch'
         ? await openFixedCodeSource(owners, caller, self.source, signal)
         : await openExchangeScope(owners, caller, self, signal);
     opened.push(own);
-    if (saved.kind === 'shared' && 'directory' in own) {
-      const a = normalizePathIdentity(cwd),
-        b = normalizePathIdentity(own.directory);
-      if (a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`))
-        return {
-          executor_stopped: true,
-          completion: {
-            kind: 'result',
-            outcome: 'succeeded',
-            effect: 'none',
-            content: {
-              data: {
-                status: 'shared_source',
-                message: 'Both Agents use the same writable source; changes already apply there.',
-              },
-              parts: [],
-            },
-          },
-        };
-    }
     const preparedBaseline=record(saved.baseline);
     const baseline = record(native.mode==='native_workspace'?record(preparedBaseline.pin).source:preparedBaseline.source);
     if (typeof baseline.branch_id !== 'string' || typeof baseline.revision !== 'number')
@@ -197,57 +164,10 @@ export async function exchangeExternalCode(
     opened.push(external);
     const target = direction === 'receive' ? own : external;
     if (!('directory' in target)) throw new Error('Resume this fixed source before receiving file changes');
-    const from = direction === 'receive' ? external : own;
-    const sourceId = direction === 'receive' ? child.conversation_id : caller.threadId;
-    const targetId = direction === 'receive' ? caller.threadId : child.conversation_id;
-    const acknowledged = await acknowledgedCode(from.store, sourceId, targetId);
-    const result = options.frozen ?? await captureCodeSelection({
-      ownerThreadId:caller.threadId,
-      store: from.store,
-      operationId: caller.operationId,
-      workspaceId: source.workspace_id,
-      ...('directory' in from
-        ? { directory: from.directory }
-        : { fixedSource: { branchId: self.source.branch_id!, revision: self.source.revision! } }),
-      ...(direction==='receive'&&source.mode==='native_workspace'?{nativeSource:source,nativeWorkspaces:owners.kernel.nativeWorkspaces}
-        :direction==='send'&&self.source.mode==='native_workspace'?{nativeSource:self.source,nativeWorkspaces:owners.kernel.nativeWorkspaces}:{}),
-      baselineBranchId: baseline.branch_id,
-      baselineRevision: baseline.revision,
-      mapping,
-      baselineMapping: direction === 'receive' ? { from: '', to: '' } : toSelf,
-      ...(files ? { files } : {}),
-      acknowledged,
-      signal,
-    });
-    if (!result.root) throw new Error('External exchange snapshot has no retained root');
-    if (options.defer) return await options.defer(result);
-    integration = externalCodeIntegration(caller,self,child,direction,source,result,target as ExchangeScope,signal);
-    dispatched = true;
-    const merged = await owners.coordinator.mergeResult(integration);
-    return integrationCompletion(merged);
-  } catch (error) {
-    if (dispatched && integration) {
-      const inspection = { ...integration };
-      delete inspection.signal;
-      const recovered = await owners.coordinator.inspectIntegration(inspection).catch(() => null);
-      if (recovered) return integrationCompletion(recovered);
-    }
-    return {
-      executor_stopped:
-        !dispatched || (error instanceof UnconfirmedIntegrationCommitError && error.executorStopped),
-      completion: {
-        kind: 'result',
-        outcome: dispatched ? 'indeterminate' : 'failed',
-        effect: dispatched ? 'unknown' : 'none',
-        content: {
-          data: {
-            code: 'external_code_exchange_failed',
-            message: error instanceof Error ? error.message : String(error),
-          },
-          parts: [],
-        },
-      },
-    };
+    const { signal: _signal, ...inspection } = externalCodeIntegration(caller, self, child, direction, source, result, target as ExchangeScope, signal);
+    const receipt = await owners.coordinator.inspectIntegration(inspection);
+    if (!receipt) throw new Error('The original file exchange has no confirmed result');
+    return integrationCompletion(receipt);
   } finally {
     for (const scope of opened.reverse())
       await scope.release().catch((error) => owners.onCleanupError(caller.operationId, error));

@@ -28,9 +28,13 @@ export function readUserQuestions(argumentsValue: unknown): UserQuestion[] {
     selection: 'single', required: true }] : [];
 }
 export function userQuestionAnswered(answer: QuestionAnswer | undefined): boolean {
-  return Boolean(answer && (answer.selectedOptionIds.length || answer.text.trim()));
+  return Boolean(answer && (answer.value !== undefined || answer.selectedOptionIds.length || answer.text.trim()));
 }
 export function userAnswerText(question: UserQuestion, answer: QuestionAnswer | undefined): string {
   if (!answer) return '';
+  if (answer.value !== undefined) {
+    const values = Array.isArray(answer.value) ? answer.value : [answer.value];
+    return values.map(value => question.options.find(option => option.id === value)?.label ?? String(value)).join(', ');
+  }
   return [...question.options.filter(option => answer.selectedOptionIds.includes(option.id)).map(option => option.label), answer.text].filter(Boolean).join('\n');
 }

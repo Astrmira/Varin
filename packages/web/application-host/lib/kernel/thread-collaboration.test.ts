@@ -314,7 +314,7 @@ it('failed preparation without a Run still releases the original handoff and unu
 
 it('keeps parent definitions and Host handoff after pre-MCP continueLaunch failure, then transfers only after saved child binding commits', async () => {
   const f = fixture();
-  f.child.launch.mcp_binding = { reference: 'parent-binding', generation: 1, tools: [], routes: {}, resources: {},
+  f.child.launch!.mcp_binding = { reference: 'parent-binding', generation: 1, tools: [], routes: {}, resources: {},
     provenance: { servers: { project: { definition_version: 'original-definition', resource_key: 'parent-resource',
       owner: { resource_owner: f.source.resource_owner, execution_scope: 'workspace',
         configuration: { agent_dir: '/b-agent', config_cwd: '/b-project', project_trusted: true },
@@ -329,8 +329,8 @@ it('keeps parent definitions and Host handoff after pre-MCP continueLaunch failu
     expect(f.child.resources_released).toBe(false);
     collaboration.stop();
     f.continueRun.mockImplementationOnce(async () => {
-      f.runtime.launch.mockResolvedValue({ selection: { ...f.child.launch, source: f.child.source!.kind === 'ready' ? f.child.source!.selection : null,
-        mcp_binding: { ...f.child.launch.mcp_binding!, reference: 'actual-child-binding' } } });
+      f.runtime.launch.mockResolvedValue({ selection: { ...f.child.launch!, source: f.child.source!.kind === 'ready' ? f.child.source!.selection : null,
+        mcp_binding: { ...f.child.launch!.mcp_binding!, reference: 'actual-child-binding' } } });
     });
     collaboration = f.open(); await collaboration.recover();
     await vi.waitFor(() => expect(f.trace).toContain('mcp-dependencies-released')); await tick();

@@ -147,11 +147,14 @@ impl Storage {
             {
                 return Err(denied("Private child source belongs to another Thread"));
             }
-            // An isolated child has its own deterministic native execution view.
-            // This is the same identity validated by the original Catalog receipt;
-            // fixed/shared sources continue to use the handoff execution workspace.
-            let execution_workspace = if p.source.mode == varin_runtime::SourceMode::NativeWorkspace {
-                varin_runtime::catalog::launches::native_execution_workspace_id(execution)
+            // A published native result keeps the child execution workspace when
+            // read at a fixed revision. Shared sources keep the handoff workspace.
+            let native_workspace = varin_runtime::catalog::launches::native_execution_workspace_id(execution);
+            let native_result_read = p.source.mode == varin_runtime::SourceMode::FixedBranch
+                && p.purpose == "read" && matches!(p.scope, SourceAuthorityScope::SourceRead { .. })
+                && p.source.execution_workspace_id == native_workspace;
+            let execution_workspace = if p.source.mode == varin_runtime::SourceMode::NativeWorkspace || native_result_read {
+                native_workspace
             } else {
                 handoff.source.execution_workspace_id.clone()
             };

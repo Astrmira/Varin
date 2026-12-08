@@ -75,7 +75,7 @@ impl Effect {
             "file.apply" => {
                 let params: KernelFileApplyParams = decode_params(method, value, persisted)?;
                 let mut address = EffectAddress::single(params.operation_id, params.workspace_id, params.root_id, params.path, params.lease_id);
-                address.journal = JournalBinding::from_wire(params.journal_binding, params.external_journal_binding, params.reservation_operation_id.as_deref())?;
+                address.journal = JournalBinding::from_wire(params.journal_binding, params.reservation_operation_id.as_deref())?;
                 address.reservation = params.reservation_operation_id;
                 address.document_revision = params.expected_revision;
                 let expected = match params.expected_json {
@@ -711,8 +711,7 @@ impl Storage {
         if address.document_revision.is_some() {
             let delete = matches!(effect, Effect::Apply { target: FileState::Missing, .. })
                 && value.get("expectedJson").is_none()
-                && value.get("journalBinding").is_none()
-                && value.get("externalJournalBinding").is_none();
+                && value.get("journalBinding").is_none();
             let rename = method == "file.rename" && value["targetMustBeMissing"] == true
                 && value.get("expectedFromJson").is_none() && value.get("expectedToJson").is_none();
             if !delete && !rename {

@@ -2,8 +2,6 @@ import { ConversationOrganizationDetails } from '@/components/conversation/Conve
 import { useWorkbenchProfileId } from '@/lib/workbench/profile-context';
 import { VARIN_WORKBENCH_BOT_PROFILE_ID } from '@varin/extension-contract';
 import React from 'react';
-import { ExternalDelegateList } from './ExternalDelegates';
-import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { pendingFollowup } from '@/lib/followupPresentation';
 import { getRuntimeEndpointGeneration, type ThreadIdentity, type ThreadSnapshot, type ThreadsAPI } from '@varin/application-client';
 import { Icon } from '@/components/icon/Icon';
@@ -67,7 +65,6 @@ export function ThreadOverview({ api, identity, sessionKey, snapshot, request, d
   const openMobileSurface = mobile?.openContextSurface;
   const openMobileDetail = mobile?.openConversationDetail;
   const botWorkbench = useWorkbenchProfileId() === VARIN_WORKBENCH_BOT_PROFILE_ID;
-  const externalChildren = useExternalAgentStore(state => state.children);
   const open = useWorkOverviewStore(state => state.bySession[sessionKey]?.overview ?? false);
   const compact = useWorkOverviewStore(state => state.bySession[sessionKey]?.compact ?? false);
   const disclosure = useWorkOverviewStore(state => state.setDisclosure);
@@ -82,14 +79,14 @@ export function ThreadOverview({ api, identity, sessionKey, snapshot, request, d
   const [plan, setPlan] = React.useState(emptyPlan);
   const [hasPlan, setHasPlan] = React.useState(false);
   const executionSource = snapshot?.launch?.selection.source;
-  const executionPath = workspacePath ?? executionSource?.live_root?.canonicalRoot;
+  const executionPath = snapshot?.thread.harness?.cwd ?? workspacePath ?? executionSource?.live_root?.canonicalRoot;
   const executionLabel = executionPath ? formatDirectoryName(executionPath) : executionSource ? t('bot.workspace.sourceFixed') : t('harness.overview.chatOnly');
   const run = snapshot?.activeRun ?? snapshot?.thread.branches.find(branch => branch.branch_id === identity.branchId)?.latest_run;
   const rows = React.useMemo(() => childTaskRows(snapshot?.children ?? [], snapshot?.childExecutions ?? [], snapshot?.childActivity), [snapshot?.children, snapshot?.childExecutions, snapshot?.childActivity]);
   const currentChildren = rows.filter(row => snapshot?.childDirectory ? snapshot.childDirectory.members.some(member => member.current && member.threadId === row.child.child_thread_id) : !childEnded(row.state));
   const runningChildren = currentChildren.filter(row => !childEnded(row.state));
   const failedChildren = currentChildren.filter(row => row.state === 'failed' || row.state === 'preparation_failed');
-  const hasChildren = Boolean(rows.length || snapshot?.childDirectory?.members.some(member => member.parentThreadId === identity.threadId) || externalChildren.some(c => c.parentThreadId === identity.threadId));
+  const hasChildren = Boolean(rows.length || snapshot?.childDirectory?.members.some(member => member.parentThreadId === identity.threadId));
   const products = useThreadProducts(api, identity, snapshot, open || compact);
   const { history: productHistory, loadEarlier } = products;
   const currentFiles = products.products.filter(item => item.kind === 'file' && item.runId === run?.id);
@@ -191,7 +188,7 @@ export function ThreadOverview({ api, identity, sessionKey, snapshot, request, d
       summaryView={detail === 'plan' ? undefined : { onInspect: () => show('plan') }} />}</div>
     {!detail && goal && <div className="thread-overview-section">{action('goals', 'target', goal.objective, <ChildState state={goal.state} />)}</div>}
     <section hidden={Boolean(detail && detail !== 'threads')} className="thread-overview-section">
-      {(hasChildren || detail === 'threads') && <>{!detail && <div className="thread-overview-section-heading typography-ui-label font-medium"><span>{t('harness.overview.threads')}</span>{runningChildren.length > 0 && <span className="typography-micro font-normal text-muted-foreground">{t('harness.overview.activeTasks', { count: runningChildren.length })}</span>}</div>}{childTasks}<ExternalDelegateList parentThreadId={identity.threadId} /></>}
+      {(hasChildren || detail === 'threads') && <>{!detail && <div className="thread-overview-section-heading typography-ui-label font-medium"><span>{t('harness.overview.threads')}</span>{runningChildren.length > 0 && <span className="typography-micro font-normal text-muted-foreground">{t('harness.overview.activeTasks', { count: runningChildren.length })}</span>}</div>}{childTasks}</>}
       {detail === 'threads' && details.threads}
     </section>
     <div hidden={Boolean(detail)}>

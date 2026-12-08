@@ -215,11 +215,13 @@ export interface ThreadSubmit extends ThreadIdentity, ContentReferenceInput {
   references?: ThreadObjectReference[];
   attachments?: import('@varin/protocol').AttachmentSelection[];
   attachmentImageReferences?: Record<string, number>;
-  model: ThreadModel;
+  model?: ThreadModel;
+  harnessOptions?: Pick<import('./external-agents.js').ExternalInput, 'model' | 'thinking' | 'mode' | 'permissionProfile' | 'config'>;
   agent?: ThreadAgentChoice;
   /** Omitted inherits the original/default source; null explicitly selects chat only. */
   source?: ThreadSource | null;
 }
+export type ThreadEnqueue = Omit<ThreadSubmit, 'expectedHead' | 'model' | 'agent' | 'source'> & { mode: InputMode };
 export interface ThreadHistoryPage {
   head: string | null;
   previous: string | null;
@@ -338,7 +340,6 @@ export interface ThreadMessagesAPI {
   feed(identity: ThreadIdentity, request: Omit<MessageFeedParams, 'threadId' | 'branchId'>, signal?: AbortSignal): Promise<MessageFeedPage>;
   send(identity: ThreadIdentity, request: Omit<MessageSendParams, 'senderThreadId' | 'senderBranchId' | 'preparedAttachments' | 'preparedAttachmentMedia' | 'imageReferences' | 'contentReferences' | 'contentReferenceOccurrences'> & ContentReferenceInput, signal?: AbortSignal): Promise<MessageReceipt>;
   /** Explicit user delivery from an external conversation into the selected native recipient. */
-  sendFromExternal?(conversationId: string, recipient: ThreadIdentity, request: Parameters<ThreadMessagesAPI['send']>[1], signal?: AbortSignal): Promise<MessageReceipt>;
   list(identity: ThreadIdentity, request: Omit<MessageListParams, 'threadId' | 'branchId'>, signal?: AbortSignal): Promise<MessagePage>;
   get(identity: ThreadIdentity, messageId: string, signal?: AbortSignal): Promise<MessageView>;
 }
@@ -366,6 +367,7 @@ export interface ThreadQueuedExchange {
   target: { threadId: string; name: string };
   files: string[];
   state: 'queued' | 'applying' | 'withdrawing' | 'needs_attention';
+  inspectOriginal?: boolean;
   afterCurrent: boolean;
 }
 export interface ThreadCollaborationAPI {
@@ -373,8 +375,6 @@ export interface ThreadCollaborationAPI {
   controlExchange(identity: ThreadIdentity, request: { operationId: string; expectedRevision: number; action: 'send_now' | 'cancel' | 'retry' }, signal?: AbortSignal): Promise<void>;
   dispatchCatalog(identity: ThreadIdentity, signal?: AbortSignal): Promise<import('./thread-dispatch.js').ThreadDispatchCatalog>;
   dispatch(input: import('./thread-dispatch.js').ThreadDispatchInput, signal?: AbortSignal): Promise<import('./thread-dispatch.js').ThreadDispatchReceipt>;
-  externalDispatchCatalog?(conversationId: string, signal?: AbortSignal): Promise<import('./thread-dispatch.js').ExternalUserDispatchCatalog>;
-  externalDispatch?(input: import('./thread-dispatch.js').ExternalUserDispatchInput, signal?: AbortSignal): Promise<import('./thread-dispatch.js').ExternalUserDispatchReceipt>;
   exchange(identity: ThreadIdentity, request: ThreadCodeExchangeRequest, signal?: AbortSignal): Promise<ThreadCodeExchange>;
   page?(identity: ThreadIdentity, options?: Omit<FamilyListParams,'callerThreadId'>, signal?:AbortSignal):Promise<ThreadChildPage>;
   integration(input: ThreadIntegrationCommand, signal?: AbortSignal): Promise<ThreadIntegrationState>;
@@ -512,6 +512,7 @@ export interface ThreadSnapshot {
   eventCursor: number;
   thread: ThreadSummary;
   activeRun: Run | null;
+  harnessReview?: boolean;
   /** Current model request observations, captured in the same Catalog view as the Run. */
   modelActivity?: {
     requestId: string;
@@ -690,7 +691,7 @@ export interface ThreadsAPI {
   cancelContext(identity: ThreadIdentity, runId: string): Promise<RunCancellationReceipt>;
   resumeContext(identity: ThreadIdentity, runId: string): Promise<void>;
   submit(input: ThreadSubmit, observation?: ThreadInputObservation): Promise<InputSubmitReceipt & { mode?: InputMode }>;
-  enqueue(input: ThreadIdentity & ContentReferenceInput & { key: string; text: string; images?: ImageAttachment[]; materials?: ThreadMaterialAttachment[]; attachments?: import('@varin/protocol').AttachmentSelection[]; attachmentImageReferences?: Record<string, number>; skills?: ThreadSkillSelection[]; references?: ThreadObjectReference[]; mode: InputMode; clientTime?: import('@varin/protocol').MessageTimeObservation }, observation?: ThreadInputObservation): Promise<InputReceipt>;
+  enqueue(input: ThreadEnqueue, observation?: ThreadInputObservation): Promise<InputReceipt>;
   dismissInboxRejection?(identity: ThreadIdentity, inboxId: string): Promise<{ ok: boolean }>;
   observeInbox?(inboxId: string, signal?: AbortSignal): Promise<InputSubmitReceipt | InputReceipt>;
   editInput(inputId: string, expectedRevision: number, text: string, images?: ImageAttachment[], skills?: ThreadSkillSelection[], quotes?: ContentReferenceInput): Promise<QueuedInput>;
@@ -729,7 +730,7 @@ export interface ThreadsAPI {
   extensionEffects?: ThreadExtensionEffectsAPI;
   retrievalTrace(operationId: string, cursor?: { headId: string; beforeId: string }, signal?: AbortSignal): Promise<ThreadRetrievalTrace>;
   retrievalFileTarget(operationId: string, itemId: string, path: string, signal?: AbortSignal): Promise<ThreadFileTarget>;
-  decidePermission(input: ThreadIdentity & { operationId: string; permissionId: string; decision: 'allow_once' | 'allow_always' | 'deny' }): Promise<Operation>;
+  decidePermission(input: ThreadIdentity & { operationId: string; permissionId: string; decision: import('./external-agents.js').ExternalPermissionDecision; optionId?: string }): Promise<Operation>;
   /** Original-owner requests and RPC-error URL choices remain readable after their Run ends. Pages omit original JSON evidence; read/respond return it. */
   listMcpInteractions(input: ThreadIdentity & Omit<McpInteractionListParams, 'threadId' | 'branchId'>, signal?: AbortSignal): Promise<McpInteractionPage>;
   readMcpInteraction(input: ThreadIdentity & McpInteractionReadParams, signal?: AbortSignal): Promise<McpInteractionView>;
@@ -740,6 +741,9 @@ export interface ThreadsAPI {
   reviewMcpSamplingOutput(input: ThreadIdentity & McpSamplingOutputReviewParams, signal?: AbortSignal): Promise<McpInteractionView>;
   answerQuestion(input: ThreadIdentity & { operationId: string; answers: import('@varin/protocol').QuestionAnswer[] }): Promise<Operation>;
   resume(runId: string, waitId: string): Promise<PolicyResumeReceipt>;
+  reconcileHarnessRun(runId: string, signal?: AbortSignal): Promise<{ reconciled: boolean }>;
+  openHarnessTerminal(identity: ThreadIdentity, key: string, mode: 'resume' | 'copy'): Promise<{ threadId: string; branchId: string; cwd: string; sessionId: string }>;
+  refreshHarnessHistory(identity: ThreadIdentity, signal?: AbortSignal): Promise<void>;
   retryPreparation(runId: string): Promise<void>;
   events(cursor: number): Promise<RuntimeEvent[]>;
   /** Reconnect from the last durable cursor; progress is presentation-only. */

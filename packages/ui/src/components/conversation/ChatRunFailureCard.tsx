@@ -5,14 +5,14 @@ import { Icon } from '@/components/icon/Icon';
 import { toast } from '@/components/ui';
 import { WorkButton, WorkCard } from './WorkProcessParts';
 
-export function ChatRunFailureCard({ message, detail, retry, label }: {
-  message: string; detail?: string; retry?(): void; label?: string;
+export function ChatRunFailureCard({ message, detail, retry, label, title, retryLabel }: {
+  message: string; detail?: string; retry?(): void; label?: string; title?: string; retryLabel?: string;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
-  return <WorkCard icon="error-warning" title={t('chat.workProcess.failed')} tone="error" label={label}
+  return <WorkCard icon="error-warning" title={title ?? t('chat.workProcess.failed')} tone="error" label={label}
     actions={<>
-      {retry && <WorkButton onClick={retry}><Icon name="restart" className="size-3.5" />{t('common.retry')}</WorkButton>}
+      {retry && <WorkButton onClick={retry}><Icon name="restart" className="size-3.5" />{retryLabel ?? t('common.retry')}</WorkButton>}
       {detail && <WorkButton aria-expanded={open} onClick={() => setOpen(!open)}>{t('chat.workProcess.failureDetails')}</WorkButton>}
       <WorkButton className="ms-auto" onClick={() => void copyTextToClipboard([message, detail].filter(Boolean).join('\n')).then(result => {
         if (!result.ok) toast.error(result.error);
@@ -23,7 +23,7 @@ export function ChatRunFailureCard({ message, detail, retry, label }: {
     </>}>
     <div className="work-card-body">
       <p role="alert" className="whitespace-pre-wrap">{message}</p>
-      <p className="mt-1 text-muted-foreground">{t('chat.workProcess.failureNext')}</p>
+      {!title && <p className="mt-1 text-muted-foreground">{t('chat.workProcess.failureNext')}</p>}
       {detail && open && <div className="work-raw"><pre>{detail}</pre></div>}
     </div>
   </WorkCard>;

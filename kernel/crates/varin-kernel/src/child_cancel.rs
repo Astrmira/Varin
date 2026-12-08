@@ -67,8 +67,6 @@ impl ToolExecutor for ChildCancel {
     fn authorize(&self, context: &ToolExecutionContext, call: &ToolCall, _: &ToolContract, cancel: &CancellationToken) -> Result<(), ExecutionError> {
         if cancel.is_cancelled() { return Err(ExecutionError::new("cancelled", "Child cancellation request was cancelled")); }
         if let Some(target) = input(call)?.target { self.resolve(context,&target,false)?; return Ok(()); }
-        if self.0.runtime.catalog().lock().map_err(|_|ExecutionError::new("catalog_unavailable","Catalog unavailable"))?
-            .require_external_child_parent(&context.run_id,&input(call)?.operation_id).map_err(|e|ExecutionError::new("child_cancel_target",e.to_string()))?.is_some() { return Ok(()); }
         self.0.runtime.catalog().lock().map_err(|_| ExecutionError::new("catalog_unavailable", "Catalog unavailable"))?
             .require_child_parent(&context.run_id, &input(call)?.operation_id)
             .map_err(|error| ExecutionError::new("child_cancel_target", error.to_string()))?;
@@ -82,24 +80,9 @@ impl ToolExecutor for ChildCancel {
                 let target = match selected.target {
                     ExecutionTarget::Delegated { execution_id, .. } => varin_runtime::catalog::dispatch::TreeCancelTarget::Execution {execution_id},
                     ExecutionTarget::Native { run_id, .. } => varin_runtime::catalog::dispatch::TreeCancelTarget::Run {run_id},
-                    ExecutionTarget::External {operation_id:Some(operation_id),..} => {
-                        let owner = self.0.runtime.catalog();
-                        let child = owner.lock().map_err(|_|ExecutionError::new("catalog_unavailable","Catalog unavailable"))?
-                            .cancel_external_child(&context.run_id,&operation_id).map_err(|e|ExecutionError::new("child_cancel_failed",e.to_string()))?;
-                        return Ok(json!({"ref":selected.reference,"state":child.state,"cancelRequested":true}));
-                    }
-                    _ => return Err(ExecutionError::new("child_cancel_target","No delegated execution selected")),
                 };
                 return self.0.admit_tree_cancel(target,None).map_err(|e|ExecutionError::new("child_cancel_failed",e.to_string()))
                     .map(|receipt|json!({"ref":selected.reference,"receipt":receipt}));
-            }
-            {
-                let owner=self.0.runtime.catalog();let mut db=owner.lock().map_err(|_|ExecutionError::new("catalog_unavailable","Catalog unavailable"))?;
-                let id=input(call)?.operation_id;
-                if db.require_external_child_parent(&context.run_id,&id).map_err(|e|ExecutionError::new("child_cancel_target",e.to_string()))?.is_some() {
-                    let child=db.cancel_external_child(&context.run_id,&id).map_err(|e|ExecutionError::new("child_cancel_failed",e.to_string()))?;
-                    return Ok(json!({"operationId":id,"conversationId":child.conversation_id,"cancelRequested":true}));
-                }
             }
             let child = self.0.runtime.catalog().lock().map_err(|_| ExecutionError::new("catalog_unavailable", "Catalog unavailable"))?
                 .require_child_parent(&context.run_id, &input(call)?.operation_id)

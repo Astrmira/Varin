@@ -166,7 +166,29 @@ struct MessageIntent {
     user_content: Option<Value>,
 }
 
+pub(super) fn migrate_command(
+    tx: &Transaction<'_>,
+    store: &crate::content::ContentStore,
+    key: &str,
+    receipt: MessageReceipt,
+    input: MessageInput,
+) -> Result<()> {
+    let intent = MessageIntent {
+        sender_thread_id: receipt.identity.sender_thread_id.clone(),
+        sender_branch_id: receipt.identity.sender_branch_id.clone(),
+        actor: receipt.identity.actor.clone(),
+        input,
+        delivery_data: None,
+        user_content: None,
+    };
+    let reference = store.save(&serde_json::to_value(intent)?)?;
+    tx.execute("INSERT INTO commands(id,intent,receipt) VALUES(?1,?2,?3)",
+        params![key, encode(&reference)?, encode(&receipt)?])?;
+    Ok(())
+}
+
 pub struct MessagePreparation {
+    harness_target: bool,
     report_receiver_tools: Option<Value>,
     report_model_read: Option<Value>,
     model_identity: Option<Value>,
@@ -187,6 +209,7 @@ pub struct MessagePreparation {
 pub struct PreparedMessage {
     attachments: Vec<super::attachments::Attachment>,
     next_run: bool,
+    configuration: Option<Value>,
     name: Option<String>,
     wait: Option<MessageWaitOptions>,
     key: String,
@@ -440,9 +463,6 @@ impl Catalog {
         invocation: Option<(ToolInvocationRead, ToolCall, ToolSchema)>,
         operation: Option<Operation>,
     ) -> Result<MessagePreparation> {
-        if input.executor_options.is_some() {
-            return Err(RuntimeError::Invalid("executorOptions applies only to an existing external conversation's next turn".into()));
-        }
         let previous: Option<(String, String)> = self
             .db
             .query_row(
@@ -491,6 +511,10 @@ impl Catalog {
                 "message command belongs to another sender".into(),
             ));
         }
+        let harness_target = harness_threads::binding(&self.db, &identity.target_thread_id)?.is_some();
+        if input.executor_options.is_some() && (!harness_target || identity.kind != MessageKind::Request) {
+            return Err(RuntimeError::Invalid("executorOptions requires a request to a harness-bound Thread".into()));
+        }
         let reference=self.message_reference(&identity.message_id,&identity.message_id)?;
         let sender=self.agent_identity(&identity.sender_thread_id)?;
         let recipient=self.agent_identity(&identity.target_thread_id)?;
@@ -499,6 +523,7 @@ impl Catalog {
             "recipient":format!("{} [{}]",recipient["name"].as_str().unwrap_or("Agent"),recipient["agentId"].as_str().unwrap_or("")),
             "senderBranchId":identity.sender_branch_id,"recipientBranchId":identity.target_branch_id,"kind":identity.kind,"replyTo":reply,"nextRead":{"tool":"read_thread","arguments":{"ref":reference}}});
         Ok(MessagePreparation {
+            harness_target,
             report_receiver_tools: None, report_model_read: None,
             model_identity: Some(model_identity),
             user_content: None,
@@ -654,6 +679,7 @@ impl Catalog {
                 identity: identity.clone(),
                 command_key: prepared.key.clone(),
                 activation,
+                configuration: prepared.configuration,
                 edited_intent: None,
             },
             activation: if identity.kind == MessageKind::Request {
@@ -952,7 +978,8 @@ impl MessagePreparation {
         };
         Ok(PreparedMessage {
             attachments: self.attachments,
-            next_run: self.input.after_current == Some(true) || self.input.source_agent.is_some(),
+            next_run: self.input.after_current == Some(true) || self.input.source_agent.is_some() || self.harness_target,
+            configuration: self.input.executor_options.as_ref().map(serde_json::to_value).transpose()?,
             name: self.input.name,
             wait: self.input.wait,
             key: self.key,

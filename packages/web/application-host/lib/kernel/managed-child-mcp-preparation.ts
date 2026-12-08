@@ -136,7 +136,7 @@ export function createManagedChildMcpPreparer(options: {
 
 /** Called by the original terminal child duty before resources_released, also after Host restart. */
 export async function releaseManagedChildDerivations(runtime: AgentRuntimeClient, child: DelegatedExecution, signal?: AbortSignal): Promise<void> {
-  if (!child.receipt || !child.launch.mcp_binding || !Object.values(child.launch.mcp_binding.provenance.servers)
+  if (!child.receipt || !child.launch?.mcp_binding || !Object.values(child.launch.mcp_binding.provenance.servers)
     .some(server => server.owner.resource_owner.kind === 'managed_host')) return;
   const launch = await runtime.launch(child.receipt.run_id, signal), source = launch?.selection.source;
   if (!source || source.resource_owner.kind !== 'managed_host') throw new Error('mcp_child_original_source_unavailable');

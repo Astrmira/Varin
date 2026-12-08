@@ -482,7 +482,6 @@ import type {
   EventTransportImport,
   PluginEventSource,
   FollowupEventDeliveryTarget,
-  FollowupExternalDelivery,
   FollowupFirstContactPolicy,
   FollowupOwner,
   FollowupEventTiming,
@@ -571,6 +570,7 @@ import type {
   DelegationModelCandidate,
   DelegationModelSelector,
   DelegationModelCatalog,
+  HarnessLaunch,
   ChildPrepareParams,
   ChildPreparationProgress,
   ChildProgressParams,
@@ -582,7 +582,6 @@ import type {
   ChildCapabilityFailure,
   ChildExecutor,
   ChildPreset,
-  ExternalChild,
   ProjectSourceSelection,
   ChildProjectSource,
   WorkbenchLocation,
@@ -1146,7 +1145,6 @@ export type {
   EventTransportImport,
   PluginEventSource,
   FollowupEventDeliveryTarget,
-  FollowupExternalDelivery,
   FollowupFirstContactPolicy,
   FollowupOwner,
   FollowupEventTiming,
@@ -1235,6 +1233,7 @@ export type {
   DelegationModelCandidate,
   DelegationModelSelector,
   DelegationModelCatalog,
+  HarnessLaunch,
   ChildPrepareParams,
   ChildPreparationProgress,
   ChildProgressParams,
@@ -1246,7 +1245,6 @@ export type {
   ChildCapabilityFailure,
   ChildExecutor,
   ChildPreset,
-  ExternalChild,
   ProjectSourceSelection,
   ChildProjectSource,
   WorkbenchLocation,
@@ -1905,13 +1903,13 @@ export interface OrganizationQuery { pageNodes?: boolean; kind?: 'containers' | 
 export interface OrganizationCommand { key: string; operation: OrganizationOperation }
 
 export type OrganizationOperation =
-  | { action: 'create'; id: string; kind: 'group' | 'project'; parentId: string | null; name?: string | null; icon?: string | null; color?: string | null; projectId?: string | null; parents: {containerId: string | null; childrenRevision: number}[]; before?: {kind: 'container' | 'native' | 'external'; id: string} | null }
+  | { action: 'create'; id: string; kind: 'group' | 'project'; parentId: string | null; name?: string | null; icon?: string | null; color?: string | null; projectId?: string | null; parents: {containerId: string | null; childrenRevision: number}[]; before?: {kind: 'container' | 'native'; id: string} | null }
   | { action: 'update'; id: string; expectedRevision: number; name?: string | null; icon?: string | null; color?: string | null }
-  | { action: 'move'; items: { object: {kind: 'container' | 'native' | 'external'; id: string}; expectedRevision: number; expectedParentId: string | null }[]; parentId: string | null; before?: {kind: 'container' | 'native' | 'external'; id: string} | null; parents: {containerId: string | null; childrenRevision: number}[] }
+  | { action: 'move'; items: { object: {kind: 'container' | 'native'; id: string}; expectedRevision: number; expectedParentId: string | null }[]; parentId: string | null; before?: {kind: 'container' | 'native'; id: string} | null; parents: {containerId: string | null; childrenRevision: number}[] }
   | { action: 'dissolve'; id: string; expectedRevision: number; parents: {containerId: string | null; childrenRevision: number}[] }
-  | { action: 'restore'; items: {object: {kind: 'container' | 'native' | 'external'; id: string}; expectedRevision: number; expectedParentId: string | null; parentId: string | null; before?: {kind: 'container' | 'native' | 'external'; id: string} | null; inherit: boolean}[]; parents: {containerId: string | null; childrenRevision: number}[] };
+  | { action: 'restore'; items: {object: {kind: 'container' | 'native'; id: string}; expectedRevision: number; expectedParentId: string | null; parentId: string | null; before?: {kind: 'container' | 'native'; id: string} | null; inherit: boolean}[]; parents: {containerId: string | null; childrenRevision: number}[] };
 
-export interface OrganizationInitialization { key: string; projects: {id: string}[]; positions: {conversation: {kind: 'native' | 'external'; id: string}; projectId: string | null}[] }
+export interface OrganizationInitialization { key: string; projects: {id: string}[]; positions: {conversation: {kind: 'native'; id: string}; projectId: string | null}[] }
 
 export interface OrganizationInvocationParams {
   runId: string;
@@ -1920,7 +1918,7 @@ export interface OrganizationInvocationParams {
   operationId: string;
 }
 
-export type OrganizationRef = { kind: 'native' | 'external'; id: string }
+export type OrganizationRef = { kind: 'native'; id: string }
 
 export interface OrganizationEntryParams {
   principalId: string | null;
@@ -2628,7 +2626,7 @@ export interface CodeExchangeQueueParams {
   threadId: string;
   branchId: string;
   afterCurrent: boolean;
-  externalOperationId?: string;
+  afterExecutionId?: string;
 }
 
 export interface CodeExchangeControlParams {
@@ -3465,15 +3463,8 @@ export interface KernelFileJournalBinding {
   beforeOwnerId?: string;
 }
 
-export interface KernelExternalFileJournalBinding {
-  conversationId: string;
-  turnId: string;
-  beforeOwnerId?: string;
-}
-
 export interface KernelFileApplyParams {
   journalBinding?: KernelFileJournalBinding;
-  externalJournalBinding?: KernelExternalFileJournalBinding;
   recoveryTextFormat?: KernelTextFormat;
   operationId: string;
   workspaceId: string;

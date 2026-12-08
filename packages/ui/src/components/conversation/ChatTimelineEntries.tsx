@@ -25,7 +25,7 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { renderTerminalOutput } from '@/components/chat/message/parts/toolOutput';
 import { getApplyPatchFileEntries } from '@/components/chat/message/parts/toolDiffUtils';
 import { getToolSummary, groupToolCalls } from '@/components/chat/message/parts/toolSummary';
-import { ConversationContext, ConversationPreviewContext, useOptionalConversationPresentation } from './ConversationContext';
+import { ConversationContext, ConversationPreviewContext, useOptionalConversationPresentation, useTimelinePresentation } from './ConversationContext';
 import { EntryExtras } from './EntryExtras';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
@@ -67,7 +67,7 @@ import { ChatMoreButton, ChatTextSource } from './ChatContextMenu';
 import { AssistantFileMarkdown } from '@/components/thread/ThreadFileMarkdown';
 import { ChatToolQuote, ChatToolQuoteGroup } from './ChatToolQuotes';
 import { ChatFileChangePreview, ChatFileChangePreviewScope } from './ChatFileChangePreview';
-import { createFileChangeProjector, fileChangePhase, fileChangeStreamLength, fileChangeTargets, isFileChangeTool, paceFileChangeCall, presentFileWrite, withFileChangePath } from './fileChangePreview';
+import { createFileChangeProjector, fileChangePhase, fileChangeStreamLength, fileChangeTargets, isFileChangeTool, observedFileChanges, paceFileChangeCall, presentFileWrite, withFileChangePath } from './fileChangePreview';
 import { useToolTargets } from './toolTargetContext';
 import { usePacedLength } from '@/components/chat/usePacedText';
 import { FileChangeTrayContext } from './fileChangeTray';
@@ -388,6 +388,7 @@ const ChatToolCardBody: React.FC<{
   const inFileTray = React.useContext(FileChangeTrayContext);
   const conversation = useOptionalConversationPresentation();
   const extensionRendered = preview ? undefined : renderFirstWorkbenchMatch(toolRenderers, { call, cwd, execution, result });
+  const presentation = useTimelinePresentation();
   // File changes stream at typing pace: the preview reads the arguments as far
   // as they are revealed, and keeps "generating" until the rest has drained.
   const changesFiles = extensionRendered === undefined && isFileChangeTool(call.name);
@@ -400,8 +401,9 @@ const ChatToolCardBody: React.FC<{
   const pacedCall = React.useMemo(() => changesFiles && pacedFile.revealing ? paceFileChangeCall(call, pacedFile.shown) : call,
     [call, changesFiles, pacedFile.revealing, pacedFile.shown]);
   const projectFileChanges = React.useMemo(createFileChangeProjector, []);
-  const fileChanges = React.useMemo(() => changesFiles ? projectFileChanges(withFileChangePath(pacedCall, observedPath), fileGenerating) : [],
-    [pacedCall, fileGenerating, changesFiles, observedPath, projectFileChanges]);
+  const fileChanges = React.useMemo(() => changesFiles
+    ? observedFileChanges(result, execution) ?? projectFileChanges(withFileChangePath(pacedCall, observedPath), fileGenerating) : [],
+    [pacedCall, fileGenerating, changesFiles, observedPath, projectFileChanges, result, execution]);
   const mutationPhase = isFileChangeTool(call.name) ? fileChangePhase(execution, result, generating) : undefined;
   const status = mutationPhase === 'failed' || mutationPhase === 'partial' ? 'error' : toolDisplayStatus(result, execution, generating);
   const transientOutput = execution?.result ?? execution?.partialResult;
@@ -508,7 +510,7 @@ const ChatToolCardBody: React.FC<{
     previewId={`${call.id}:${index}`} workLocation={workLocation}
     phase={fileChangePhase(execution, result, fileGenerating, file.path)}
     details={index === 0 ? specific.output : undefined}
-    onOpen={!file.path || file.operation === 'delete' || !conversation || fileGenerating ? undefined : () => void conversation.openFile(call.id, file.path)} />;
+    onOpen={!file.path || file.operation === 'delete' || !presentation || fileGenerating ? undefined : () => void presentation.openFile(call.id, file.path)} />;
   });
   // The folded row's tray shows only the cards; the tool row stays in the body.
   if (inFileTray) return <>{previews}</>;
@@ -565,7 +567,7 @@ const ChatToolCardBody: React.FC<{
   </ToolStepPresentation.Provider>;
 };
 
-const ChatToolCard: React.FC<React.ComponentProps<typeof ChatToolCardBody>> = props => (
+export const ChatToolCard: React.FC<React.ComponentProps<typeof ChatToolCardBody>> = props => (
   <ChatToolQuote call={props.call} executionById={props.executionById} execution={props.execution} result={props.result} generating={props.generating}>
     <ChatToolCardBody {...props} />
   </ChatToolQuote>
@@ -928,6 +930,7 @@ export const ChatTurnUserMessage: React.FC<{
 }) => {
   const { t } = useI18n();
   const plain = useUIStore(state => state.userMessageRenderingMode === 'plain');
+  const readAttachment = useTimelinePresentation()?.readAttachment;
   const messageId = entry?.id ?? `live-user:${message.timestamp}`;
   const transfer = React.useContext(MessageHandoffContext);
   const submissionKey = message.submissionKey ?? (entry && transfer?.previewEntryId === entry.id ? transfer.previewKey : undefined);
@@ -950,7 +953,7 @@ export const ChatTurnUserMessage: React.FC<{
   return (
     <article ref={userMessage} id={entry ? `conversation-entry-${entry.id}` : undefined} data-conversation-user-message data-conversation-message-role="user" data-conversation-entry-id={entry?.id} className="group/message ml-auto max-w-[85%]">
       {message.contentReferences?.length || message.contentReferenceOccurrences?.length
-        ? <ChatUserReferences message={message} messageId={messageId} plain={plain} bubbleClassName={bubble}>{pendingFiles}</ChatUserReferences>
+        ? <ChatUserReferences message={message} messageId={messageId} plain={plain} bubbleClassName={bubble} readAttachment={readAttachment}>{pendingFiles}</ChatUserReferences>
         : <div className={bubble} data-conversation-user-bubble><ChatCollapsibleUserContent><ChatUserContentView content={message.content} messageId={messageId} plain={plain} /></ChatCollapsibleUserContent>{pendingFiles}</div>}
       {status ? (
         <div

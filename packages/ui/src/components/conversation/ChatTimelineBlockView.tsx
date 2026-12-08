@@ -7,8 +7,9 @@ import { ChatDialogueBlock, ChatSortedActivityGroup, ChatTimelineEntryList, Chat
 import { ChatTurnAssistantChrome } from './ChatTurnAssistantChrome';
 import { WorkProcessHeading } from './WorkProcessParts';
 import { WorkRail } from './workProcessPresentation';
+import { ChatRunFailureCard } from './ChatRunFailureCard';
 import { toolDisplayStatus } from './toolInvocation';
-import { ConversationContext, useConversationPresentation } from './ConversationContext';
+import { ConversationContext, useRequiredTimelinePresentation } from './ConversationContext';
 import { projectTimelineRow } from './timelineRowProjection';
 import { useI18n } from '@/lib/i18n';
 import { pauseLoopsOffscreen } from '@/lib/motion/loops';
@@ -26,14 +27,14 @@ type BlockProps = Omit<ChatTimelineProps, 'entries' | 'liveAssistant' | 'liveUse
 };
 
 export const ChatTimelineBlockView = (props: Omit<BlockProps, 'projection'> & { projection: ChatTimelineProjection }) => {
-  const context = useConversationPresentation();
+  const context = useRequiredTimelinePresentation();
   const row = projectTimelineRow(props.block, props.projection, context);
   return <ConversationContext.Provider value={row.presentation}><TimelineRow {...props} projection={row.projection} /></ConversationContext.Provider>;
 };
 
 const TimelineRow = React.memo(({ block, projection, sorted, expanded, activityTransition, runActive, onExpandedChange, extensionPresentation, ...props }: BlockProps) => {
   if (import.meta.env.DEV) countUiWork('timeline.row.render');
-  const presentation = useConversationPresentation();
+  const presentation = useRequiredTimelinePresentation();
   const { t } = useI18n();
   const showThinking = useUIStore(state => state.showReasoningTraces);
   const toolExecutions = presentation.toolExecutions;
@@ -77,9 +78,10 @@ const TimelineRow = React.memo(({ block, projection, sorted, expanded, activityT
       projectedResultByCallId={projection.resultByCallId} part={block.kind === 'footer' ? 'footer' : 'body'} sortedPresentation={sortedPresentation} extensionPresentation={extensionPresentation} />;
   }
   // Rows above and below the viewport stay mounted; their loops pause until they scroll back in.
-  const body = <div ref={pauseLoopsOffscreen} className="chat-message-column conversation-block" data-conversation-block={bodyKind} data-turn-entry={block.id} data-turn-id={block.ownerId}
+  const failure = block.kind === 'footer' ? presentation.runFailure?.(group.runId) : undefined;
+  const body = <div ref={pauseLoopsOffscreen} className="chat-message-column conversation-block" data-conversation-block={bodyKind} data-turn-entry={block.id} data-turn-id={block.ownerId} data-conversation-run-id={group.runId}
     data-conversation-entry-id={block.kind === 'activity' ? block.sourceId : block.kind === 'work-part' && block.item.kind === 'entry' ? block.item.sourceId : undefined}
-    data-conversation-message-role={block.kind === 'chrome' || block.kind === 'activity' ? 'assistant' : undefined}>{content}</div>;
+    data-conversation-message-role={block.kind === 'chrome' || block.kind === 'activity' ? 'assistant' : undefined}>{content}{failure && <ChatRunFailureCard message={failure} />}</div>;
   return ordinaryActivity ? <motion.div initial={activityTransition === 'opening' ? { height: 0, opacity: 0 } : false}
     animate={activityTransition === 'closing' ? { height: 0, opacity: 0 } : { height: 'auto', opacity: 1 }}
     transition={{ duration: activityTransition ? .2 : 0, ease: [.22, 1, .36, 1] }}

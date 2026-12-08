@@ -8,7 +8,7 @@ import { createHostModelReferences, resolveFileReference, type FileReferenceTarg
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { attachmentMimeType, materialAttachmentRef, parseWebSourceCitation, parseAttachmentSelections, type Attachment, type AttachmentSelection } from '@varin/protocol';
-import type { ExternalConversation, ThreadIdentity } from '@varin/application-client';
+import type { ThreadIdentity } from '@varin/application-client';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { KernelClient, KernelScopedClient, KernelBlobReadSource } from './kernel-client.js';
 import type { KernelStorageContext } from './storage-adapter.js';
@@ -20,7 +20,7 @@ import { copyRangeContent, type FileContentReadOptions } from './file-content-tr
 import { withManagedAttachmentResult } from './managed-attachment-result.js';
 import { prepareManagedAttachmentPath } from './managed-attachment-path.js';
 import { resourceThreadSource } from './thread-context.js';
-import { beginMaterialActivity, createMaterialLifecycle } from '../materials/material-lifecycle.js';
+import { beginMaterialActivity } from '../materials/material-lifecycle.js';
 import { threadMaterialScope } from './material-storage.js';
 import { HarnessServiceError } from '../service-error.js';
 import { attachmentUploadIdentity, validateAttachmentFilename as filename, type AttachmentUpload } from './attachment-upload-identity.js';
@@ -45,7 +45,6 @@ export interface EventAttachmentCapture {
 export interface ExternalAttachmentCapture {
   filename: string; mimeType: string; byteLength: number; contentHash: string; chunks: AsyncIterable<Uint8Array>; readPage(offset: number, length: number, view?: FileContentReadOptions): Promise<KernelObjectSlice>; release(committed?: boolean): Promise<void>;
 }
-type ExternalIdentity = Pick<ExternalConversation, 'id' | 'parent'>;
 export interface AttachmentPreparationQuery {
   runId: string; origin: ToolOrigin; callId: string; resourceCheckpointId: string;
   request: { kind: 'attachment_prepare'; operationId: string; targetThreadId: string; targetBranchId?: string; attachments: AttachmentSelection[]; location?: string };
@@ -57,7 +56,6 @@ export function createThreadAttachments(options: {
 }) {
   let eventCapture: ((threadId: string, ref: string, signal?: AbortSignal) => Promise<EventAttachmentCapture>) | undefined;
   let absoluteCapture: ((identity: { threadId: string; operationId: string; ref: string; selectedPath: string }, signal?: AbortSignal) => Promise<ExternalAttachmentCapture>) | undefined;
-  let externalCapture: ((conversation: ExternalIdentity, key: string, path: string, signal?: AbortSignal) => Promise<ExternalAttachmentCapture>) | undefined;
   const inScope = <T>(scope: Scope, purpose: string, action: (context: KernelStorageContext) => Promise<T>) =>
     options.storage.withBranchStore(scope.workspaceId, purpose, (_store, context) => {
       if (!context?.client || !context.records) throw new HarnessServiceError('unavailable', 'Original attachment storage is unavailable');
@@ -70,7 +68,8 @@ export function createThreadAttachments(options: {
     ]);
     if (!allowDeleted && thread.deleted_at_ms != null) throw new HarnessServiceError('not-found', 'The attachment Thread has been deleted');
     if (!thread.branches.some(branch => branch.branch_id === identity.branchId)) throw new HarnessServiceError('forbidden', 'The attachment branch does not belong to this Thread');
-    return { workspaceId: threadMaterialScope(family.rootThreadId), threadId: identity.threadId };
+    const original = thread.harness ? await options.runtime.harnessThreadBinding(identity.threadId, signal) : null;
+    return { workspaceId: threadMaterialScope(original?.materialOwner ?? family.rootThreadId), threadId: identity.threadId };
   };
   const nativeActivity = async <T>(identity: ThreadIdentity, scope: Scope, action: () => Promise<T>, signal?: AbortSignal) => {
     const stopped = beginMaterialActivity(scope.workspaceId, scope.threadId);
@@ -80,12 +79,6 @@ export function createThreadAttachments(options: {
       signal?.throwIfAborted();
       return await action();
     } finally { stopped(); }
-  };
-  const externalScope = async (conversation: ExternalIdentity, signal?: AbortSignal, allowDeleted = false): Promise<Scope> => {
-    const parent = conversation.parent;
-    const scope = parent ? await scopeFor({ runtime: 'agent', threadId: parent.threadId, branchId: parent.branchId }, signal, allowDeleted)
-      : { workspaceId: threadMaterialScope(`external:${conversation.id}`) };
-    return { workspaceId: scope.workspaceId, threadId: conversation.id };
   };
   const stored = (record: NonNullable<RecordValue>): StoredAttachment => {
     let value: StoredAttachment;
@@ -492,7 +485,7 @@ export function createThreadAttachments(options: {
       finally { stopReading?.(); release(); await lifetime; }
     })() };
   };
-  const preparedPath = async (scope: Scope, ref: string, execution: { runId: string } | { externalConversationId: string }, signal?: AbortSignal) =>
+  const preparedPath = async (scope: Scope, ref: string, execution: { runId: string }, signal?: AbortSignal) =>
     inScope(scope, 'attachment-write', async context => {
       await capture(scope, { ref }, `path:${ref}`, 0, undefined, signal);
       const value = await accessible(context, scope, ref);
@@ -521,7 +514,8 @@ export function createThreadAttachments(options: {
         if (relation.child_thread_id !== edge.threadId || relation.child_branch_id !== edge.branchId) throw new HarnessServiceError('forbidden', 'The attachment context recipient does not match its original child relation');
         sender = relation.parent_thread_id;
       }
-      const root = plan.threads.find(thread => thread.threadId === edge.threadId)?.rootThreadId;
+      const recipient = plan.threads.find(thread => thread.threadId === edge.threadId);
+      const root = recipient?.materialOwner ?? recipient?.rootThreadId;
       if (!root || !sender) throw new HarnessServiceError('unavailable', 'The retained attachment lineage is unavailable');
       await prepare({ workspaceId: threadMaterialScope(root), threadId: sender }, edge.attachments.map(item => ({ ref: item.ref })),
         `${edge.holderKind}:${edge.holderId}`, edge.threadId, undefined, signal);
@@ -538,7 +532,6 @@ export function createThreadAttachments(options: {
     scope: scopeFor,
     bindEventAttachmentCapture(capture: NonNullable<typeof eventCapture>) { eventCapture = capture; },
     bindAbsolutePathCapture(capture: NonNullable<typeof absoluteCapture>) { absoluteCapture = capture; },
-    bindExternalPathCapture(capture: NonNullable<typeof externalCapture>) { externalCapture = capture; },
     async releaseUnpublished(identity: ThreadIdentity, operationId: string, targetThreadId: string, refs: readonly string[]) {
       await releaseUnpublished(await scopeFor(identity), operationId, targetThreadId, refs);
     },
@@ -573,6 +566,7 @@ export function createThreadAttachments(options: {
     async reconcilePreparations(plan: MaterialRetention, signal?: AbortSignal) {
       const retained = new Set(plan.attachments.flatMap(edge => edge.attachments.map(item => item.ref)));
       const roots = new Map(plan.threads.map(thread => [thread.rootThreadId, thread.threadId]));
+      for (const thread of plan.threads) if (thread.materialOwner) roots.set(thread.materialOwner, thread.threadId);
       let pending = false;
       for (const [root, threadId] of roots) await inScope({ workspaceId: threadMaterialScope(root), threadId }, 'attachment-write', async context => {
         const deliveries = await context.records.list({ recordType: ATTACHMENT_DELIVERY });
@@ -629,22 +623,6 @@ export function createThreadAttachments(options: {
       }
       return { attachments, attachmentAccess };
     },
-    async releaseExternal(conversation: ExternalIdentity) {
-      const scope = await externalScope(conversation, undefined, true);
-      // The caller has closed the actual harness process. Retire its cache copies
-      // before releasing recipient-owned edges; other recipients keep their bytes.
-      await inScope(scope, 'attachment-write', async context => {
-        for (const record of await context.records.list({ recordType: ATTACHMENT_FILE })) {
-          if (record.state === 'released') continue;
-          let value: StoredAttachment;
-          try { value = await accessible(context, scope, record.recordId); } catch { continue; }
-          await context.client.objectViewRelease({ workspaceId: scope.workspaceId,
-            viewId: `attachment-view:${digest([scope.threadId, value.attachment.ref, { externalConversationId: conversation.id }])}` });
-        }
-      });
-      const actorStorage: WorkspaceWorkingStateRootAccess = { withBranchStore: (workspaceId, purpose, consume, mode) => options.storage.withBranchStore(workspaceId, purpose, consume, mode, { threadId: scope.threadId }) };
-      await createMaterialLifecycle(actorStorage).releaseThreadMaterials(scope.workspaceId, scope.threadId);
-    },
     async upload(identity: ThreadIdentity, request: AttachmentUpload, source: AsyncIterable<Uint8Array>, signal?: AbortSignal) { const scope = await scopeFor(identity, signal); return nativeActivity(identity, scope, () => upload(scope, request, source, signal), signal); },
     async read(identity: ThreadIdentity, ref: string, signal?: AbortSignal) { if (ref.startsWith('file:')) { const selected = await resolveFileReference(references,ref,signal); if (selected.kind !== 'attachment') throw new HarnessServiceError('invalid-params','Read this file observation through its original source'); ref = selected.reference; } const scope = await scopeFor(identity, signal); return nativeActivity(identity, scope, () => read(scope, ref, signal), signal); },
     async prepare(identity: ThreadIdentity, selections: readonly AttachmentSelection[], operationId: string, targetThreadId = identity.threadId, signal?: AbortSignal, pendingChild = false) {
@@ -688,38 +666,6 @@ export function createThreadAttachments(options: {
       return preparedPath(scope, ref, { runId }, signal);
       }, signal);
     },
-    async prepareExternal(conversation: ExternalIdentity, key: string, selections: readonly AttachmentSelection[], signal?: AbortSignal) {
-      const scope = await externalScope(conversation, signal);
-      const resolved: AttachmentSelection[] = [];
-      for (const [index, selection] of (parseAttachmentSelections(selections) ?? []).entries()) {
-        if (typeof selection.ref === 'string') { resolved.push(selection); continue; }
-        const captureKey = digest([key, index]);
-        const ref = `attachment:${digest([scope.threadId, 'external-path', key, index])}`;
-        const cached = await inScope(scope, 'attachment-read', async context => {
-          const record = await context.records.get(ref); return record && record.state !== 'released' ? stored(record) : null;
-        });
-        if (cached) {
-          if (JSON.stringify(cached.selection) !== JSON.stringify(selection)) throw new HarnessServiceError('conflict', 'The external attachment retry changed its original path');
-          resolved.push({ ref }); continue;
-        }
-        if (!externalCapture) throw new HarnessServiceError('unavailable', 'This external Agent cannot capture its actual execution files');
-        const original = await externalCapture(conversation, captureKey, selection.path, signal);
-        let committed = false;
-        try {
-          await inScope(scope, 'attachment-write', async context => {
-            const object = original.contentHash.startsWith('ranges-') ? await copyRangeContent(context.client, original.contentHash, original.byteLength, original.readPage, signal, `external-capture:${ref}`)
-              : await context.client.putBlobStream(original.chunks, { operationId: `external-capture:${ref}`, byteLength: original.byteLength, expectedHash: original.contentHash }, signal);
-            await write(context, scope, { attachment: { ref, filename: filename(original.filename), mimeType: original.mimeType, byteLength: original.byteLength }, contentHash: object.hash, selection }, [object.ownerId]);
-          });
-          committed = true;
-        } finally { await original.release(committed); }
-        resolved.push({ ref });
-      }
-      return prepare(scope, resolved, `external:${key}`, conversation.id, undefined, signal);
-    },
-    async externalPath(conversation: ExternalIdentity, ref: string, signal?: AbortSignal) { return preparedPath(await externalScope(conversation, signal), ref, { externalConversationId: conversation.id }, signal); },
-    async readExternal(conversation: ExternalIdentity, ref: string, signal?: AbortSignal) { return read(await externalScope(conversation, signal), ref, signal); },
-    async uploadExternal(conversation: ExternalIdentity, request: AttachmentUpload, source: AsyncIterable<Uint8Array>, signal?: AbortSignal) { return upload(await externalScope(conversation, signal), request, source, signal); },
   };
 }
 export type ThreadAttachmentOwner = ReturnType<typeof createThreadAttachments>;

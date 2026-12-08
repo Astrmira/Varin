@@ -103,23 +103,23 @@ it.each([undefined,'different-branch','different-environment'] as const)(
     const result:WorkingResult={branchId:`code-exchange:${invocation.operationId}`,root:'retained-root',resultRevision:1,
       changedPaths:['parent-result.txt'],baseStates:{},pathStates:{},diffStats:{files:1,insertions:1,deletions:0},createdAt:'2026-11-11T00:00:00Z'};
     const receipt={status:'applied',changedFiles:['parent-result.txt'],effect:'confirmed',executorStopped:true};
-    const mergeResult=vi.fn(async()=>receipt),release=vi.fn(async()=>{});
+    const inspectIntegration=vi.fn(async()=>receipt),release=vi.fn(async()=>{});
     mocks.open.mockResolvedValue({store:{},directory:'/original-target',documentWorkspaceId:'original-document-workspace',workingStates:{},release} as unknown as ExchangeScope);
     const scope:ManagedSourceLocalScope={principal:{principalId:'paired',capabilities:['filesystem:write']},coordinatorHostId:'coordinator',authorityId:'original',resourceEpoch:'epoch',source,
       scope:{kind:'source_read',threadId:'external:child:dispatch',branchId:source.branch_id,key:'exchange'},
       physicalRoot:{hostId:'target',rootId:'native-root',canonicalRoot:'/original-target'},
       grant:{grantId:'original-reader',kernelEpoch:'epoch',hostGeneration:'generation',authorityInstanceId:null,workerId:null,workerGeneration:null,sessionId:null,
         threadId:'external:child:dispatch',runId:null,operationId:null,owningWorkspace:'workspace',executionWorkspace:'private-view',capabilities:['storage.read','storage.write'],pathScopes:[''],storageIdentity:'target-storage'}};
-    const service=createManagedCodeExchangeService({coordinator:{mergeResult}} as never);
-    const child={operation_id:'dispatch',dispatch_operation_id:null,conversation_id:'external:child:dispatch'} as import('./protocol.generated.js').ExternalChild;
+    const service=createManagedCodeExchangeService({coordinator:{inspectIntegration}} as never);
+    const child={operation_id:'dispatch',dispatch_operation_id:null,conversation_id:'external:child:dispatch'} as import('../external-agents/code-exchange.js').OriginalExchangeJournal;
     const self={branchId:'parent-branch',source} as import('./code-exchange.js').CodeParticipant;
     const expected={...externalSource,...(changed==='different-branch'?{branch_id:'another-branch'}:{}),
       ...(changed==='different-environment'?{environment_run_id:'different-original-view'}:{})};
-    const settled=service(scope,{kind:'external_code_apply',invocation,self,child,direction:'send',externalSource:expected,result},new AbortController().signal);
-    if(changed){await expect(settled).rejects.toThrow('External exchange original source changed');expect(mergeResult).not.toHaveBeenCalled();}
+    const settled=service(scope,{kind:'external_code_inspect',invocation,self,child,direction:'send',externalSource:expected,result},new AbortController().signal);
+    if(changed){await expect(settled).rejects.toThrow('External exchange original source changed');expect(inspectIntegration).not.toHaveBeenCalled();}
     else {
       await expect(settled).resolves.toBe(receipt);
-      expect(mergeResult).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({operationId:`integration:${invocation.operationId}`,
+      expect(inspectIntegration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({operationId:`integration:${invocation.operationId}`,
         operationBinding:expect.objectContaining({kind:'external_code_exchange',direction:'send',target:externalSource,
           targetThreadId:'external:child:dispatch',parentRunId:'parent-run'})}));
     }

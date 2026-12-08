@@ -339,54 +339,6 @@ fn exact_run_stop_does_not_cancel_parallel_or_future_work() {
     assert!(!db.run(&parallel.run_id).unwrap().cancel_requested);
 }
 #[test]
-fn external_admissions_get_stable_numbers_without_native_runs() {
-    let root = Fixture::new();
-    let mut db = root.open();
-    let call = |db: &mut Catalog, input: Value| {
-        let prepared = db
-            .prepare_external(serde_json::from_value(input).unwrap())
-            .load()
-            .unwrap();
-        db.execute_external(prepared).unwrap().load().unwrap()
-    };
-    call(
-        &mut db,
-        json!({"action":"create","key":"external","id":"external:a","configurationId":"codex","harness":"codex","title":"External","cwd":"/tmp"}),
-    );
-    let first = call(
-        &mut db,
-        json!({"action":"admit","id":"external:a","key":"one","input":{"text":"first"}}),
-    );
-    let second = call(
-        &mut db,
-        json!({"action":"admit","id":"external:a","key":"two","input":{"text":"second"}}),
-    );
-    let original = db
-        .execution_reference(first["id"].as_str().unwrap())
-        .unwrap();
-    assert_eq!(original.sequence, 1);
-    assert_eq!(
-        db.execution_reference(second["id"].as_str().unwrap())
-            .unwrap()
-            .sequence,
-        2
-    );
-    assert!(matches!(original.target, ExecutionTarget::External { .. }));
-    assert_eq!(
-        db.db
-            .query_row("SELECT count(*) FROM runs", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    drop(db);
-    let db = root.open();
-    assert_eq!(
-        db.resolve_execution_reference(&original.reference).unwrap(),
-        original
-    );
-}
-
-#[test]
 fn malformed_execution_high_water_is_rejected_without_rewriting_history() {
     let root = Fixture::new();
     let mut db = root.open();

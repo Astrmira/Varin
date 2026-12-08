@@ -321,6 +321,10 @@ pub enum ChildCodeResult {
     },
 }
 impl ChildCodeResult {
+    pub(super) fn original_baseline_missing(&self) -> bool {
+        matches!(self, Self::Unavailable { code, .. } if code == "original_workspace_baseline_missing")
+    }
+
     pub fn settled(&self) -> bool {
         matches!(
             self,
@@ -374,7 +378,7 @@ pub struct ChildTask {
     pub configuration_ref: Value,
     pub selected_profile_ref: Value,
     pub dispatch_context_ref: Value,
-    pub launch: launch_content::LaunchSelectionMetadata,
+    pub launch: Option<launch_content::LaunchSelectionMetadata>,
     pub source: ChildSource,
     pub code_result: ChildCodeResult,
     pub state: String,
@@ -589,7 +593,7 @@ impl Catalog {
         if !user_dispatch && prepared.project.is_none() && (!prepared.workbench || prepared.source_agent.is_some() || handoff.is_some()) {
             super::dispatch::validate_agent_source(&tx,&run,prepared.source_agent.as_deref(),handoff.as_ref(),op.resource_source.as_ref())?;
         }
-        if parent.selection.tool_schema_generation != child_launch.tool_schema_generation
+        if parent.selection.tool_schema_generation != prepared.tool_schema_generation
             || parent.selection.tools_ref != prepared.parent_tools_ref
         {
             return Err(RuntimeError::Conflict(
@@ -612,6 +616,9 @@ impl Catalog {
             "INSERT INTO branches(id,thread_id,head) VALUES(?1,?2,NULL)",
             params![child_branch_id, child_thread_id],
         )?;
+        if let Some(binding) = &prepared.harness {
+            super::harness_threads::insert_binding(&tx, &child_thread_id, &child_branch_id, run.principal_id.as_deref(), binding)?;
+        }
         let shared_physical=prepared.handoff.as_ref().is_some_and(|handoff| handoff.source.mode == SourceMode::Materialized
             || matches!(handoff.root,ChildSourceRoot::Physical{..} | ChildSourceRoot::Derived{..}));
         let source_absent = prepared.handoff.is_none() && prepared.project.is_none();
@@ -752,7 +759,7 @@ pub(super) fn pending_cancelled_observation(
         || !op.handed_off
         || op.waiting_on.as_deref() != Some(wait.id.as_str())
         || !matches!(&op.call_completion, Some(super::result_content::ToolCompletionMetadata::JobAccepted {
-            operation_id, phase, effect: Effect::None, lifetime: Lifetime::Thread, ..}) if operation_id == &op.id && phase == "awaiting_child")
+            operation_id, phase, effect: Effect::None, lifetime: Lifetime::Thread, ..}) if operation_id == &op.id && matches!(phase.as_str(), "awaiting_child" | "awaiting_external_agent"))
     {
         return Ok(false);
     }
@@ -931,6 +938,7 @@ impl Catalog {
         let execution = self.delegated_execution(operation_id)?;
         let ingress_id = match &execution.trigger {
             delegated::DelegatedTrigger::MessageRequest { message_id, .. } => Some(message_id),
+            delegated::DelegatedTrigger::UserContinuation { input_id, .. } => input_id.as_ref(),
             delegated::DelegatedTrigger::ComputerEvent { input_id, .. }
             | delegated::DelegatedTrigger::Followup { input_id, .. }
             | delegated::DelegatedTrigger::Calendar { input_id, .. } => Some(input_id),
@@ -945,6 +953,9 @@ impl Catalog {
             })
             .transpose()?;
         Ok(ChildPreparation {
+            harness_directory: None,
+            harness_private_source: None,
+            harness_prepared_launch: None,
             attachment_delivery: super::attachments::read(&self.db,"dispatch",&child.operation_id)?,
             dispatch_thread_role: self.pending_dispatch_role(&execution, &child.parent_thread_id)?,
             ingress,
@@ -1046,8 +1057,8 @@ pub(super) fn validate_lazy_dispatch(
         || execution.execution_id != execution.child_operation_id
         || !matches!(execution.source, Some(ChildSource::Absent))
         || execution.source_basis.is_some()
-        || execution.launch.source.is_some()
-        || execution.launch.lazy_work_location.as_ref() != Some(location)
+        || execution.launch.as_ref().is_some_and(|launch| launch.source.is_some())
+        || execution.launch.as_ref().and_then(|launch| launch.lazy_work_location.as_ref()) != Some(location)
         || execution.cancel_requested || execution.report.is_some()
         || relation.child_thread_id != thread || relation.child_branch_id != branch
         || relation.operation_id != execution.child_operation_id
@@ -1087,6 +1098,9 @@ pub struct ChildPreparation {
     epoch: u64,
     content: crate::content::ContentStore,
     publication: crate::content::ContentPublication,
+    harness_directory: Option<String>,
+    harness_private_source: Option<launches::SourceSelection>,
+    harness_prepared_launch: Option<harness_threads::HarnessLaunch>,
 }
 pub struct PreparedChild {
     operation_id: String,
@@ -1094,6 +1108,12 @@ pub struct PreparedChild {
     receipt: Option<Receipt>,
 }
 impl ChildPreparation {
+    pub fn with_harness_directory(mut self, directory: Option<String>, private_source: Option<launches::SourceSelection>, launch: Option<harness_threads::HarnessLaunch>) -> Self {
+        self.harness_directory = directory;
+        self.harness_private_source = private_source;
+        self.harness_prepared_launch = launch;
+        self
+    }
     pub fn with_workbench_directory(
         mut self,
         tools: Vec<crate::execution::ToolSchema>,
@@ -1137,6 +1157,9 @@ impl ChildPreparation {
             epoch,
             content,
             publication,
+            harness_directory,
+            harness_private_source,
+            harness_prepared_launch,
         } = self;
         if child.receipt.is_none() && expected_checkpoint != checkpoint {
             return Err(RuntimeError::Conflict(
@@ -1245,10 +1268,17 @@ impl ChildPreparation {
             } else { Value::String(input.task) }
         };
         let configuration = content.load(&child.configuration_ref)?;
-        let mut launch = child.launch.load_child_intent(&content)?;
+        let mut launch = child.launch.map(|launch| launch.load_child_intent(&content)).transpose()?;
+        if launch.is_none() && harness_directory.as_deref().is_none_or(str::is_empty) {
+            return Err(RuntimeError::Invalid("a harness child needs its prepared working directory".into()));
+        }
         let profile: super::dispatch::ChildSelectedProfile = serde_json::from_value(content.load(&child.selected_profile_ref)?)?;
-        launch.source = source;
+        let source_without_launch = if launch.is_none() { source.clone() } else { None };
+        if let Some(launch) = &mut launch {
+            launch.source = source;
+        }
         if let Some((tools, lazy)) = workbench_directory {
+            let launch = launch.as_mut().ok_or_else(|| RuntimeError::Invalid("Workbench tool selection requires Varin execution".into()))?;
             let workbench = profile.workbench.as_ref()
                 .ok_or_else(|| RuntimeError::Invalid("Workbench tools require a Workbench dispatch".into()))?;
             if lazy.as_ref().is_some_and(|location| {
@@ -1277,6 +1307,7 @@ impl ChildPreparation {
             Some(content.save_history(&serde_json::to_value(fact)?, &None)?)
         } else { None };
         let mut submission = submissions::PreparedSubmission::stage(submissions::SubmissionBody {
+            source_without_launch,
             input_id: None,
             model_attachments: None,
             inherited_context: if continuing { None } else { child.inherited_context.clone() },
@@ -1298,7 +1329,7 @@ impl ChildPreparation {
                 input,
                 configuration,
             },
-            launch: Some(launch),
+            launch,
             inherit_source: false,
             initial: Some(proposal),
             current: if continuing { current } else { None },
@@ -1330,6 +1361,9 @@ impl ChildPreparation {
             publication,
         })?;
         submission.workbench_child = profile.workbench.is_some();
+        submission.harness_directory = harness_directory;
+        submission.harness_private_source = harness_private_source;
+        submission.harness_prepared_launch = harness_prepared_launch;
         if let Some(fact) = source_fact { submission.environment.push(fact); }
         Ok(PreparedChild {
             operation_id,
@@ -1418,14 +1452,40 @@ pub(super) fn publish_submission(
     tx: &Transaction<'_>,
     execution_id: &str,
     receipt: &Receipt,
+    harness_directory: Option<&str>,
+    harness_private_source: Option<&launches::SourceSelection>,
+    harness_prepared_launch: Option<&harness_threads::HarnessLaunch>,
 ) -> Result<()> {
     let mut execution = delegated::execution(tx, execution_id)?;
     execution.receipt = Some(receipt.clone());
     execution.revision += 1;
     delegated::write_execution(tx, &execution)?;
-    let mut launch: launch_content::LaunchMetadata = record(tx, "run_launches", &receipt.run_id)?;
-    launch.policy_target = execution.policy_target;
-    put(tx, "run_launches", &receipt.run_id, &launch)?;
+    if let Some(mut launch) = optional_record::<launch_content::LaunchMetadata>(tx, "run_launches", &receipt.run_id)? {
+        launch.policy_target = execution.policy_target;
+        put(tx, "run_launches", &receipt.run_id, &launch)?;
+    }
+    if let Some(directory) = harness_directory {
+        let mut binding = harness_threads::binding(tx, &receipt.thread_id)?
+            .ok_or_else(|| RuntimeError::Invalid("missing delegated harness binding".into()))?;
+        binding.cwd = directory.into();
+        binding.source = match (&execution.source, harness_private_source) {
+            (Some(ChildSource::Ready { selection, .. } | ChildSource::Shared { selection, .. }), None) => Some(selection.clone()),
+            (Some(ChildSource::Absent), Some(source)) => {
+                source.validate()?;
+                if source.mode != SourceMode::LiveRoot || binding.delegation.as_ref().and_then(|binding| binding.resource_owner.as_ref()) != Some(&source.resource_owner)
+                    || source.live_root.as_ref().is_none_or(|root| root.canonical_root != directory) {
+                    return Err(RuntimeError::Conflict("delegated private directory changed its original Host or source".into()));
+                }
+                Some(source.clone())
+            }
+            (Some(ChildSource::Absent), None) => None,
+            _ => return Err(RuntimeError::Conflict("missing or changed delegated source".into())),
+        };
+        if let Some(launch) = harness_prepared_launch {
+            binding.prepared_launch = Some(launch.clone());
+        }
+        tx.execute("UPDATE thread_harness_bindings SET body=?2 WHERE thread_id=?1", params![receipt.thread_id, encode(&binding)?])?;
+    }
     event(
         tx,
         execution_id,
@@ -1703,7 +1763,7 @@ fn unaccepted_child_dependency_owner(db: &Connection, op: &Operation) -> Result<
     // Accepted native and external children retain their own release protocol,
     // including after the original dispatch operation becomes terminal.
     let owned: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM child_tasks WHERE id=?1) OR EXISTS(SELECT 1 FROM external_children WHERE id=?1) OR EXISTS(SELECT 1 FROM events WHERE subject=?1 AND kind='child.dependencies_released')",
+        "SELECT EXISTS(SELECT 1 FROM child_tasks WHERE id=?1) OR EXISTS(SELECT 1 FROM events WHERE subject=?1 AND kind='child.dependencies_released')",
         [&op.id], |row| row.get(0),
     )?;
     Ok(!owned)
@@ -1738,7 +1798,6 @@ impl Catalog {
         let mut query = self.db.prepare_cached(&format!("SELECT o.id,o.body FROM {candidates}
             WHERE {CLEANUP_CANDIDATE}
             AND NOT EXISTS(SELECT 1 FROM child_tasks WHERE id=o.id)
-            AND NOT EXISTS(SELECT 1 FROM external_children WHERE id=o.id)
             AND NOT EXISTS(SELECT 1 FROM events WHERE subject=o.id AND kind='child.dependencies_released')"))?;
         let rows = query.query_map(rusqlite::params_from_iter(selected.iter()), |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
         let rows = rows.map(|row| {
@@ -2287,12 +2346,9 @@ impl Catalog {
         let Some(run_id) = &bindings.run_id else {
             return Ok(Vec::new());
         };
-        let launch = self
-            .launch_metadata(run_id)?
-            .ok_or_else(|| RuntimeError::NotFound("child launch".into()))?;
-        if launch.selection.mcp_binding_ref != bindings.mcp_binding_ref
-            || Some(&launch.selection.extension_bindings_ref)
-                != bindings.extension_bindings_ref.as_ref()
+        let launch = self.child_writer_launch(&child.child_thread_id, run_id)?;
+        if launch.as_ref().and_then(|launch| launch.selection.mcp_binding_ref.as_ref()) != bindings.mcp_binding_ref.as_ref()
+            || launch.as_ref().map(|launch| &launch.selection.extension_bindings_ref) != bindings.extension_bindings_ref.as_ref()
         {
             return Err(RuntimeError::Conflict(
                 "child writer bindings changed".into(),
@@ -2312,12 +2368,8 @@ impl Catalog {
         let run_id = child.receipt.map(|receipt| receipt.run_id);
         let launch = run_id
             .as_ref()
-            .map(|run_id| {
-                self.launch_metadata(run_id).and_then(|launch| {
-                    launch.ok_or_else(|| RuntimeError::NotFound("child launch".into()))
-                })
-            })
-            .transpose()?;
+            .map(|run_id| self.child_writer_launch(&child.child_thread_id, run_id))
+            .transpose()?.flatten();
         Ok(ChildWriterBindingsRead {
             operation_id: operation_id.into(),
             run_id,
@@ -2328,6 +2380,13 @@ impl Catalog {
             content: self.content.clone(),
             _publication: self.content.begin_publication(),
         })
+    }
+    fn child_writer_launch(&self, thread_id: &str, run_id: &str) -> Result<Option<launch_content::LaunchMetadata>> {
+        let launch = self.launch_metadata(run_id)?;
+        if launch.is_none() && self.harness_binding(thread_id)?.is_none() {
+            return Err(RuntimeError::NotFound("child launch".into()));
+        }
+        Ok(launch)
     }
     fn commit_child_metadata(&mut self, child: ChildTask, kind: &str) -> Result<ChildTask> {
         self.commit_child_metadata_with_files(child,kind,None)

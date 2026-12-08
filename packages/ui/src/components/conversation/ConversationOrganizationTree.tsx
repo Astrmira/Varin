@@ -6,11 +6,10 @@ import type { ConversationOrganizationObject, ConversationOrganizationOperation,
 import { useConversationOrganization, useConversationOrganizationStore, submitOrganizationMetadata, submitOrganization, refreshConversationOrganization, loadOrganizationPage, readOrganizationActionScope, organizationQueryKey, organizationViewSnapshot } from '@/stores/useConversationOrganizationStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useThreadStore } from '@/stores/useThreadStore';
-import { useExternalAgentStore, useExternalAgents } from '@/stores/useExternalAgentStore';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useOrganizationNavigation } from '@/hooks/useOrganizationNavigation';
 import { useConversationOrganizationEntry } from '@/hooks/useConversationOrganizationEntry';
-import { startThreadFromNavigation, openThreadFromNavigation, openExternalConversationFromNavigation } from '@/lib/agent-runtime/threadNavigation';
+import { startThreadFromNavigation, openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import { projectOrganization, projectRecentConversations, organizationObjectKey, organizationContainerPath, nearestOrganizationProject, organizationDropAllowed, type OrganizationNode } from './organizationProjection';
 import { useSidebarCatalog } from './sidebarCatalog';
 import { sortConversationSessionWorkspaceProjects } from './sessionPresentation';
@@ -81,7 +80,6 @@ export interface ConversationOrganizationTreeProps {
 export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigationHandle, ConversationOrganizationTreeProps>(function ConversationOrganizationTree({ query = '', archived = false, botId, defaultBotId, flat = false, viewKey = 'workbench', showRoot = true, stickyHeaders = false, sortOrder = 'manual', expansion, selectionMode = false, onExitSelection, onNavigate, onSearchReset, onFocusChange }, ref) {
   const { t } = useI18n();
   const excludeBotConversations = viewKey !== 'bot';
-  useExternalAgents();
   const state = useConversationOrganization(true, useShallow(state => ({ host: state.host, snapshot: state.snapshot, pages: state.pages, loading: state.loading, error: state.error, pending: state.pending, failed: state.failed, metadata: state.metadata, bots: state.bots })));
   const botWorkspace = useBotWorkspaceNavigation();
   const apis = useRuntimeAPIs();
@@ -90,8 +88,6 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
   const threads = useThreadStore(s => s.threads);
   const botEntry = useBotNavigation(s => s.entry);
   const selected = useThreadStore(s => s.selectedIdentity);
-  const external = useExternalAgentStore(s => s.conversations);
-  const externalSelected = useExternalAgentStore(s => s.selectedId);
   const sidebar = useSidebarCatalog(viewKey === 'bot');
   const snapshot = state.host === getRuntimeEndpointGeneration() ? state.snapshot : null;
   const [preference, setPreference] = useOrganizationNavigation(botId ? `${viewKey}:${botId}` : viewKey);
@@ -112,7 +108,7 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
   const metadataBusy = (nodes: OrganizationNode[]) => metadataIntents.some(intent => intent.pending && intent.input.items.some(item => nodes.some(node => node.key === organizationObjectKey(item.conversation))));
   const list = React.useRef<HTMLDivElement>(null);
   const activePanel = botWorkspace?.views.find(view => view.key === botWorkspace.activeKey);
-  const selectedObject = viewKey === 'bot' ? activePanel?.kind === 'work' ? { kind: 'native' as const, id: activePanel.identity.threadId } : activePanel?.kind === 'external' ? { kind: 'external' as const, id: activePanel.id } : botEntry ? { kind: 'native' as const, id: botEntry.threadId } : null : selected ? { kind: 'native' as const, id: selected.threadId } : externalSelected ? { kind: 'external' as const, id: externalSelected } : null;
+  const selectedObject = viewKey === 'bot' ? activePanel?.kind === 'work' ? { kind: 'native' as const, id: activePanel.identity.threadId } : botEntry ? { kind: 'native' as const, id: botEntry.threadId } : null : selected ? { kind: 'native' as const, id: selected.threadId } : null;
   const selectionEntry = useConversationOrganizationEntry(selectedObject ?? { kind: 'native', id: '' }, !!selectedObject, true).entry;
   const selectedEntry = selectionEntry && (!botId || selectionEntry.origin.botId === botId || selectionEntry.origin.directBotId === botId) ? selectionEntry : null;
   const revealKey = JSON.stringify([state.host, botId, selectedObject, selectedEntry?.path]);
@@ -314,8 +310,7 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
   };
   const name = (node: OrganizationNode) => node.container?.name ?? node.conversation?.title ?? t('organization.untitled');
   const threadById = React.useMemo(() => new Map(threads.map(thread => [thread.thread_id, thread])), [threads]);
-  const externalById = React.useMemo(() => new Map(external.map(conversation => [conversation.id, conversation])), [external]);
-  const summaryByKey = React.useMemo(() => new Map(sidebar.summaries.map(summary => [organizationObjectKey({ kind: summary.harness ? 'external' : 'native', id: summary.id }), summary])), [sidebar.summaries]);
+  const summaryByKey = React.useMemo(() => new Map(sidebar.summaries.map(summary => [organizationObjectKey({ kind: 'native', id: summary.id }), summary])), [sidebar.summaries]);
   const confirmDelete = useUIStore(store => store.showDeletionDialog);
   const [confirming, setConfirming] = React.useState<typeof confirmation>(null);
   const previousRename = React.useRef(rename); if (rename) previousRename.current = rename;
@@ -346,12 +341,11 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
     const entry = node.conversation, container = node.container;
     const project = container?.kind === 'project' && container.projectId ? projectById.get(container.projectId) : undefined;
     const title = name(node), expanded = searching || preference.expanded[node.key] === true;
-    const thread = entry?.conversation.kind === 'native' ? threadById.get(node.object.id) : undefined;
-    const ext = entry?.conversation.kind === 'external' ? externalById.get(node.object.id) : undefined;
+    const thread = entry ? threadById.get(node.object.id) : undefined;
     const active = !!entry && selectedObject?.kind === entry.conversation.kind && selectedObject.id === entry.conversation.id;
     const pathLabel = showRowPath && entry ? entry.path.map(id => namedContainers.get(id)?.name).filter(Boolean).join(' / ') || t('organization.uncategorized') : '';
     const inheritedFrom = entry?.position.inheritedFrom;
-    const originatingTitle = showRowPath && !recent && inheritedFrom ? allNodes.get(organizationObjectKey(inheritedFrom))?.conversation?.title ?? (inheritedFrom.kind === 'native' ? threadById.get(inheritedFrom.id)?.title : externalById.get(inheritedFrom.id)?.title) : null;
+    const originatingTitle = showRowPath && !recent && inheritedFrom ? allNodes.get(organizationObjectKey(inheritedFrom))?.conversation?.title ?? threadById.get(inheritedFrom.id)?.title : null;
     const toggle = () => { if (searching) return; setPreference({ expanded: { [node.key]: !expanded } }); };
     const open = () => {
       if (!entry) { if (query.trim() && container && onSearchReset) { setPreference({ focus: container.id }); onSearchReset(); } else toggle(); return; }
@@ -360,11 +354,11 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
         const from = rows.findIndex(row => row.getAttribute('data-current') === 'true'), to = rows.findIndex(row => row.getAttribute('data-sidebar-row') === node.key);
         noteSwitchDirection(from >= 0 && to >= 0 ? to - from : 0);
         if (viewKey === 'bot' && botWorkspace && !entry.origin.directBotId) {
-          if (entry.conversation.kind === 'external') botWorkspace.open({ kind: 'external', key: `external:${entry.conversation.id}`, id: entry.conversation.id, title });
-          else { const { identity } = await useThreadStore.getState().resolveThread({ threadId: entry.conversation.id }); botWorkspace.open({ kind: 'work', key: workKey(identity), identity, title }); }
+          const { identity } = await useThreadStore.getState().resolveThread({ threadId: entry.conversation.id });
+          botWorkspace.open({ kind: 'work', key: workKey(identity), identity, title });
           return;
         }
-        await (entry.conversation.kind === 'native' ? openThreadFromNavigation({ threadId: node.object.id }) : openExternalConversationFromNavigation(node.object.id));
+        await openThreadFromNavigation({ threadId: node.object.id });
         onNavigate?.();
       });
     };
@@ -398,7 +392,7 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
           <Item onClick={() => act(() => archiveContainer(container.id, true))}>{t(archived ? 'organization.restoreDescendants' : 'organization.archiveDescendants')}</Item>
         </SubContent></Sub>}
         {entry && <Item onClick={() => act(() => metadata([node], { archived: !entry.archived }))}><Icon name="inbox-archive" className="size-3.5" />{t(entry.archived ? 'organization.restoreConversation' : 'organization.archiveConversation')}</Item>}
-        {entry?.origin.conversation && <Item onClick={() => act(() => entry.origin.conversation!.kind === 'native' ? openThreadFromNavigation({ threadId: entry.origin.conversation!.id }) : openExternalConversationFromNavigation(entry.origin.conversation!.id))}><Icon name="arrow-go-back" className="size-3.5" />{t('organization.origin')}</Item>}
+        {entry?.origin.conversation && <Item onClick={() => act(() => openThreadFromNavigation({ threadId: entry.origin.conversation!.id }))}><Icon name="arrow-go-back" className="size-3.5" />{t('organization.origin')}</Item>}
         {entry?.origin.directBotId && <Item onClick={() => act(() => openBotEntryFor(entry.origin.directBotId!))}>{t('organization.botProfile')}</Item>}
         {thread && <>
           {thread.branches.length > 1 && <Sub><SubTrigger><Icon name="git-branch" className="size-3.5" />{t('thread.sidebar.mainBranch')}</SubTrigger><SubContent>{thread.branches.map((branch, index) => <Item key={branch.branch_id} onClick={() => act(() => openThreadFromNavigation({ threadId: thread.thread_id, branchId: branch.branch_id }))}>{branch.branch_id === thread.main_branch_id ? t('thread.sidebar.mainBranch') : t('thread.sidebar.branch', { number: index + 1 })}</Item>)}</SubContent></Sub>}
@@ -411,12 +405,12 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
         {container?.kind === 'project' && <Item onClick={() => setConfirmation({ title: t('organization.removeProject'), description: t('organization.removeDescription'), action: t('organization.removeAction'), run: async () => { await useProjectsStore.getState().removeProject(container.projectId!); await refreshConversationOrganization(); } })}>{t('organization.removeProject')}</Item>}
       </>;
     };
-    const rowIcon = container ? <OrganizationContainerIcon container={container} project={project} /> : entry?.origin.directBotId ? <ConversationOrigin origin={entry.origin} main /> : entry?.conversation.kind === 'external' ? <HarnessIcon harness={ext?.harness} configurationId={ext?.configurationId} profileId={ext?.profileId} className="size-5" /> : <AgentAvatar identity={node.object.id} avatar={thread?.avatar} size={20} {...(thread && isLeadThread(thread, threadById) ? { role: 'lead' as const } : {})} />;
-    const busy = !!(thread?.branches.some(branch => branch.active_run_id) || ext?.activeTurn);
-    const waiting = Boolean(ext?.waitingForUser || thread?.branches.some(branch => isWaitingStatus(runStatus(branch.latest_run))));
-    const unread = thread?.unread || (ext?.activityCursor ?? 0) > (ext?.readCursor ?? 0);
-    const attention = unread && !active && !busy ? { kind: ext?.activityKind === 'error' || thread?.branches.some(branch => branch.latest_run?.state === 'failed') ? 'error' as const : 'complete' as const, updatedAt: thread?.updated_at_ms ?? ext?.updatedAt ?? 0 } : undefined;
-    const updated = entry?.updatedAtMs ?? thread?.updated_at_ms ?? ext?.updatedAt;
+    const rowIcon = container ? <OrganizationContainerIcon container={container} project={project} /> : entry?.origin.directBotId ? <ConversationOrigin origin={entry.origin} main /> : thread?.harness ? <HarnessIcon harness={thread.harness.harness} configurationId={thread.harness.configurationId} profileId={thread.harness.profileId} className="size-5" /> : <AgentAvatar identity={node.object.id} avatar={thread?.avatar} size={20} {...(thread && isLeadThread(thread, threadById) ? { role: 'lead' as const } : {})} />;
+    const busy = !!thread?.branches.some(branch => branch.active_run_id);
+    const waiting = Boolean(thread?.branches.some(branch => isWaitingStatus(runStatus(branch.latest_run))));
+    const unread = thread?.unread;
+    const attention = unread && !active && !busy ? { kind: thread?.branches.some(branch => branch.latest_run?.state === 'failed') ? 'error' as const : 'complete' as const, updatedAt: thread?.updated_at_ms ?? 0 } : undefined;
+    const updated = entry?.updatedAtMs ?? thread?.updated_at_ms;
     const row = (handle?: React.ReactNode) => (
         <ContextMenu><ContextMenuTrigger asChild><div className={cn(stickyHeaders && container && 'sticky top-0 z-10 bg-sidebar/95 backdrop-blur-sm')}>
           <OrganizationRow id={node.key} title={title} icon={rowIcon} origin={entry && <ConversationOrigin origin={entry.origin} />} active={active} container={!!container} recent={recent} expanded={expanded} expandable={!!(node.children.length || container || entry?.hasChildren)} selected={selection.has(node.key)} selecting={selection.size > 0 || selectionMode}
@@ -483,7 +477,7 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
     </div>
     {projectCreate && <ProjectCreateDialog open parentContainerId={projectCreate.parentId} onOpenChange={open => { if (!open) { setProjectCreate(null); void refreshConversationOrganization(); } }} />}
     {state.error && <p role="alert" className="px-3 py-2 typography-meta text-destructive">{state.error} <button type="button" className="underline" onClick={() => act(refreshConversationOrganization)}>{t('organization.refresh')}</button></p>}
-    <OrganizationOperationFeedback pendingKeys={new Set(Object.keys(state.pending))} failed={Object.values(state.failed)} intents={metadataIntents} onCheck={original => act(() => submitOrganization(original.operation, original))} onRetry={key => act(() => submitOrganizationMetadata([], key))} name={reference => snapshot?.conversations.find(entry => entry.conversation.kind === reference.kind && entry.conversation.id === reference.id)?.title || (reference.kind === 'native' ? threadById.get(reference.id)?.title : externalById.get(reference.id)?.title) || t('organization.untitled')} />
+    <OrganizationOperationFeedback pendingKeys={new Set(Object.keys(state.pending))} failed={Object.values(state.failed)} intents={metadataIntents} onCheck={original => act(() => submitOrganization(original.operation, original))} onRetry={key => act(() => submitOrganizationMetadata([], key))} name={reference => snapshot?.conversations.find(entry => entry.conversation.kind === reference.kind && entry.conversation.id === reference.id)?.title || threadById.get(reference.id)?.title || t('organization.untitled')} />
     {state.loading && !snapshot && <p role="status" className="px-3 typography-meta text-muted-foreground">{t('organization.loading')}</p>}
     {(selection.size > 0 || selectionMode) && <div className="mx-2 mb-1 flex flex-wrap items-center gap-1 rounded-lg bg-interactive-hover px-1 py-1 typography-meta"><span className="mr-auto pl-1 text-muted-foreground">{t('organization.selectedCount', { count: selection.size })}</span><Button size="sm" variant="ghost" disabled={!selectedNodes.length} onClick={() => chooseMove(selectedNodes)}>{t('organization.move')}</Button><DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="organization-icon-button" aria-label={t('organization.actions', { name: t('organization.selectedCount', { count: selection.size }) })}><Icon name="more" className="size-3.5" /></button></DropdownMenuTrigger><DropdownMenuContent><DropdownMenuItem disabled={metadataBusy(selectedNodes) || !selectedNodes.some(node => node.conversation)} onClick={() => act(() => metadata(selectedNodes.filter(node => node.conversation), { archived: !archived }))}>{t(archived ? 'organization.restore' : 'organization.archive')}</DropdownMenuItem><DropdownMenuItem data-variant="destructive" disabled={metadataBusy(selectedNodes) || !selectedNodes.some(node => node.conversation)} onClick={() => requestDelete(selectedNodes.filter(node => node.conversation))}>{t('organization.deleteSelected')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu><button type="button" className="organization-icon-button" aria-label={t('organization.endSelection')} onClick={() => { setSelection(new Set()); onExitSelection?.(); }}><Icon name="close" className="size-3.5" /></button></div>}
     <FlipList containerRef={list} layoutKey={listLayoutKey} instantKey={listContentKey} className="relative min-h-0 flex-1 overflow-auto px-2 pb-3">

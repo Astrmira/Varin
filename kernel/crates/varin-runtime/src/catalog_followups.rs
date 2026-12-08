@@ -43,9 +43,7 @@ mod event_files;
 pub use event_files::{
     EventAttachmentReadInput, EventAttachmentReadView, EventFileInput, PreparedEventAttachmentRead,
 };
-#[path = "catalog_followup_external.rs"]
-pub(crate) mod external;
-pub use external::{ExternalEventDelivery, ExternalEventDeliveryView};
+
 #[path = "catalog_followup_event_transport.rs"]
 pub(crate) mod event_transport;
 pub use event_transport::*;
@@ -319,7 +317,6 @@ pub struct FollowupOccurrence {
     pub hold_reason: Option<HoldReason>,
     pub delivery: Option<FollowupDelivery>,
     pub target: Option<EventDeliveryTarget>,
-    pub external_delivery: Option<ExternalEventDeliveryView>,
 }
 /// Only observed facts and original ingress identity are stored. State and delivery are projections.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -336,7 +333,6 @@ struct Occurrence {
     cancelled: bool,
     target: Option<EventDeliveryTarget>,
     #[serde(default)]
-    external_delivery: Option<ExternalEventDelivery>,
     user_input: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -353,7 +349,6 @@ pub struct Followup {
     pub branch_id: String,
     pub source_run_id: Option<String>,
     pub first_contact: Option<FirstContactPolicy>,
-    pub external_conversation_id: Option<String>,
     pub owner: FollowupOwner,
     pub name: Option<String>,
     pub timing: EventTiming,
@@ -370,6 +365,7 @@ pub struct Followup {
     pub wait: NextRunWait,
     pub observation: Option<observation::FollowupObservation>,
     pub occurrence: Option<FollowupOccurrence>,
+    pub delivery_target: Option<EventDeliveryTarget>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -382,8 +378,8 @@ struct Definition {
     branch_id: String,
     source_run_id: Option<String>,
     principal_id: Option<String>,
-    #[serde(default)]
-    external_conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_target: Option<EventDeliveryTarget>,
     #[serde(default)]
     first_contact: Option<FirstContactPolicy>,
     owner: FollowupOwner,
@@ -415,6 +411,12 @@ impl Definition {
         matches!(self.actor, FollowupActor::Goal { .. })
     }
 }
+
+
+#[path = "catalog_harness_followup_upgrade.rs"]
+mod upgrade;
+pub(super) use upgrade::migrate_harness_destinations;
+
 pub(super) fn initialize_new(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE followups(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES threads(id),source_run_id TEXT REFERENCES runs(id),body TEXT NOT NULL);
       CREATE INDEX followups_thread ON followups(thread_id);
@@ -457,9 +459,8 @@ fn pending_occurrence_count(db: &Connection, d: &Definition) -> Result<u64> {
     if d.state == FollowupState::Cancelled {
         return Ok(0);
     }
-    let external = events::pending_external_count(db, &d.id)?;
-    Ok(external+db.query_row(
-        "SELECT (SELECT count(*) FROM followup_occurrences WHERE followup_id=?1 AND input_id IS NULL AND json_extract(body,'$.external_delivery') IS NULL AND json_extract(body,'$.cancelled')=0)
+    Ok(db.query_row(
+        "SELECT (SELECT count(*) FROM followup_occurrences WHERE followup_id=?1 AND input_id IS NULL AND json_extract(body,'$.cancelled')=0)
             +(SELECT count(*) FROM input_queue WHERE origin='followup'
                 AND json_extract(body,'$.origin.followup_id')=?1 AND state='queued')",
         [&d.id],
@@ -476,7 +477,7 @@ fn same_authorization(left: &Definition, right: &Definition) -> bool {
         && left.thread_id == right.thread_id
         && left.branch_id == right.branch_id
         && left.principal_id == right.principal_id
-        && left.external_conversation_id == right.external_conversation_id
+        && left.delivery_target == right.delivery_target
         && left.owner == right.owner
         && left.name == right.name
         && left.timing == right.timing
@@ -626,7 +627,6 @@ fn eligibility(
         if let Some(target) = &v.target {
             actual.thread_id = target.thread_id.clone();
             actual.branch_id = target.branch_id.clone();
-            actual.external_conversation_id = target.external_conversation_id.clone();
         }
         return events::target_hold(db, &actual);
     }
@@ -745,8 +745,7 @@ fn observe_one(tx: &Transaction<'_>, d: &mut Definition, now: u64) -> Result<boo
         preparation_failed: false,
         passive: false,
         cancelled: false,
-        target: None,
-        external_delivery: None,
+        target: d.delivery_target.clone(),
         user_input: false,
     };
     tx.execute(
@@ -778,24 +777,6 @@ fn project_occurrence(
     } else {
         eligibility(db, d, &v, None)?
     };
-    let external_delivery = v
-        .external_delivery
-        .as_ref()
-        .map(|receipt| external::project(db, receipt))
-        .transpose()?;
-    if let Some(external) = &external_delivery {
-        hold = None;
-        state = match external.state.as_str() {
-            "completed" => OccurrenceState::Completed,
-            "failed" | "interrupted" => OccurrenceState::Failed,
-            "cancelled" => OccurrenceState::Cancelled,
-            _ => OccurrenceState::Admitted,
-        };
-        if external.hold_reason.is_some() {
-            state = OccurrenceState::Held;
-            hold = Some(HoldReason::TargetUnavailable);
-        }
-    }
     let mut delivery = None;
     if let Some(id) = &v.input_id {
         let row: QueuedInputMetadata = record(db, "input_queue", id)?;
@@ -867,9 +848,6 @@ fn project_occurrence(
         && !delivery
             .as_ref()
             .is_some_and(|r| r.state == InputState::Delivered)
-        && !external_delivery
-            .as_ref()
-            .is_some_and(|r| !matches!(r.state.as_str(), "queued" | "preparing" | "awaiting_input"))
     {
         state = OccurrenceState::Cancelled;
         hold = None;
@@ -887,7 +865,6 @@ fn project_occurrence(
         state,
         hold_reason: hold,
         target: v.target,
-        external_delivery,
         delivery,
     })
 }
@@ -922,7 +899,7 @@ fn project(db: &Connection, d: Definition) -> Result<Followup> {
     Ok(Followup {
         lifecycle,
         first_contact: d.first_contact,
-        external_conversation_id: d.external_conversation_id,
+        delivery_target: d.delivery_target,
         owner: d.owner,
         name: d.name,
         timing: d.timing,
@@ -992,7 +969,6 @@ fn cancel_definition(tx: &Transaction<'_>, d: &mut Definition) -> Result<()> {
         activation::cancel_row(tx, &mut row)?;
     }
     observation::cancel_definition(tx, d)?;
-    events::cancel_external_batches(tx, &d.id)?;
     events::settle_calendar_slots(tx)?;
     event(tx, &d.id, d.revision, "followup.cancelled", Value::Null)?;
     Ok(())
@@ -1118,7 +1094,7 @@ fn definition_for_run(
         branch_id: run.branch_id.clone(),
         source_run_id: Some(run.id.clone()),
         principal_id: principals::thread(db, &run.thread_id)?,
-        external_conversation_id: None,
+        delivery_target: None,
         first_contact: None,
         owner: FollowupOwner::Work,
         name: None,
@@ -1145,50 +1121,6 @@ fn definition_for_run(
         scope: active_context(db, &run.branch_id)?.1,
     })
 }
-pub(super) fn register_external_time(
-    tx: &Transaction<'_>, conversation: &str, key: &str, bot_id: &str, thread_id: &str,
-    branch_id: &str, at_ms: u64, instruction: Value,
-) -> Result<Followup> {
-    threads::require_public(tx, thread_id)?;
-    context_jobs::require_regular_branch(tx, branch_id)?;
-    let principal_id = principals::thread(tx, thread_id)?;
-    external::validate_target(tx, principal_id.as_deref(), conversation)?;
-    let available: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM threads t JOIN branches b ON b.thread_id=t.id WHERE t.id=?1 AND b.id=?2 AND t.archived=0 AND t.deleted_at_ms IS NULL)",
-        params![thread_id, branch_id], |row| row.get(0),
-    )?;
-    if !available || threads::branch_deleted(tx, branch_id)? || bot::direct_bot(tx, thread_id)?.as_deref() != Some(bot_id) {
-        return Err(RuntimeError::Conflict("schedule requires an available session owned by the selected Bot".into()));
-    }
-    let id = format!("external-followup:{conversation}:{key}");
-    let owner = FollowupOwner::Bot { bot_id: bot_id.into() };
-    let trigger = FollowupTrigger::At { at_ms };
-    if let Some(existing) = optional_record::<Definition>(tx, "followups", &id)? {
-        if existing.owner == owner && existing.thread_id == thread_id && existing.branch_id == branch_id
-            && existing.principal_id == principal_id && existing.trigger == trigger
-            && existing.instruction_ref.as_ref() == Some(&instruction) {
-            return project(tx, existing);
-        }
-        return Err(RuntimeError::Conflict("schedule request changed".into()));
-    }
-    let now = observations::wall_time_ms()?;
-    sql_number(at_ms)?;
-    if at_ms <= now { return Err(RuntimeError::Invalid("schedule time must be in the future".into())); }
-    let cursor = tx.query_row("SELECT coalesce(max(cursor),0) FROM events", [], |row| read_number(row, 0))?;
-    let definition = Definition {
-        wait: NextRunWait { id: format!("followup-trigger:{id}"), kind: "at".into(), after_cursor: cursor, trigger_cursor: None, state: NextRunWaitState::Waiting },
-        id, owner, trigger, principal_id, instruction_ref: Some(instruction),
-        thread_id: thread_id.into(), branch_id: branch_id.into(), external_conversation_id: Some(conversation.into()),
-        repeat: FollowupRepeat::Once, revision: 1, generation: 1, source_run_id: None, first_contact: None,
-        name: None, timing: EventTiming::Immediate, event_after: 0, discard_before_ms: 0, calendar_after: 0,
-        goal_id: None, actor: FollowupActor::User, registered_at_ms: now, observation_operation_id: None,
-        sources: vec![FollowupSourceState { source_index: 0, after_cursor: cursor, observed: None, consumed_cursor: 0, file: None, log: None, metric: None }],
-        state: FollowupState::Active, source: None, scope: None,
-    };
-    insert(tx, &definition)?;
-    project(tx, definition)
-}
-
 fn insert(tx: &Transaction<'_>, d: &Definition) -> Result<()> {
     tx.execute(
         "INSERT INTO followups(id,thread_id,source_run_id,body) VALUES(?1,?2,?3,?4)",
@@ -1805,7 +1737,6 @@ pub struct ContinuationPreparation {
     event_dependencies: Vec<String>,
 }
 pub struct PreparedContinuation {
-    external_input: Option<Value>,
     attachments: Vec<attachments::Attachment>,
     capture: ContinuationPreparation,
     history: Value,
@@ -1930,20 +1861,7 @@ impl ContinuationPreparation {
             metadata,
             dependencies,
         )?;
-        let external_input = if v
-            .target
-            .as_ref()
-            .map_or(d.external_conversation_id.as_ref(), |target| {
-                target.external_conversation_id.as_ref()
-            })
-            .is_some()
-        {
-            Some(external::prepare_input(&self.content, &history)?)
-        } else {
-            None
-        };
         Ok(PreparedContinuation {
-            external_input,
             attachments,
             capture: self,
             history,
@@ -1978,8 +1896,7 @@ impl Catalog {
             let candidate = (|| -> Result<Option<ContinuationPreparation>> {
                 let d: Definition = serde_json::from_str(&definition)?;
                 let v: Occurrence = serde_json::from_str(&occurrence)?;
-                if v.external_delivery.is_some()
-                    || v.cancelled
+                if v.cancelled
                     || v.preparation_failed
                     || eligibility(&self.db, &d, &v, None)?.is_some()
                 {
@@ -2077,7 +1994,6 @@ impl Catalog {
             capture: c,
             history,
             attachments,
-            external_input,
         } = p;
         let _publication = c.publication;
         if c.epoch != self.epoch || self.continuation_stopping.load(Ordering::Acquire) {
@@ -2108,48 +2024,6 @@ impl Catalog {
             || eligibility(&tx, &d, &v, None)?.is_some()
         {
             return Ok(ContinuationAdmission::Held);
-        }
-        if let Some(conversation) = v
-            .target
-            .as_ref()
-            .map_or(d.external_conversation_id.as_ref(), |t| {
-                t.external_conversation_id.as_ref()
-            })
-        {
-            if let Some(receipt) = &v.external_delivery {
-                return Ok(ContinuationAdmission::Admitted(receipt.turn_id.clone()));
-            }
-            let receipt = external::accept(
-                &tx,
-                conversation,
-                &v.id,
-                external_input.as_ref().ok_or_else(|| {
-                    RuntimeError::Invalid("external input preparation is missing".into())
-                })?,
-                v.passive,
-                self.epoch,
-            )?;
-            attachments::publish(
-                &tx,
-                &attachments::AttachmentDelivery {
-                    holder_kind: "external_turn".into(),
-                    holder_id: receipt.turn_id.clone(),
-                    thread_id: receipt.conversation_id.clone(),
-                    branch_id: String::new(),
-                    source_thread_id: None,
-                    source_branch_id: None,
-                    attachments,
-                    input_ref: Some(history.clone()),
-                },
-            )?;
-            let id = receipt.turn_id.clone();
-            tx.execute("INSERT OR IGNORE INTO model_reference_holders(reference_id,holder) SELECT reference_id,?2 FROM model_reference_holders WHERE holder=?1",
-                params![format!("followup-input:{}", v.id), &id])?;
-            super::model_references::publish_holder_scope(&tx, &id, &receipt.conversation_id)?;
-            v.external_delivery = Some(receipt);
-            put(&tx, "followup_occurrences", &v.id, &v)?;
-            tx.commit()?;
-            return Ok(ContinuationAdmission::Admitted(id));
         }
         let input_id = format!("followup-input:{}", v.id);
         let target_thread = v

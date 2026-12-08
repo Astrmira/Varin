@@ -450,12 +450,23 @@ fn owner_thread(db: &Connection, thread: &str) -> Result<Option<String>> {
 pub(super) fn initialize(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE usage_records(id TEXT PRIMARY KEY,at_ms INTEGER NOT NULL,kind TEXT NOT NULL,purpose TEXT,owner_thread_id TEXT,thread_id TEXT,branch_id TEXT,run_id TEXT,provider_id TEXT,provider_family TEXT,model_id TEXT NOT NULL,body TEXT NOT NULL);
         CREATE INDEX usage_records_at ON usage_records(at_ms);
-        CREATE INDEX usage_external_at ON external_turns(json_extract(body,'$.updatedAt'));
         CREATE TABLE usage_ledger(id INTEGER PRIMARY KEY CHECK(id=1),recording_started_at_ms INTEGER NOT NULL CHECK(recording_started_at_ms>=0));")?;
     tx.execute(
         "INSERT INTO usage_ledger(id,recording_started_at_ms) VALUES(1,?1)",
         [sql_number(threads::now_ms()?)?],
     )?;
+    Ok(())
+}
+
+pub(super) fn record_harness_usage(tx: &Transaction<'_>, run: &Run, at_ms: u64, harness: Value, usage: Value) -> Result<()> {
+    let record = format!("harness:{}", run.id);
+    tx.execute("INSERT INTO usage_records(id,at_ms,kind,thread_id,branch_id,run_id,model_id,body)
+        VALUES(?1,?2,'harness',?3,?4,?5,'',?6)
+        ON CONFLICT(id) DO UPDATE SET at_ms=excluded.at_ms,body=excluded.body",
+        params![record, sql_number(at_ms)?, run.thread_id, run.branch_id, run.id,
+            encode(&json!({"harness":harness,"conversationId":run.thread_id,"turnId":run.id,"atMs":at_ms,"usage":usage}))?],
+    )?;
+    event(tx, &record, 0, "usage.updated", json!({}))?;
     Ok(())
 }
 pub(super) fn check_format(db: &Connection) -> Result<()> {
@@ -598,7 +609,7 @@ impl Catalog {
                 ));
             }
         }
-        let mut statement = self.db.prepare("SELECT u.at_ms,u.kind,u.purpose,u.owner_thread_id,CASE WHEN t.deleted_at_ms IS NULL THEN t.title END,u.provider_id,u.provider_family,u.model_id,u.body FROM usage_records u LEFT JOIN threads t ON t.id=u.owner_thread_id WHERE u.at_ms>=?1 AND u.at_ms<?2 ORDER BY u.at_ms,u.id")?;
+        let mut statement = self.db.prepare("SELECT u.at_ms,u.kind,u.purpose,u.owner_thread_id,CASE WHEN t.deleted_at_ms IS NULL THEN t.title END,u.provider_id,u.provider_family,u.model_id,u.body FROM usage_records u LEFT JOIN threads t ON t.id=u.owner_thread_id WHERE u.at_ms>=?1 AND u.at_ms<?2 AND u.kind<>'harness' ORDER BY u.at_ms,u.id")?;
         let records = statement
             .query_map(
                 params![sql_number(params.from_ms)?, sql_number(params.to_ms)?],
@@ -627,7 +638,9 @@ impl Catalog {
                 |row| read_number(row, 0),
             )
             .optional()?;
-        let mut external_query = self.db.prepare("SELECT json_object('harness',json_extract(c.body,'$.harness'),'conversationId',t.conversation_id,'turnId',t.id,'atMs',json_extract(t.body,'$.updatedAt'),'status',json_extract(t.body,'$.status'),'usage',json_extract(t.body,'$.usage')) FROM external_turns t JOIN external_conversations c ON c.id=t.conversation_id WHERE json_extract(t.body,'$.updatedAt')>=?1 AND json_extract(t.body,'$.updatedAt')<?2")?;
+        let mut external_query = self.db.prepare("SELECT json_set(u.body,'$.status',json_extract(r.body,'$.state'))
+            FROM usage_records u JOIN runs r ON r.id=u.run_id WHERE u.at_ms>=?1 AND u.at_ms<?2 AND u.kind='harness'
+            ORDER BY u.at_ms,u.id")?;
         let external = external_query
             .query_map(
                 params![sql_number(params.from_ms)?, sql_number(params.to_ms)?],

@@ -351,13 +351,13 @@ it('pages more than a page of empty containers and refreshes only the loaded mix
   expect(container.textContent).not.toContain('继续读取');
 });
 
-it('merges mixed container/native/external pages, keeps newly discovered branches closed, and isolates search membership', async () => {
-  snapshot = { ...original(), containers: [group('A', 0), group('B', 2), group('Nested', 0, 'A'), group('Deeper', 0, 'Nested')], conversations: [task('Root native', 1), { ...task('Root external', 3), conversation: { kind: 'external', id: 'Root external' }, position: { ...task('Root external', 3).position, conversation: { kind: 'external', id: 'Root external' } } }, task('Needle', 1, 'Nested'), task('Other child', 1, 'A')] };
+it('merges container and Thread pages, keeps newly discovered branches closed, and isolates search membership', async () => {
+  snapshot = { ...original(), containers: [group('A', 0), group('B', 2), group('Nested', 0, 'A'), group('Deeper', 0, 'Nested')], conversations: [task('Root native', 1), task('Root harness', 3), task('Needle', 1, 'Nested'), task('Other child', 1, 'A')] };
   mixedPages(); await render(); await toggle('A');
   expect(row('Nested').getAttribute('aria-expanded')).toBe('false');
   expect(transport.read.mock.calls.some(([query]) => query.containerId === 'Nested')).toBe(false);
   await click('继续读取');
-  expect(row('A')).toBeTruthy(); expect(row('B')).toBeTruthy(); expect(row('Root native')).toBeTruthy(); expect(row('Root external')).toBeTruthy();
+  expect(row('A')).toBeTruthy(); expect(row('B')).toBeTruthy(); expect(row('Root native')).toBeTruthy(); expect(row('Root harness')).toBeTruthy();
   await render('Needle');
   expect(row('Needle')).toBeTruthy(); expect(row('A')).toBeTruthy(); expect(row('Nested')).toBeTruthy();
   expect(row('B')).toBeUndefined(); expect(row('Other child')).toBeUndefined(); expect(row('Root native')).toBeUndefined();

@@ -137,7 +137,7 @@ fn project_child_prepares_its_actual_mcp_scope_once_without_parent_mcp_then_rest
     let mut f=Fixture::new_project_dispatch();
     let child=prepare_project(&mut f);
     let run=child.receipt.as_ref().unwrap().run_id.clone();
-    assert!(child.launch.mcp_binding_ref.is_none());
+    assert!(child.launch.as_ref().unwrap().mcp_binding_ref.is_none());
     let mut binding=mcp();
     for server in binding.provenance.servers.values_mut() { server.owner.configuration.config_cwd="/registered/project-B".into(); }
     let committed=f.db.prepare_mcp_launch(&run,binding.clone()).unwrap();
@@ -201,8 +201,8 @@ fn model_and_policy_dispatch_admit_exact_host_selections_before_any_child_owner_
         assert_eq!(f.accept(), child);
         assert_eq!(f.db.child_tasks().unwrap().len(), 1);
         let view = f.db.capture_child_read(child).load().unwrap();
-        assert_eq!(view.launch.extension_bindings, f.launch.extension_bindings);
-        assert_eq!(view.launch.mcp_binding, f.launch.mcp_binding);
+        assert_eq!(view.launch.as_ref().unwrap().extension_bindings, f.launch.extension_bindings);
+        assert_eq!(view.launch.as_ref().unwrap().mcp_binding, f.launch.mcp_binding);
         if policy {
             let sql = rusqlite::Connection::open(f.root.join("conversation.sqlite")).unwrap();
             assert_eq!(
@@ -334,8 +334,9 @@ fn child_derives_mcp_once_preserving_original_definitions_then_reopens_only_its_
         f.db.child_task(&child.operation_id)
             .unwrap()
             .launch
+            .unwrap()
             .mcp_binding_ref,
-        child.launch.mcp_binding_ref
+        child.launch.as_ref().unwrap().mcp_binding_ref
     );
     let mut another = binding.clone();
     another.reference = "another-child-owner".into();

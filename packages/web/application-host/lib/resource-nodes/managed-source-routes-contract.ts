@@ -39,7 +39,6 @@ const cleanup = { access: 'receipt', settle: true } satisfies ManagedSourceRoute
 export const managedSourceRoutes = {
   terminal: effect,
   projectManagement: { ...effect, response: 'any' },
-  externalChildSource: effect,
   externalProjectSource: effect,
   externalCapture: effect,
   externalDetect: observe,

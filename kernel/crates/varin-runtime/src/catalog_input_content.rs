@@ -338,7 +338,7 @@ impl Catalog {
     }
     pub fn capture_queued_inputs(&self, branch: &str) -> Result<Vec<QueuedInputRead>> {
         let mut statement = self.db.prepare(
-            "SELECT id FROM input_queue WHERE branch_id=?1 AND origin='user' ORDER BY cursor",
+            "SELECT id FROM input_queue WHERE branch_id=?1 AND origin IN ('user','user_continuation') ORDER BY cursor",
         )?;
         let ids = statement
             .query_map([branch], |row| row.get::<_, String>(0))?

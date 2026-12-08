@@ -64,6 +64,8 @@ export function assistant(id: string, content: ChatAssistantMessage['content'], 
   // providerId is a channel identity, not a display name. Like durable request
   // history, live text shows its accepted request model rather than today's catalog.
   return { id, role: 'assistant', api: '', model: String(model.model ?? ''), provider: '',
+    ...(typeof model.displayName === 'string' ? { modelDisplayName: model.displayName } : {}),
+    ...(typeof model.thinkingLevel === 'string' ? { thinkingLevel: model.thinkingLevel } : {}),
     content, timestamp: 0, stopReason: pending ? 'pending' : 'stop' };
 }
 
@@ -75,6 +77,7 @@ function outputParts(output: OutputBody | undefined): ChatUserContent[] {
 export class HistoryPresentation {
   constructor(readonly identity: string) {}
   private entries = new Map<string, ChatSessionEntry>();
+  private inputs = new Map<string, HistoryItem>();
   project(history: readonly HistoryItem[], snapshot: Pick<ThreadSnapshot, 'operations' | 'activeRun' | 'children' | 'childExecutions' | 'childActivity'> | undefined, runUsage: readonly ThreadRunUsage[] = [],
     progress: readonly import('@/lib/agent-runtime/thread-projection').ToolExecutionProgress[] = []) {
     const result: ChatSessionEntry[] = [];
@@ -94,7 +97,7 @@ export class HistoryPresentation {
     }));
     for (const item of history) {
       const metadata = item.modelRequest;
-      const configuration = metadata ? { model: metadata.modelId } : undefined;
+      const configuration = metadata ? { model: metadata.modelId, displayName: metadata.modelDisplayName, thinkingLevel: metadata.thinkingLevel } : undefined;
       const envelope = object(item.content);
       const content = object(envelope.content);
       const thinking = thinkingText(envelope);
@@ -137,9 +140,11 @@ export class HistoryPresentation {
           toolExecutions[id]!.operationId ??= targetOperationId;
         }
       }
-      let entry = this.entries.get(item.id);
+      const previous = this.inputs.get(item.id);
+      let entry = previous?.content === item.content && previous?.modelRequest === item.modelRequest && previous?.parent === item.parent
+        ? this.entries.get(item.id) : undefined;
       if (!entry) {
-        const base = { id: item.id, parentId: item.parent, timestamp: '', runId: item.run_id };
+        const base = { id: item.id, parentId: item.parent, timestamp: item.delivered_time ?? '', runId: item.run_id };
         if (item.source === 'user') {
           const text = typeof item.content === 'string' ? item.content : typeof envelope.userText === 'string' ? envelope.userText : typeof envelope.text === 'string' ? envelope.text : '';
           entry = typeof object(envelope.questionAnswer).operationId === 'string'
@@ -225,6 +230,7 @@ export class HistoryPresentation {
           const phase = object(object(envelope.opaque).value).phase;
           if (phase === 'commentary' || phase === 'final_answer') entry.message.phase = phase;
         }
+        this.inputs.set(item.id, item);
         this.entries.set(item.id, entry);
       }
       if (entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.status === 'success') {

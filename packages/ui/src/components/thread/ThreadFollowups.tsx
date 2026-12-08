@@ -1,7 +1,6 @@
-import { openThreadFromNavigation, openExternalConversationFromNavigation } from '@/lib/agent-runtime/threadNavigation';
+import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import React from 'react';
 import { WorkFollowupEditor } from './WorkFollowupEditor';
-const ExternalConversationView = React.lazy(() => import('./ExternalConversation').then(module => ({ default: module.ExternalConversationView })));
 import { ThreadEventArrangements } from './ThreadEventArrangements';
 import { getRuntimeEndpointGeneration } from '@varin/application-client';
 import type { ThreadsAPI, ThreadFamilyAPI, ThreadFollowupsAPI, ThreadIdentity, ThreadResearchAPI } from '@varin/application-client';
@@ -11,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
-import { independentFollowup, isPastFollowup, followupStatus, followupTrigger, externalFollowupHold, externalFollowupState } from '@/lib/followupPresentation';
+import { independentFollowup, isPastFollowup, followupStatus, followupTrigger } from '@/lib/followupPresentation';
 import { ThreadRunHistory } from './ThreadFamily';
 import { ThreadFollowupOccurrenceDetails } from './ThreadFollowupOccurrenceDetails';
 
@@ -279,14 +278,11 @@ function evidenceLabel(evidence: FollowupLeafEvidence): string {
   if (evidence.kind === 'job_stopped') return `${evidence.binding.domain} · ${jobSubjectLabel(evidence.binding.subject)} · ${evidence.outcome} · effect ${evidence.effect} · receipt ${evidence.receipt_identity}`;
   return `Process stop · receipt ${evidence.receipt_identity} · epoch ${evidence.receipt_epoch}`;
 }
-function OccurrenceView({ occurrence, family, mediaRead, mediaContent, identity, target = identity, definitionExternalId, api, followupId }: { api: ThreadFollowupsAPI; followupId: string; occurrence: FollowupOccurrence; family?: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; mediaContent?: ThreadsAPI['mediaContent']; identity: ThreadIdentity; target?: ThreadIdentity; definitionExternalId?: string | null }) {
+function OccurrenceView({ occurrence, family, mediaRead, mediaContent, identity, target = identity, api, followupId }: { api: ThreadFollowupsAPI; followupId: string; occurrence: FollowupOccurrence; family?: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; mediaContent?: ThreadsAPI['mediaContent']; identity: ThreadIdentity; target?: ThreadIdentity }) {
   const { t } = useI18n();
   const [navigationError, setNavigationError] = React.useState('');
   const [readingRun, setReadingRun] = React.useState(false);
   const delivery = occurrence.delivery;
-  const externalDelivery = occurrence.external_delivery;
-  const externalId = externalDelivery?.conversation_id ?? (delivery ? undefined : occurrence.target ? occurrence.target.externalConversationId : definitionExternalId);
-  const externalTurnId = externalDelivery?.consumed_by_turn_id ?? externalDelivery?.turn_id;
   const evidence = occurrence.evidence;
   const event = evidence.kind === 'plugin_events';
   const receiving = React.useMemo<ThreadIdentity>(() => delivery ? { runtime: 'agent', threadId: delivery.thread_id, branchId: delivery.branch_id } : occurrence.target ? { runtime: 'agent', threadId: occurrence.target.threadId, branchId: occurrence.target.branchId } : target, [delivery, occurrence.target, target]);
@@ -298,21 +294,16 @@ function OccurrenceView({ occurrence, family, mediaRead, mediaContent, identity,
       ? evidence.sources.map(source => `Condition ${source.source_index + 1} · accepted ${source.accepted_cursor} · ${evidenceLabel(source.evidence)}`).join('; ')
       : evidence.kind === 'plugin_events' ? t('arrangements.received', { count: evidence.event_ids.length, time: atLabel(evidence.received_at_ms) }) : evidence.kind === 'run_completed' || evidence.kind === 'goal_requested' ? `Original Run revision ${evidence.run_revision}` : evidenceLabel(evidence)}</p>
     {event && <p>{t('arrangements.sourceEvents')}: {evidence.kind === 'plugin_events' ? evidence.event_ids.join(', ') : ''}</p>}
-    {externalId ? <p>{t('arrangements.externalTarget', { conversation: externalId })}</p> : (event || delivery) && <p>{t('arrangements.receivingIdentity', { thread: receiving.threadId, branch: receiving.branchId })}</p>}
-    {externalDelivery && <p>{t('arrangements.externalTurn', { turn: externalTurnId ?? '', state: externalFollowupState(externalDelivery.state, t) })}{externalDelivery.hold_reason ? ` · ${externalFollowupHold(externalDelivery.hold_reason, t)}` : ''}</p>}
+    {(event || delivery) && <p>{t('arrangements.receivingIdentity', { thread: receiving.threadId, branch: receiving.branchId })}</p>}
     {delivery ? <p className="break-all text-xs text-muted-foreground">{event ? t('arrangements.delivery', { input: delivery.input_id, state: delivery.state, activation: delivery.activation_state }) : `Input ${delivery.input_id} · ${delivery.state} · activation ${delivery.activation_state}`}
       {delivery.run_id && ` · run ${delivery.run_id}`}{delivery.execution_id && ` · child execution ${delivery.execution_id}`}
       {delivery.delivered_cursor !== null && ` · delivered at ${delivery.delivered_cursor}`}{delivery.failure_code && ` · ${delivery.failure_code}`}</p>
-      : !externalDelivery && <p className="text-xs text-muted-foreground">{event ? t('arrangements.noDelivery') : 'No input bound'}</p>}
+      : <p className="text-xs text-muted-foreground">{event ? t('arrangements.noDelivery') : 'No input bound'}</p>}
     </details>
-    {event && <Button size="sm" variant="ghost" onClick={() => { setNavigationError(''); void (externalId ? openExternalConversationFromNavigation(externalId) : openThreadFromNavigation(receiving)).catch(cause => setNavigationError(cause instanceof Error ? cause.message : String(cause))); }}>{t('harness.threads.openConversation')}</Button>}
+    {event && <Button size="sm" variant="ghost" onClick={() => { setNavigationError(''); void openThreadFromNavigation(receiving).catch(cause => setNavigationError(cause instanceof Error ? cause.message : String(cause))); }}>{t('harness.threads.openConversation')}</Button>}
     {navigationError && <p role="alert">{navigationError}</p>}
     <ThreadFollowupOccurrenceDetails api={api} identity={identity} followupId={followupId} occurrence={occurrence} />
-    {externalId && externalTurnId && <>
-      <Button size="sm" variant="ghost" aria-expanded={readingRun} onClick={() => setReadingRun(value => !value)}>{t(readingRun ? 'arrangements.externalHide' : 'arrangements.externalRead')}</Button>
-      {readingRun && <React.Suspense fallback={<p>{t('common.loading')}</p>}><div className="h-96"><ExternalConversationView id={externalId} turnId={externalTurnId} readOnly /></div></React.Suspense>}
-    </>}
-    {!externalId && family && delivery?.run_id && <>
+    {family && delivery?.run_id && <>
       <Button size="sm" variant="ghost" aria-expanded={readingRun} onClick={() => setReadingRun(value => !value)}>{event ? t(readingRun ? 'arrangements.hideRun' : 'arrangements.viewRun') : readingRun ? 'Hide occurrence Run' : 'Read occurrence Run'}</Button>
       {readingRun && <ThreadRunHistory api={family} mediaRead={mediaRead} mediaContent={mediaContent} identity={receiving} runId={delivery.run_id} />}
     </>}
@@ -345,7 +336,7 @@ export function FollowupOccurrences({ api, family, mediaRead, mediaContent, iden
       {page && <>
         <p className="text-xs text-muted-foreground">{event ? t('arrangements.historySaved') : 'This is a saved page. Refresh to read current delivery states.'}</p>
         {page.occurrences.length === 0 && <p>{event ? t('arrangements.historyEmpty') : 'No occurrences in this page.'}</p>}
-        {page.occurrences.map(occurrence => <div key={occurrence.id} className="rounded border p-2"><OccurrenceView occurrence={occurrence} identity={identity} target={{ runtime: 'agent', threadId: item.thread_id, branchId: item.branch_id }} definitionExternalId={item.external_conversation_id} family={family} mediaRead={mediaRead} mediaContent={mediaContent} api={api} followupId={item.id} /></div>)}
+        {page.occurrences.map(occurrence => <div key={occurrence.id} className="rounded border p-2"><OccurrenceView occurrence={occurrence} identity={identity} target={{ runtime: 'agent', threadId: item.delivery_target?.threadId ?? item.thread_id, branchId: item.delivery_target?.branchId ?? item.branch_id }} family={family} mediaRead={mediaRead} mediaContent={mediaContent} api={api} followupId={item.id} /></div>)}
         {page.nextCursor !== null && <Button size="sm" variant="outline" disabled={loading} onClick={() => setRequest(value => ({ after: page.nextCursor!, previous: [...value.previous, value.after], revision: value.revision + 1 }))}>{event ? t('arrangements.historyNext') : 'Next occurrence page'}</Button>}
       </>}
       {request.previous.length > 0 && <Button size="sm" variant="ghost" disabled={loading} onClick={() => setRequest(value => ({ after: value.previous.at(-1), previous: value.previous.slice(0, -1), revision: value.revision + 1 }))}>{event ? t('arrangements.historyPrevious') : 'Previous occurrence page'}</Button>}

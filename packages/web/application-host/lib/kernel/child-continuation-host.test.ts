@@ -253,13 +253,13 @@ it.each(['preparing', 'ready'] as const)('managed continuation %s retains file_r
   }), signal);
   expect(consume).toHaveBeenCalledWith(service, { coordinatorHostId: 'coordinator', authorityId: bound.authorityId, resourceEpoch: bound.resourceEpoch });
   expect(service.release).toHaveBeenCalledOnce();
-  expect(child.launch.source).toBeNull();
+  expect(child.launch!.source).toBeNull();
 });
 
 it.each(['dispatch', 'user_continuation', 'message_request', 'followup', 'calendar'] as const)('source-free %s prepares real null context and launches without a file handoff or branch', async kind => {
   const child = execution();
   child.source = { kind: 'absent' }; child.source_basis = null; child.code_result = { kind: 'not_applicable' };
-  child.selected_profile.tools = []; child.launch.tools = []; child.input = { text: 'Continue capability work' };
+  child.selected_profile.tools = []; child.launch!.tools = []; child.input = { text: 'Continue capability work' };
   if (kind === 'dispatch') {
     child.trigger = { kind };
     child.dispatch_thread_role = 'worker';

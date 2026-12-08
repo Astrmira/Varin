@@ -564,11 +564,12 @@ impl Catalog {
         let mut execution = self.delegated_execution(&p.execution_id)?;
         let binding = p.binding;
         execution.configuration_ref = p.configuration_ref;
-        execution.launch.credential_scope = binding.credential_scope.clone();
-        execution.launch.connection_identity = binding.connection_identity()?;
-        execution.launch.provider_family = binding.configuration.provider_family.clone();
-        execution.launch.model = binding.configuration.model.clone();
-        execution.launch.configuration_generation = binding.configuration.configuration_generation;
+        let launch = execution.launch.as_mut().ok_or_else(|| RuntimeError::Invalid("a harness selects its own model".into()))?;
+        launch.credential_scope = binding.credential_scope.clone();
+        launch.connection_identity = binding.connection_identity()?;
+        launch.provider_family = binding.configuration.provider_family.clone();
+        launch.model = binding.configuration.model.clone();
+        launch.configuration_generation = binding.configuration.configuration_generation;
         execution.revision += 1;
         op.phase = OperationPhase::Terminal;
         op.outcome = Some(Outcome::Succeeded);

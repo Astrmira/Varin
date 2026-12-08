@@ -4,7 +4,7 @@ import type { ConversationOrganizationEntry } from '@varin/application-client';
 import { useConversationOrganizationStore } from '@/stores/useConversationOrganizationStore';
 import { BotFigure } from '@/workbenches/bot/BotFigure';
 import { Icon } from '@/components/icon/Icon';
-import { openThreadFromNavigation, openExternalConversationFromNavigation } from '@/lib/agent-runtime/threadNavigation';
+import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import { toast } from '@/components/ui';
 
 /** All directory views consume the Catalog's original provenance, never the latest requester. */
@@ -20,6 +20,6 @@ export function ConversationOrigin({ origin, main = false }: { origin: Conversat
   if (main || !origin.conversation) return <span title={label} aria-label={label} className="shrink-0">{figure}</span>;
   return <button type="button" className="shrink-0 rounded-sm focus-visible:ring-2 focus-visible:ring-primary" title={`${t('organization.origin')} · ${label}`} aria-label={t('organization.openOrigin', { name: label })} onClick={event => {
     event.stopPropagation(); const target = origin.conversation!;
-    void (target.kind === 'native' ? openThreadFromNavigation({ threadId: target.id }) : openExternalConversationFromNavigation(target.id)).catch(error => toast.error(String(error)));
+    void openThreadFromNavigation({ threadId: target.id }).catch(error => toast.error(String(error)));
   }}>{figure}</button>;
 }

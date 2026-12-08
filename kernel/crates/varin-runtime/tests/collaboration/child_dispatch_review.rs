@@ -67,13 +67,13 @@ fn child_work_focus_is_frozen_at_admission_and_inherited_by_recursive_dispatch_a
         let child = f.accept();
         let view = f.db.capture_child_read(child.clone()).load().unwrap();
         assert_eq!(view.input.work_focus.as_deref(), requested);
-        assert_eq!(child.launch.agent.as_ref().map(|agent| agent.work_focus.as_str()).unwrap_or("general"), expected);
+        assert_eq!(child.launch.as_ref().unwrap().agent.as_ref().map(|agent| agent.work_focus.as_str()).unwrap_or("general"), expected);
         assert_eq!(view.selected_profile.tools, original_tools);
         let (source, proposal, basis) = child_context(&child);
         let ready = f.db.prepare_child(&child.operation_id, source, proposal, basis).unwrap();
         let run_id = ready.receipt.as_ref().unwrap().run_id.clone();
         let launch = f.db.launch_intent(&run_id).unwrap().unwrap().selection;
-        assert_eq!(launch.agent, child.launch.agent);
+        assert_eq!(launch.agent, child.launch.as_ref().unwrap().agent);
         let prepared = f.db.prepare_child_dispatch_binding(&run_id, ChildModelBinding {
             configuration: serde_json::from_value(f.db.run(&run_id).unwrap().configuration).unwrap(),
             credential_scope: launch.credential_scope.clone(),
@@ -82,7 +82,7 @@ fn child_work_focus_is_frozen_at_admission_and_inherited_by_recursive_dispatch_a
         let root = f.root.clone();
         drop(f.db);
         f.db = Catalog::open(&root).unwrap();
-        assert_eq!(f.db.child_task(&child.operation_id).unwrap().launch.agent, launch.agent);
+        assert_eq!(f.db.child_task(&child.operation_id).unwrap().launch.unwrap().agent, launch.agent);
         let nested = f.db.capture_child_dispatch(&reference).load().unwrap();
         let mut input = f.input.clone();
         input.work_focus = None;
@@ -231,7 +231,7 @@ fn child_body_roots_survive_collection_and_broken_task_text_does_not_block_contr
     let child = f.accept();
     assert!(child.receipt.is_none());
     assert_ne!(
-        child.launch.extension_bindings_ref,
+        child.launch.as_ref().unwrap().extension_bindings_ref,
         f.db.launch_metadata(&f.context.run_id)
             .unwrap()
             .unwrap()
@@ -244,6 +244,7 @@ fn child_body_roots_survive_collection_and_broken_task_text_does_not_block_contr
             .load()
             .unwrap()
             .launch
+            .unwrap()
             .extension_bindings
             .is_empty()
     );
@@ -254,7 +255,7 @@ fn child_body_roots_survive_collection_and_broken_task_text_does_not_block_contr
     content_collection::collect(|| f.db.prepare_content_collection(Default::default())).unwrap();
     let view = f.db.capture_child_read(child.clone()).load().unwrap();
     assert_eq!(view.input, f.input);
-    assert_eq!(view.launch.tools, f.launch.tools);
+    assert_eq!(view.launch.as_ref().unwrap().tools, f.launch.tools);
     assert!(serde_json::to_value(&child).unwrap().get("input").is_none());
     let hash = child.input_ref["content_object"]
         .as_str()
@@ -1260,7 +1261,7 @@ fn fixed_parent_can_admit_private_writable_child_and_cancelled_empty_report_keep
     assert_eq!(child.code_result, ChildCodeResult::Pending);
     let pending = f.db.capture_child_read(child.clone()).load().unwrap();
     assert_eq!(
-        pending.launch.source.as_ref().unwrap().mode,
+        pending.launch.as_ref().unwrap().source.as_ref().unwrap().mode,
         SourceMode::FixedBranch
     );
     let execution = f.db.delegated_execution(&child.execution_id).unwrap();

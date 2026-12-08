@@ -11,7 +11,6 @@ export interface ConversationExportOptions {
   includeAttachments: boolean;
 }
 export type ThreadExportSelection = ThreadIdentity & ConversationExportOptions;
-export type ExternalExportSelection = ConversationExportOptions & { id: string };
 export type ConversationWorkflowSource = ThreadIdentity | { runtime: 'external'; id: string };
 export type ThreadMemoryDestination = { kind: 'bot' | 'session'; id: string } | { kind: 'user' } | AgentMemoryScope;
 export interface ThreadRememberScope { destination: ThreadMemoryDestination; revision: string | number; label?: string }

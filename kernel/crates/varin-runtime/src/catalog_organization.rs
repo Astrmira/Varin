@@ -7,18 +7,16 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConversationRef {
     Native { id: String },
-    External { id: String },
 }
 impl ConversationRef {
     pub fn id(&self) -> &str {
         match self {
-            Self::Native { id } | Self::External { id } => id,
+            Self::Native { id } => id,
         }
     }
     fn kind(&self) -> &str {
         match self {
             Self::Native { .. } => "native",
-            Self::External { .. } => "external",
         }
     }
 }
@@ -137,7 +135,6 @@ pub struct ParentVersion {
 pub enum OrganizationObject {
     Container { id: String },
     Native { id: String },
-    External { id: String },
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -419,7 +416,6 @@ fn require_conversation(
 ) -> Result<()> {
     let available=match reference {
         ConversationRef::Native{id}=>db.query_row("SELECT EXISTS(SELECT 1 FROM threads t LEFT JOIN thread_creations c ON c.thread_id=t.id WHERE t.id=?1 AND (t.principal_id IS NULL OR t.principal_id IS ?2) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval'))",params![id,principal],|r|r.get::<_,bool>(0))?,
-        ConversationRef::External{id}=>db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM external_conversations WHERE id=?1 AND json_extract(body,'$.principalId') IS ?2 AND coalesce(json_extract(body,'$.deleted'),0)=0 AND {})", super::external::PUBLISHED_CONVERSATION),params![id,principal],|r|r.get(0))?,
     };
     if !available {
         return Err(RuntimeError::NotFound(
@@ -434,7 +430,6 @@ fn original_parent(
 ) -> Result<Option<ConversationRef>> {
     let parent:Option<String>=match reference {
         ConversationRef::Native{id}=>db.query_row("SELECT json_extract(body,'$.parent_thread_id') FROM child_tasks WHERE child_thread_id=?1 ORDER BY rowid LIMIT 1",[id],|r|r.get(0)).optional()?.flatten(),
-        ConversationRef::External{id}=>db.query_row("SELECT json_extract(body,'$.parent_thread_id') FROM external_children WHERE json_extract(body,'$.conversation_id')=?1 AND json_extract(body,'$.dispatch_operation_id') IS NULL AND json_extract(body,'$.message_kind') IS NULL ORDER BY rowid LIMIT 1",[id],|r|r.get(0)).optional()?.flatten(),
     };
     Ok(parent.map(|id| ConversationRef::Native { id }))
 }
@@ -468,7 +463,6 @@ fn position(db: &Connection, scope: &str, r: &ConversationRef) -> Result<Positio
         // Removed ancestors retain their navigation and provenance; cross-principal ancestors never do.
         let owner = match &parent {
             ConversationRef::Native { id } => principals::thread(db, id)?,
-            ConversationRef::External { .. } => None,
         };
         if owner.is_some() && owner != principal {
             break;
@@ -529,21 +523,6 @@ fn bump_parent(db: &Connection, scope: &str, parent: Option<&str>) -> Result<()>
     }
     Ok(())
 }
-pub(super) fn publish_external(tx: &Transaction<'_>, principal: Option<&str>, id: &str) -> Result<()> {
-    let scope = scope(principal)?;
-    ensure_space(tx, &scope)?;
-    let reference = ConversationRef::External { id: id.into() };
-    let parent = position(tx, &scope, &reference)?.container_id;
-    bump_parent(tx, &scope, parent.as_deref())?;
-    let revision = tx.query_row(
-        "UPDATE organization_spaces SET revision=revision+1 WHERE scope=?1 RETURNING revision",
-        [&scope],
-        |row| read_number(row, 0),
-    )?;
-    event(tx, &format!("organization:{scope}"), revision, "organization.changed",
-        json!({"scope":scope,"conversation":reference}))?;
-    Ok(())
-}
 fn check_parents(
     db: &Connection,
     scope: &str,
@@ -573,7 +552,6 @@ fn object_reference(object: &OrganizationObject) -> Option<ConversationRef> {
     match object {
         OrganizationObject::Container { .. } => None,
         OrganizationObject::Native { id } => Some(ConversationRef::Native { id: id.clone() }),
-        OrganizationObject::External { id } => Some(ConversationRef::External { id: id.clone() }),
     }
 }
 fn siblings(db: &Connection, scope: &str, parent: Option<&str>) -> Result<Vec<OrganizationObject>> {
@@ -589,11 +567,7 @@ fn siblings(db: &Connection, scope: &str, parent: Option<&str>) -> Result<Vec<Or
     }
     let rows=db.prepare("SELECT kind,id,sort_order FROM organization_positions WHERE scope=?1 AND container_id IS ?2 AND is_explicit=1")?.query_map(params![scope,parent],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,read_number(r,2)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
     for (kind, id, order) in rows {
-        let o = if kind == "native" {
-            OrganizationObject::Native { id: id.clone() }
-        } else {
-            OrganizationObject::External { id: id.clone() }
-        };
+        let o = OrganizationObject::Native { id: id.clone() };
         list.push((order, format!("{kind}:{id}"), o));
     }
     list.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
@@ -927,7 +901,6 @@ impl Catalog {
                                 let original=original_parent(&tx,&reference)?.ok_or_else(||RuntimeError::Invalid("only original subtasks can restore inherited placement".into()))?;
                                 let owner = match &original {
                                     ConversationRef::Native { id } => principals::thread(&tx, id)?,
-                                    ConversationRef::External { .. } => None,
                                 };
                                 if owner.is_some() && owner.as_deref() != principal
                                     || direct_bot(&tx, &original)?.is_some()
@@ -1250,7 +1223,6 @@ fn direct_bot(db: &Connection, r: &ConversationRef) -> Result<Option<String>> {
                 |r| r.get(0),
             )
             .optional()?),
-        ConversationRef::External { .. } => Ok(None),
     }
 }
 fn origin(db: &Connection, principal: Option<&str>, r: &ConversationRef) -> Result<Origin> {
@@ -1263,11 +1235,9 @@ fn origin(db: &Connection, principal: Option<&str>, r: &ConversationRef) -> Resu
         if !seen.insert(parent.clone()) {
             return Err(RuntimeError::Invalid("origin ancestry cycle".into()));
         }
-        if let ConversationRef::Native { id } = &parent {
-            let owner = principals::thread(db, id)?;
-            if owner.is_some() && owner.as_deref() != principal {
-                break;
-            }
+        let owner = principals::thread(db, parent.id())?;
+        if owner.is_some() && owner.as_deref() != principal {
+            break;
         }
         if let Some(id) = direct_bot(db, &parent)? {
             bot = Some(id);
@@ -1295,15 +1265,6 @@ pub(super) fn conversation(
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, read_number(row, 3)?)),
         )?,
-        ConversationRef::External { id } => {
-            let v: Value = record(db, "external_conversations", id)?;
-            (
-                v["title"].as_str().unwrap_or("").to_owned(),
-                v["archived"] == true,
-                v["pinned"] == true,
-                v["revision"].as_u64().unwrap_or(1),
-            )
-        }
     };
     Ok(ConversationEntry {
         conversation: r.clone(),
@@ -1348,18 +1309,12 @@ impl DirectoryMetadata {
             .query_map([principal], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<BTreeSet<_>, _>>()?;
         let native = db.prepare("SELECT c.child_thread_id,json_extract(c.body,'$.parent_thread_id') FROM child_tasks c JOIN threads t ON t.id=c.child_thread_id WHERE (t.principal_id IS NULL OR t.principal_id IS ?1) ORDER BY c.rowid")?.query_map([principal], |r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
-        let external = db.prepare("SELECT e.id,json_extract(c.body,'$.parent_thread_id') FROM external_children c JOIN external_conversations e ON e.id=json_extract(c.body,'$.conversation_id') WHERE json_extract(e.body,'$.principalId') IS ?1 AND json_extract(c.body,'$.dispatch_operation_id') IS NULL AND json_extract(c.body,'$.message_kind') IS NULL ORDER BY c.rowid")?.query_map([principal], |r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         let mut parents = BTreeMap::new();
         // Preserve the original first relation, including a null first parent.
         let mut seen = BTreeSet::new();
         for (r, parent) in native
             .into_iter()
             .map(|(id, p)| (ConversationRef::Native { id }, p))
-            .chain(
-                external
-                    .into_iter()
-                    .map(|(id, p)| (ConversationRef::External { id }, p)),
-            )
         {
             if seen.insert(r.clone()) {
                 if let Some(id) = parent {
@@ -1369,8 +1324,7 @@ impl DirectoryMetadata {
         }
         let bots=db.prepare("SELECT b.thread_id,b.bot_id FROM direct_bot_threads b JOIN threads t ON t.id=b.thread_id WHERE (t.principal_id IS NULL OR t.principal_id IS ?1)")?.query_map([principal],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<std::result::Result<BTreeMap<_,_>,_>>()?;
         let rows=db.prepare("SELECT kind,id,container_id,sort_order,revision,is_explicit FROM organization_positions WHERE scope=?1")?.query_map([scope],|r|{
-            let kind:String=r.get(0)?;let id:String=r.get(1)?;
-            let conversation=if kind=="native" {ConversationRef::Native{id}} else {ConversationRef::External{id}};
+            let conversation=ConversationRef::Native { id: r.get(1)? };
             Ok((conversation.clone(),Position{conversation,container_id:r.get(2)?,order:read_number(r,3)?,revision:read_number(r,4)?,explicit:r.get(5)?,inherited_from:None}))
         })?.collect::<std::result::Result<BTreeMap<_,_>,_>>()?;
         let by_id: BTreeMap<_, _> = containers.iter().map(|c| (c.id.clone(), c)).collect();
@@ -1412,7 +1366,6 @@ impl DirectoryMetadata {
     fn owns(&self, r: &ConversationRef) -> bool {
         match r {
             ConversationRef::Native { id } => self.owners.contains(id),
-            ConversationRef::External { .. } => false,
         }
     }
     fn effective_position(&mut self, r: &ConversationRef) -> Result<(Option<String>, u64)> {
@@ -1456,10 +1409,8 @@ impl DirectoryMetadata {
                 break bot.clone();
             }
             chain.push(node.clone());
-            if let ConversationRef::Native { id } = &node {
-                if let Some(bot) = self.bots.get(id) {
-                    break Some(bot.clone());
-                }
+            if let Some(bot) = self.bots.get(node.id()) {
+                break Some(bot.clone());
             }
             next = self.parents.get(&node).cloned();
         };
@@ -1502,10 +1453,7 @@ impl DirectoryMetadata {
         let origin = Origin {
             bot_id: self.ancestor_bot(&r)?,
             conversation: self.parents.get(&r).cloned(),
-            direct_bot_id: match &r {
-                ConversationRef::Native { id } => self.bots.get(id).cloned(),
-                _ => None,
-            },
+            direct_bot_id: self.bots.get(r.id()).cloned(),
         };
         Ok(ConversationEntry {
             conversation: r,
@@ -1602,8 +1550,8 @@ fn snapshot(
     } else {
         String::new()
     };
-    let mut metadata = db.prepare(&format!("SELECT t.id,t.title,t.archived,t.pinned,t.revision,t.updated_at_ms FROM threads t LEFT JOIN thread_creations c ON c.thread_id=t.id WHERE (t.principal_id IS NULL OR t.principal_id IS ?1) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval') {bot_visibility} ORDER BY t.id"))?.query_map([principal],|r|Ok((ConversationRef::Native{id:r.get(0)?},r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,read_number(r,4)?,read_number(r,5)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
-    metadata.extend(db.prepare(&format!("SELECT id,coalesce(json_extract(body,'$.title'),''),coalesce(json_extract(body,'$.archived'),0),coalesce(json_extract(body,'$.pinned'),0),coalesce(json_extract(body,'$.revision'),1),coalesce(json_extract(body,'$.updatedAt'),0) FROM external_conversations WHERE json_extract(body,'$.principalId') IS ?1 AND coalesce(json_extract(body,'$.deleted'),0)=0 AND {} ORDER BY id", super::external::PUBLISHED_CONVERSATION))?.query_map([principal],|r|Ok((ConversationRef::External{id:r.get(0)?},r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,read_number(r,4)?,read_number(r,5)?)))?.collect::<std::result::Result<Vec<_>,_>>()?);
+    let metadata = db.prepare(&format!("SELECT t.id,t.title,t.archived,t.pinned,t.revision,t.updated_at_ms FROM threads t LEFT JOIN thread_creations c ON c.thread_id=t.id WHERE (t.principal_id IS NULL OR t.principal_id IS ?1) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval') AND {} {bot_visibility} ORDER BY t.id", harness_threads::VISIBLE))?.query_map([principal],|r|Ok((ConversationRef::Native{id:r.get(0)?},r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,read_number(r,4)?,read_number(r,5)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+
     let all_containers = containers(db, &scope)?;
     let mut directory = DirectoryMetadata::load(db, principal, &scope, &all_containers)?;
     // Names are a request-local projection from Settings. Keep only identities
@@ -1754,7 +1702,6 @@ fn snapshot(
         for (index, e) in entries.iter().enumerate() {
             let object = match &e.conversation {
                 ConversationRef::Native { id } => OrganizationObject::Native { id: id.clone() },
-                ConversationRef::External { id } => OrganizationObject::External { id: id.clone() },
             };
             nodes.push((
                 e.position.container_id.clone(),

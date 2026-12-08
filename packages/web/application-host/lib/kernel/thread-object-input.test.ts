@@ -55,15 +55,15 @@ it('rejects a same-thread wrong branch, unreachable target and cyclic family pag
 
 it('gives a Bot a read_thread locator for the original external conversation only within the same principal', async () => {
   const f = fixture();
-  const externalConversation = vi.fn(async () => ({ id: 'external:original', title: 'Original review', principalId: 'owner', deleted: false }));
   const thread = await f.runtime.thread(identity.threadId);
-  f.runtime.thread.mockResolvedValueOnce({ ...thread, principal_id: 'owner' });
-  const prepare = createThreadObjectInputPreparer({ ...f, externalConversation });
+  f.runtime.thread.mockImplementation(async id => id === 'external:original'
+    ? { ...thread, principal_id: 'owner', harness: { harness: 'codex' } } as typeof thread
+    : { ...thread, principal_id: 'owner' });
   const text = '请接手 @Original review';
   const input = { ...identity, text, references: [{ kind: 'external' as const, conversationId: 'external:original', start: text.indexOf('@'), end: text.length }] };
-  expect(await prepare(input)).toContain('"nextRead":{"tool":"read_thread","arguments":{"threadId":"external:original","query":{"kind":"recent"}}}');
+  expect(await f.prepare(input)).toContain('"nextRead":{"tool":"read_thread","arguments":{"threadId":"external:original","query":{"kind":"recent"}}}');
   f.runtime.thread.mockResolvedValueOnce({ ...thread, principal_id: 'other' });
-  await expect(prepare(input)).rejects.toMatchObject({ code: 'reference-denied' });
+  await expect(f.prepare(input)).rejects.toMatchObject({ code: 'reference-denied' });
   expect(f.runtime.familyList).not.toHaveBeenCalled();
 });
 

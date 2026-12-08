@@ -55,6 +55,9 @@ pub(super) enum SubmissionOrigin {
     Summary { source_branch_id: String },
 }
 pub struct PreparedSubmission {
+    pub(super) harness_directory: Option<String>,
+    pub(super) harness_private_source: Option<launches::SourceSelection>,
+    pub(super) harness_prepared_launch: Option<harness_threads::HarnessLaunch>,
     pub(super) workbench_child: bool,
     pub(super) extension_admission: Option<launches::ExtensionAdmission>,
     pub(super) attachments: Vec<super::attachments::Attachment>,
@@ -75,6 +78,7 @@ pub struct PreparedSubmission {
     pub(super) _publication: crate::content::ContentPublication,
 }
 pub(super) struct SubmissionBody {
+    pub source_without_launch: Option<launches::SourceSelection>,
     pub input_id: Option<String>,
     pub model_attachments: Option<Vec<super::attachments::Attachment>>,
     pub inherited_context: Option<crate::context_retention::RetainedContext>,
@@ -328,6 +332,9 @@ impl SubmissionPreparation {
                 .0
                 .clone();
             return Ok(PreparedSubmission {
+                harness_directory: None,
+                harness_private_source: None,
+                harness_prepared_launch: None,
                 workbench_child: false,
                 extension_admission: None,
                 attachments: Vec::new(),
@@ -394,6 +401,7 @@ impl SubmissionPreparation {
             }
         } else { None };
         let mut prepared = PreparedSubmission::stage(SubmissionBody {
+            source_without_launch: None,
             input_id: Some(self.input_id),
             model_attachments: Some(self.model_attachments),
             inherited_context: None,
@@ -421,6 +429,7 @@ impl SubmissionPreparation {
 impl PreparedSubmission {
     pub(super) fn stage(body: SubmissionBody) -> Result<Self> {
         let SubmissionBody {
+            source_without_launch,
             input_id: selected_input_id,
             model_attachments,
             inherited_context,
@@ -479,7 +488,7 @@ impl PreparedSubmission {
             SubmissionOrigin::Summary { .. } => &None,
         };
         let active = current.map(context::CheckpointRead::load).transpose()?;
-        let selected_source = launch.as_ref().and_then(|launch| launch.source.clone());
+        let selected_source = launch.as_ref().and_then(|launch| launch.source.clone()).or(source_without_launch);
         let branch_default = matches!(&origin, SubmissionOrigin::User { workspace_revision, .. } if *workspace_revision > 0);
         let context_source = if inherit_source && !branch_default {
             active.as_ref().and_then(|checkpoint| checkpoint.resources.as_ref()).and_then(|resources| resources.source.clone())
@@ -682,6 +691,9 @@ impl PreparedSubmission {
             .map(|selection| launch_content::LaunchSelectionMetadata::stage(&content, selection))
             .transpose()?;
         Ok(Self {
+            harness_directory: None,
+            harness_private_source: None,
+            harness_prepared_launch: None,
             extension_admission: None,
             workbench_child: false,
             attachments: model_attachments.unwrap_or(super::attachments::input_attachments(&command.input)?),

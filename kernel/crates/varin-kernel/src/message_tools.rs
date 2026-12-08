@@ -75,14 +75,6 @@ struct MessageTools {
     attachments: Option<crate::host_query::OwnerChannel>,
 }
 impl MessageTools {
-    fn external(&self, context: &ToolExecutionContext, call: &ToolCall)
-        -> Result<Option<varin_runtime::catalog::external_messages::Preparation>, ExecutionError> {
-        let input = input(call)?;
-        let db = self.catalog.lock().map_err(error)?;
-        let Some(target) = input.target_thread_id.as_deref() else { return Ok(None); };
-        if db.external_conversation_message_target(&context.run_id, target).map_err(error)?.is_none() { return Ok(None); }
-        db.prepare_external_message(context, call.clone(), input).map(Some).map_err(error)
-    }
     fn capture(
         &self,
         context: &ToolExecutionContext,
@@ -172,7 +164,7 @@ impl ToolExecutor for MessageTools {
             return Err(error("send cancelled"));
         }
         // Routing and the frozen original call are checked before attachment I/O.
-        if self.external(context, call)?.is_none() { self.capture(context, call)?; }
+        self.capture(context, call)?;
         crate::attachment_tools::authorize_invocation(&self.catalog, context, call)?;
         Ok(())
     }
@@ -185,21 +177,6 @@ impl ToolExecutor for MessageTools {
     ) -> ToolCompletion {
         let result = (|| -> Result<ToolCompletion, ExecutionError> {
             let selections = input(call)?.attachments;
-            if let Some(preparation) = self.external(context, call)? {
-                if let Some(attachments) = preparation.existing_attachments().map_err(error)? {
-                    let prepared = preparation.with_attachments(attachments).load().map_err(error)?;
-                    return self.catalog.lock().map_err(error)?.admit_external_message(prepared).map_err(error);
-                }
-                let (target, branch) = preparation.target();
-                let attachments = crate::attachment_tools::prepare(self.attachments.as_ref(),
-                    &self.catalog, context, call, target, branch, &selections, cancel)?;
-                let admission = (|| {
-                    let prepared = preparation.with_attachments(attachments.attachments.clone()).load().map_err(error)?;
-                    if cancel.is_cancelled() { return Err(error("send cancelled before acceptance")); }
-                    self.catalog.lock().map_err(error)?.admit_external_message(prepared).map_err(error)
-                })();
-                return admission.map_err(|mut failure| { attachments.release_failed(&self.catalog, &mut failure); failure });
-            }
             let preparation = self.capture(context, call)?;
             let identity = preparation.identity();
             let delivered = self.catalog.lock().map_err(error)?

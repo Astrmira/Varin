@@ -376,7 +376,6 @@ impl PreparedAttachments {
                 .attachment_delivery("input", &format!("message:{operation}"))
                 .map_err(error)?
                 .is_some()
-                || catalog.external_child(operation).map_err(error)?.is_some()
             {
                 return Ok(true);
             }

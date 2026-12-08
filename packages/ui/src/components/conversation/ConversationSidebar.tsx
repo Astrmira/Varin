@@ -53,7 +53,7 @@ import {
   isDesktopLocalOriginActive,
 } from '@/lib/desktop';
 import { startThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
-import { openConversationFromNavigation as openThreadFromNavigation, useExternalAgentStore } from '@/stores/useExternalAgentStore';
+import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import { WorkbenchProfileSwitcher } from '@/components/layout/WorkbenchProfileSwitcher';
 import { cn, formatDirectoryName, getRevealLabelKey } from '@/lib/utils';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -471,9 +471,7 @@ export const ConversationSidebar: React.FC<ConversationSessionSidebarProps> = ({
   const { files } = apis;
   const { summaries, attentionBySession, activeSessions } = useSidebarCatalog();
   const allSummaries = summaries;
-  const nativeSessionId = useThreadStore(state => state.selectedIdentity?.threadId ?? null);
-  const externalSessionId = useExternalAgentStore(state => state.selectedId);
-  const currentSessionId = externalSessionId ?? nativeSessionId;
+  const currentSessionId = useThreadStore(state => state.selectedIdentity?.threadId ?? null);
   const listRef = React.useRef<HTMLDivElement | null>(null);
   const catalogLoaded = useThreadStore(state => state.catalogLoaded);
   const catalogLoading = useThreadStore(state => state.catalogLoading);
@@ -481,10 +479,8 @@ export const ConversationSidebar: React.FC<ConversationSessionSidebarProps> = ({
   const runtimeKey = useThreadStore(state => state.hostKey);
   const [treeExpansion, setTreeExpansion] = useConversationTreeExpansion();
   const loadCatalog = useThreadStore(state => state.loadCatalog);
-  const updateNativeThread = useThreadStore(state => state.updateThread);
-  const deleteNativeSession = useThreadStore(state => state.deleteThread);
-  const updateThread = React.useCallback((id: string, patch: { title?: string; pinned?: boolean; archived?: boolean }) => useExternalAgentStore.getState().conversations.some(v => v.id === id) ? useExternalAgentStore.getState().update(id, patch) : updateNativeThread(id, patch), [updateNativeThread]);
-  const deleteSession = React.useCallback((id: string) => useExternalAgentStore.getState().conversations.some(v => v.id === id) ? useExternalAgentStore.getState().update(id, { deleted: true }) : deleteNativeSession(id), [deleteNativeSession]);
+  const updateThread = useThreadStore(state => state.updateThread);
+  const deleteSession = useThreadStore(state => state.deleteThread);
   const renameSession = React.useCallback((id: string, title: string) => updateThread(id, { title }), [updateThread]);
   const archiveSession = React.useCallback((id: string) => updateThread(id, { archived: true }), [updateThread]);
   const pendingDialogCountBySession: Record<string, number> = {};
@@ -698,7 +694,7 @@ export const ConversationSidebar: React.FC<ConversationSessionSidebarProps> = ({
 
   const handleOpenScheduledTasks = React.useCallback(() => {
     const navigation = useThreadStore.getState();
-    const key = navigation.hostKey === threadHostKey() && !useExternalAgentStore.getState().selectedId ? selectedComposerKey(navigation) : null;
+    const key = navigation.hostKey === threadHostKey() ? selectedComposerKey(navigation) : null;
     const draft = key ? useThreadDraftStore.getState().drafts[key] : undefined;
     setScheduledTasksDialogOpen(true, key && !draft?.harnessId ? { identity: navigation.selectedIdentity ?? undefined, model: draft?.model } : undefined);
     if (mobileVariant) setSessionSwitcherOpen(false);
@@ -1154,7 +1150,7 @@ export const ConversationSidebar: React.FC<ConversationSessionSidebarProps> = ({
                 else toast.error(result.error);
               });
             }}
-            onResumeTitles={(session) => { void updateNativeThread(session.id, { titleMode: 'automatic' }).catch(error => toast.error(error instanceof Error ? error.message : String(error))); }}
+            onResumeTitles={(session) => { void updateThread(session.id, { titleMode: 'automatic' }).catch(error => toast.error(error instanceof Error ? error.message : String(error))); }}
             onTogglePinned={(session) => togglePinned({
               directory: session.cwd,
               sessionId: session.id,

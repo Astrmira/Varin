@@ -344,7 +344,7 @@ it.each([true, false])('offers only real external send choices (current-turn sup
   expect(entries.some(item => item.textContent === 'external.sendCurrentTurn')).toBe(canSteer);
   const later = entries.find(item => item.textContent?.startsWith('external.sendNextTurn'))!;
   expect(later).toBeDefined();
-  expect(container.textContent).toContain('external.nextTurnOptionsHint');
+  expect(container.querySelector(`button[aria-label="${canSteer ? 'external.sendCurrentTurn' : 'external.sendNextTurn'}"]`)).not.toBeNull();
   await act(async () => later.click());
   expect(prepareSendMode).toHaveBeenLastCalledWith('next_run');
   expect(sent).toEqual(['Existing draft']);

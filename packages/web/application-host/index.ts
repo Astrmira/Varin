@@ -4,15 +4,13 @@ import {createManagedTerminalOwner} from './lib/terminal/managed-owner.js';
 import {authorizeManagedTerminal,registerManagedTerminalRoutes} from './lib/terminal/managed-routes.js';
 import { createManagedProjectManagementOwner } from './lib/projects/managed-project-management.js';
 import { registerProjectManagementRoutes, registerProjectPreferencesRoutes } from './lib/projects/project-management-routes.js';
-import {createManagedExternalChildSourceOwner} from './lib/external-agents/managed-child-source.js';
 import {createManagedExternalProjectSourceOwner} from './lib/external-agents/managed-project-source.js';
 import { readConversationOrganizationLabels } from './lib/conversation-organization/labels.js';
 import { parseConversationOrganizationPlacement } from '@varin/application-client';
 import { ConversationOrganizationService } from './lib/conversation-organization/service.js';
 import { registerConversationOrganizationRoutes } from './lib/conversation-organization/routes.js';
 import { createThreadUserDispatch } from './lib/kernel/thread-user-dispatch.js';
-import { createExternalUserDispatch } from './lib/kernel/external-user-dispatch.js';
-import { registerExternalUserDispatchRoutes, registerThreadUserDispatchRoutes } from './lib/kernel/thread-user-dispatch-routes.js';
+import { registerThreadUserDispatchRoutes } from './lib/kernel/thread-user-dispatch-routes.js';
 import { createAbsoluteAttachmentCapture } from './lib/kernel/attachment-absolute.js';
 import { releaseDeletedAttachmentSources } from './lib/kernel/attachment-retention.js';
 import { createThreadAttachments } from './lib/kernel/thread-attachments.js';
@@ -102,7 +100,6 @@ import { createChildProfilePreparer } from './lib/kernel/child-profiles.js';
 import { createCodeExchangeOwner, CODE_EXCHANGE_CAPABILITY } from './lib/kernel/code-exchange.js';
 import { createCodeExchangeQueue } from './lib/kernel/code-exchange-queue.js';
 import { exchangeManagedCode } from './lib/kernel/managed-code-exchange.js';
-import { exchangeExternalCode } from './lib/external-agents/code-exchange.js';
 import { createPlanOwner } from './lib/kernel/plan-owner.js';
 import { PlanService } from './lib/kernel/plan-service.js';
 import { createPersonalizationContextResolver } from './lib/memory/personalization-context.js';
@@ -175,7 +172,6 @@ import { registerThreadRememberRoutes } from './lib/memory/thread-remember-route
 import { registerThreadRoutes } from './lib/kernel/thread-routes.js';
 import { currentRequestPrincipal, withRequestPrincipal, createThreadPrincipalMiddleware } from './lib/kernel/request-principal.js';
 import { createHostExternalAgents } from './lib/external-agents/host-external-agents.js';
-import { createExternalSourceOwner } from './lib/external-agents/source.js';
 import { registerExternalAgentRoutes } from './lib/external-agents/routes.js';
 import { createSettingsToolOwner, SETTINGS_CAPABILITY } from './lib/kernel/settings-tool-owner.js';
 import { createEnvironmentForwardRuntime } from './lib/workspace-forwards/environment-forwards.js';
@@ -1339,6 +1335,7 @@ async function startHost(
     hostId: extensionRuntime.services.hostId,
     documents: documentsAuthority,
     kernel: kernelClient,
+    prepareDraftLiveRoot: (workspaceId, threadId, signal) => liveSources.prepare(workspaceId, workspaceId, threadId, signal),
     managed: () => ({
       coordinatorHostId: agentRuntime.coordinatorHostId,
       source: (owner, signal) => agentRuntime.managedSource(owner, signal),
@@ -2280,6 +2277,7 @@ async function startHost(
     releaseAttachmentSources: (plan, signal) => releaseDeletedAttachmentSources(kernelClient, agentRuntime, plan, signal),
     releaseSource:(source,id,signal)=>nativeWorkspaces!.retireSource(source,id,signal),
     releasePreparations:threads=>releaseSourcePreparations(threads),
+    releaseHarness: (threadId, signal) => externalAgents.releaseDeletedThread(threadId, signal),
     releaseBrowser: async (threadId: string) => { await browserResources.releaseThread(threadId); if ((await browserSettings.preferred(threadId)).task) await browserSettings.selectTask(threadId, null); } });
   const contentMaintenance = createContentMaintenance({ runtime: agentRuntime,
     releaseDeletedResources: signal => threadMaterialLifetime.releaseDeleted(signal),
@@ -2419,7 +2417,7 @@ async function startHost(
   };
   registerThreadUserDispatchRoutes(app, createThreadUserDispatch({ runtime: agentRuntime, models: modelsService, attachments: threadAttachments,
     ensureOrganization: async signal => { signal?.throwIfAborted(); await ensureOrganization(currentRequestPrincipal() ?? null); signal?.throwIfAborted(); } }), uiAuthController.requireAuth);
-  externalAgents.bindAttachments(threadAttachments);
+  kernelClient.setHarnessExecutor((input, instanceId, signal) => externalAgents.executeThreadRun(input, instanceId, signal, threadAttachments));
   registerInteractiveUiRoutes(app, interactiveUi, uiAuthController.requireAuth);
   kernelClient.setResourceOwner(createResourceOwner({ runtime: agentRuntime, resources: threadResources, ui: interactiveUi, attachments: threadAttachments,
     organization: async (request, run, signal) => {
@@ -2467,17 +2465,7 @@ async function startHost(
             ...(input.organization === undefined ? {} : { organization: parseConversationOrganizationPlacement(input.organization) }) });
           return { result };
         }
-        if (request.action !== 'external_metadata') throw new Error('Unknown organization lifecycle action');
-        const input = request.input;
-        if (typeof input.conversationId !== 'string' || typeof input.key !== 'string' || !Number.isSafeInteger(input.expectedRevision)
-          || Object.keys(input).some(key => !['conversationId', 'expectedRevision', 'key', 'title', 'pinned', 'archived', 'delete'].includes(key))) throw new Error('Invalid external metadata command');
-        const patch: {title?:string;pinned?:boolean;archived?:boolean;deleted?:boolean} = {};
-        if (input.title !== undefined) { if (typeof input.title !== 'string') throw new Error('Invalid title'); patch.title = input.title; }
-        for (const field of ['pinned', 'archived', 'delete'] as const) if (input[field] !== undefined) {
-          if (typeof input[field] !== 'boolean') throw new Error('Invalid metadata flag'); patch[field === 'delete' ? 'deleted' : field] = input[field];
-        }
-        const result = await conversationOrganization.metadata(run.principal_id ?? null, input.key, [{ conversation: { kind: 'external', id: input.conversationId }, expectedRevision: Number(input.expectedRevision), patch }], signal);
-        return { result: result.items[0] };
+        throw new Error('Unknown organization lifecycle action');
       });
     } }));
   kernelClient.setPlanOwner(createPlanOwner(getUserKnowledgeStore, agentRuntime));
@@ -2650,7 +2638,6 @@ async function startHost(
     validateLiveSource: liveSources.validate, compute: kernelCompute, remote: managedSourceConsumers.files });
   threads.bindSourceFiles(threadSourceFiles);
   threads.bindContentMaintenance(contentMaintenance.request);
-  externalAgents.bindContentMaintenance(contentMaintenance.request);
   const userFileTarget = createThreadFileTargetResolver({ storageRoot: kernelClient.handshake!.storageRoot,
     documents: documentsAuthority, validateLiveSource: liveSources.validate, resolveLocation: sourceDirectory.resolve, nativeWorkspaces });
   threads.bindFileResolver(userFileTarget);
@@ -2709,8 +2696,6 @@ async function startHost(
         resolveProjectRoot: () => directory, authorizeRoot: root => assertResourcePathAllowed(root, principal.allowedDirectories),
       }), { projectId: 'registered-source' }, command, signal),
       githubRead: (command, directory, signal) => { if (!projectGitHubReader) throw new Error('Target GitHub owner is unavailable'); return projectGitHubReader(command, directory, signal); } }),
-    externalChildSource:createManagedExternalChildSourceOwner({kernel:kernelClient,hostId,sources:createExternalSourceOwner({kernel:kernelClient,storage:kernelStorageAdapter,
-      capture:childCapture})}),
     externalProjectSource:createManagedExternalProjectSourceOwner({kernel:kernelClient,storage:kernelStorageAdapter,hostId}),
     externalSettings: (signal, discover) => externalAgents.settings(signal, undefined, discover),
     externalNativeSessions: externalAgents.managedNativeSessions,
@@ -2781,6 +2766,8 @@ async function startHost(
       onError: () => console.error('[Delegation] Original selection inference requires attention') } });
   resources.own("delegationModels.close", () => delegationModels.close());
   const collaboration = new ThreadCollaboration({ runtime: agentRuntime, prepareProjectSource, workLocation: conversationWorkLocation, prepareModel: delegationModels.prepare,
+    prepareHarnessDirectory: (child, signal) => externalAgents.prepareDelegatedDirectory(child, signal),
+    closeHarnessWorkspace: (threadId, signal) => externalAgents.closeDelegatedWorkspace(threadId, signal),
     canExecuteThread: async (threadId, botSubjects) => {
       const botId = (await agentRuntime.thread(threadId)).bot_id;
       if (botSubjects && (!botId || !botSubjects.has(`bot:${botId}`))) return false;
@@ -2809,8 +2796,6 @@ async function startHost(
   });
   resources.own("collaboration.stop", () => collaboration.stop());
   collaborationOwner.current = collaboration;
-  externalAgents.startChildren(createExternalSourceOwner({ managed:{coordinatorHostId:agentRuntime.coordinatorHostId,source:(owner,signal)=>agentRuntime.managedSource(owner,signal)}, kernel: kernelClient, storage: kernelStorageAdapter, prepareProjectSource,
-    capture: { documents: documentsAuthority, prepareResources: threadResources.prepareSourceCapture, inspectInventory: (directory, signal) => inspectSourceInventory(directory, signal) } }));
   // Input admission and recovered launches refresh their own branch before preparing a request.
   void collaboration.recover();
   void contextService.recover().catch(() => console.error('[Thread] Saved context job discovery requires attention'));
@@ -2900,11 +2885,11 @@ async function startHost(
   registerPluginEventTransportRoutes(app, { hostId, catalog: agentRuntime, sources: pluginEventSources,
     requireAuth: uiAuthController.requireAuth, isDraining: () => isShuttingDown });
   kernelClient.setFollowupEventOwner(createFollowupEventOwner(agentRuntime, pluginEventSources));
-  const conversationOrganization = new ConversationOrganizationService({ runtime: agentRuntime, threads, external: externalAgents, readSettings: readSettingsFromDisk });
-  threads.bindExternalReferences((id, signal) => externalAgents.inspect(id, signal));
-  registerExternalUserDispatchRoutes(app, createExternalUserDispatch({ external: externalAgents, threads, organization: conversationOrganization,
-    projects: async () => sanitizeProjects((await readSettingsFromDisk()).projects) ?? [], models: modelsService,
-    directory: sourceDirectory, prepareProject: prepareProjectSource, attachments: threadAttachments }), uiAuthController.requireAuth);
+  const conversationOrganization = new ConversationOrganizationService({ runtime: agentRuntime, threads, readSettings: readSettingsFromDisk });
+  threads.bindHarnessSteering((runId, input, signal) => externalAgents.steerThreadRun(runId, input, signal));
+  threads.bindHarnessRecovery((threadId, runId, signal) => externalAgents.reconcileThreadRun(threadId, runId, signal));
+  threads.bindHarnessTerminal((identity, key, mode, principal, signal) => externalAgents.openThreadTerminal(identity, key, mode, principal, signal));
+  threads.bindHarnessHistory((identity, principal, signal) => externalAgents.refreshThreadHistory(identity, principal, signal));
   externalAgents.bindNativeSessionOrganization({
     projects: async () => sanitizeProjects((await readSettingsFromDisk()).projects) ?? [],
     placement: async (principal, projectId, signal) => {
@@ -3051,12 +3036,6 @@ async function startHost(
   registerAgentPersonalizationRoutes(app, agentPersonalization, uiAuthController?.requireAuth ?? ((_req, _res, next) => next()), resourceManagement.prompt, resourceManagement.toolCatalog);
   registerThreadExportRoutes(app, { runtime: agentRuntime, attachments: threadAttachments }, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
   registerThreadRememberRoutes(app, createThreadRemember({ runtime: agentRuntime, memory: memoryService, personalization: agentPersonalization,
-    external: id => externalAgents.inspect(id),
-    externalBots: async principalId => {
-      const [profiles, sessions] = await Promise.all([botService.list(), agentRuntime.threadCatalog({ archived: 'exclude', principalId })]);
-      const available = new Set(sessions.filter(session => (session.principal_id ?? null) === principalId).map(session => session.bot_id));
-      return profiles.filter(bot => !bot.archived && !bot.deletion && available.has(bot.id));
-    },
     history: botHistory, settings: readBotConversationMemory }), uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
   registerThreadMemoryRoutes(app, createThreadMemory({ history: botHistory, memory: memoryService, settings: readBotConversationMemory,
     narrate: async (scopeId, system, prompt, signal, selection) => {
@@ -3381,7 +3360,7 @@ async function startHost(
   threads.bindCodeExchangeQueue(codeExchangeQueue);
   const unregisterCodeExchangeCapability = extensionRuntime.capabilities.register(CODE_EXCHANGE_CAPABILITY,
     createCodeExchangeOwner({ ...codeExchangeOwners, queue: codeExchangeQueue.owner }, {
-      managed: exchangeManagedCode, external: exchangeExternalCode,
+      managed: exchangeManagedCode,
     }));
   resources.own("unregisterCodeExchangeCapability", unregisterCodeExchangeCapability);
   codeExchangeQueue.start();

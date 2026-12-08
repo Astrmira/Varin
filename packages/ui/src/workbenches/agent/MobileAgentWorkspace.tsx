@@ -5,7 +5,6 @@ import { useWorkbenchShellActive } from '@/lib/workbench/shell-activity';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useGitStatus, useGitStore } from '@/stores/useGitStore';
 import { useThreadStore } from '@/stores/useThreadStore';
-import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { useUpdateStore } from '@/stores/useUpdateStore';
 import { normalizeContextPanelDirectoryKey, useUIStore, type ContextPanelMode } from '@/stores/useUIStore';
@@ -49,8 +48,6 @@ export function MobileAgentWorkspace({ instances }: { instances(close: () => voi
   const active = useWorkbenchShellActive();
   const identity = useThreadStore(s => s.selectedIdentity);
   const title = useThreadStore(s => s.threads.find(row => row.thread_id === s.selectedIdentity?.threadId)?.title);
-  const externalId = useExternalAgentStore(s => s.selectedId);
-  const externalTitle = useExternalAgentStore(s => s.conversations.find(c => c.id === s.selectedId)?.title);
   const draft = useThreadStore(s => s.selectedDraftKey);
   const key = normalizeContextPanelDirectoryKey(useDirectoryStore(s => s.currentDirectory));
   const panel = useUIStore(s => s.contextPanelByDirectory[key]);
@@ -155,8 +152,8 @@ export function MobileAgentWorkspace({ instances }: { instances(close: () => voi
       {(Object.keys(extra) as (keyof typeof extra)[]).filter(id => (id !== 'instances' || isCapacitorApp()) && (id !== 'update' || (autoCheck && update))).map(id =>
         <DropdownMenuItem key={id} onSelect={() => openExtra(id)}>{t(extra[id])}</DropdownMenuItem>)}
     </DropdownMenuContent></DropdownMenu>;
-  const label = (externalId ? externalTitle : title) || t(identity || externalId ? 'mobile.sessions.untitled' : 'organization.newConversation');
-  return <DedicatedMobileAppProvider actions={mobileActions}><MobileWorkspaceFrame scope="workbench" conversationKey={externalId ?? (identity ? JSON.stringify([identity.threadId, identity.branchId]) : draft)} identity={externalId ? null : identity} initialSettingsStage={settingsStage}
+  const label = title || t(identity ? 'mobile.sessions.untitled' : 'organization.newConversation');
+  return <DedicatedMobileAppProvider actions={mobileActions}><MobileWorkspaceFrame scope="workbench" conversationKey={identity ? JSON.stringify([identity.threadId, identity.branchId]) : draft} identity={identity} initialSettingsStage={settingsStage}
     directory={visible => <WorkbenchReplacement target={WORKBENCH_REPLACEMENT_TARGETS.sessionNavigator} fallback={<ThreadSidebar mobileVariant isVisible={visible} />} />}
     title={() => <h1 className="mobile-work-title"><strong className="truncate">{label}</strong></h1>}
     actions={page => <><MobileServicesMenu open={services} onOpenChange={setServices} tab={serviceTab} setTab={setServiceTab} />

@@ -48,9 +48,32 @@ fn supervisor_error(value: impl ToString) -> ExecutionError {
 struct PendingLaunch {
     epoch: u64,
     cancel: CancellationToken,
-    start: Box<dyn FnOnce(&CancellationToken) -> Result<RunStart> + Send>,
+    start: WorkerStart,
     policy_state: Value,
     completion: mpsc::Sender<Result<ExecutionReport>>,
+}
+type PrepareNative = Box<dyn FnOnce(&CancellationToken) -> Result<RunStart> + Send>;
+type ExecuteHarness = Box<dyn FnOnce(HarnessRunContext) -> Result<ExecutionReport> + Send>;
+enum WorkerStart {
+    Native(PrepareNative),
+    Harness(ExecuteHarness),
+}
+
+/// The original worker's identity and cancellation owner. A Host harness supplies
+/// execution, while promotion, worker drainage and failure recovery stay here.
+pub struct HarnessRunContext {
+    pub catalog: Arc<Mutex<Catalog>>,
+    pub run_id: String,
+    pub epoch: u64,
+    pub cancel: CancellationToken,
+}
+fn mark_runnable(catalog: &Mutex<Catalog>, identity: &str, epoch: u64) -> Result<()> {
+    let mut owner = catalog.lock().map_err(error)?;
+    let run = owner.run(identity).map_err(error)?;
+    if !run.cancel_requested && run.state == RunState::Preparing {
+        owner.transition_run(identity, epoch, run.revision, RunState::Runnable).map_err(error)?;
+    }
+    Ok(())
 }
 struct Worker {
     parent_run_id: Option<String>,
@@ -141,7 +164,7 @@ impl RunSupervisor {
     }
     pub fn start(&self, run_id: &str, start: RunStart) -> Result<RunHandle> {
         let policy_state = start.policy_state.clone();
-        self.admit_start(run_id, Box::new(move |_| Ok(start)), policy_state)
+        self.admit_start(run_id, WorkerStart::Native(Box::new(move |_| Ok(start))), policy_state)
     }
     /// Reserve the Run before cold assembly. The factory executes on its supervised worker,
     /// after queued admission is promoted, with the same cancellation owner as execution.
@@ -150,12 +173,19 @@ impl RunSupervisor {
         run_id: &str,
         prepare: impl FnOnce(&CancellationToken) -> Result<RunStart> + Send + 'static,
     ) -> Result<RunHandle> {
-        self.admit_start(run_id, Box::new(prepare), Value::Null)
+        self.admit_start(run_id, WorkerStart::Native(Box::new(prepare)), Value::Null)
+    }
+    pub fn start_harness(
+        &self,
+        run_id: &str,
+        execute: impl FnOnce(HarnessRunContext) -> Result<ExecutionReport> + Send + 'static,
+    ) -> Result<RunHandle> {
+        self.admit_start(run_id, WorkerStart::Harness(Box::new(execute)), Value::Null)
     }
     fn admit_start(
         &self,
         run_id: &str,
-        start: Box<dyn FnOnce(&CancellationToken) -> Result<RunStart> + Send>,
+        start: WorkerStart,
         policy_state: Value,
     ) -> Result<RunHandle> {
         self.reap()?;
@@ -198,6 +228,11 @@ impl RunSupervisor {
         let admission = (|| {
             let catalog = self.catalog.lock().map_err(error)?;
             let run = catalog.run(run_id).map_err(error)?;
+            if catalog.harness_binding(&run.thread_id).map_err(error)?.is_some()
+                != matches!(&start, WorkerStart::Harness(_))
+            {
+                return Err(ExecutionError::new("run_executor_mismatch", "Run must be started by its bound executor"));
+            }
             if !catalog.run_startable(run_id).map_err(error)? {
                 return Err(ExecutionError::new(
                     "run_not_runnable",
@@ -350,7 +385,17 @@ impl RunSupervisor {
                                 .map_err(error)?;
                         }
                     }
-                    let start = match (pending.start)(&cancel) {
+                    let prepare = match pending.start {
+                        WorkerStart::Native(prepare) => prepare,
+                        WorkerStart::Harness(execute) => {
+                            assembly_complete = true;
+                            mark_runnable(&catalog, &identity, epoch)?;
+                            return execute(HarnessRunContext {
+                                catalog: catalog.clone(), run_id: identity.clone(), epoch, cancel: cancel.clone(),
+                            });
+                        }
+                    };
+                    let start = match prepare(&cancel) {
                         Ok(start) => start,
                         Err(failure) if cancel.is_cancelled() => {
                             if let Some(run) = catalog
@@ -373,15 +418,7 @@ impl RunSupervisor {
                         Err(failure) => return Err(failure),
                     };
                     assembly_complete = true;
-                    {
-                        let mut owner = catalog.lock().map_err(error)?;
-                        let run = owner.run(&identity).map_err(error)?;
-                        if !run.cancel_requested && run.state == RunState::Preparing {
-                            owner
-                                .transition_run(&identity, epoch, run.revision, RunState::Runnable)
-                                .map_err(error)?;
-                        }
-                    }
+                    mark_runnable(&catalog, &identity, epoch)?;
                     let summary = catalog.lock().map_err(error)?.is_context_job(&identity).map_err(error)?;
                     if summary {
                         return crate::context_execution::run(catalog.clone(), &identity, start, cancel.clone());

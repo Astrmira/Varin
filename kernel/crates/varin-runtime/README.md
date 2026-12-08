@@ -15,7 +15,7 @@ immutable message bodies and media. [Runtime](../../../docs/runtime.md) · [Kern
 | Collaboration and child work | [catalog_collaboration.rs](src/catalog_collaboration.rs), [catalog_delegated.rs](src/catalog_delegated.rs), [catalog_messages.rs](src/catalog_messages.rs) |
 | Follow-ups and schedules | [catalog_followups.rs](src/catalog_followups.rs), [catalog_followup_events.rs](src/catalog_followup_events.rs), [catalog_calendar.rs](src/catalog_calendar.rs) |
 | Goals, Bot state and memory work | [catalog_goals.rs](src/catalog_goals.rs), [catalog_bot.rs](src/catalog_bot.rs), [catalog_memory_work.rs](src/catalog_memory_work.rs) |
-| Usage and external conversations | [catalog_usage.rs](src/catalog_usage.rs), [catalog_external.rs](src/catalog_external.rs) |
+| Usage and harness bindings | [catalog_usage.rs](src/catalog_usage.rs), [catalog_harness_threads.rs](src/catalog_harness_threads.rs) |
 
 ## Boundaries to preserve
 

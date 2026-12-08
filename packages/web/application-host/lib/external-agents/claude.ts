@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ExternalAgentCapabilities, ExternalNativeActivity } from '@varin/application-client';
+import type { ExternalAgentCapabilities, ExternalInteraction, ExternalNativeActivity } from '@varin/application-client';
 import { fileInputText } from './attachments.js';
 import { dedicatedOptions } from './dedicated-options.js';
 import { ContextUsage } from './context-usage.js';
@@ -302,12 +302,12 @@ export async function connectClaude(
         };
       }
       const suggestions = Array.isArray(p.suggestions) ? p.suggestions : [];
-      const options = [
-        { id: 'allow', label: 'Allow once' },
+      const options: ExternalInteraction['options'] = [
+        { id: 'allow', label: 'Allow once', decision: 'allow_once' },
         ...(suggestions.length
-          ? [{ id: 'rule', label: 'Allow with the proposed permission rule' }]
+          ? [{ id: 'rule', label: 'Allow with the proposed permission rule', decision: 'allow_always' as const }]
           : []),
-        { id: 'deny', label: 'Deny' },
+        { id: 'deny', label: 'Deny', decision: 'deny' },
       ];
       const response = await interaction({
         id: String(message.id),
@@ -359,6 +359,7 @@ export async function connectClaude(
       ...(text(record(value).argumentHint) ? { inputHint: text(record(value).argumentHint) } : {}),
     })),
     models: claudeModels(initialized.models),
+    modeKind: 'permission',
     modes: (Array.isArray(initialized.modes) ? initialized.modes : []).map(record)
       .flatMap(mode => text(mode.id) && text(mode.name) ? [{ id: text(mode.id), name: text(mode.name) }] : []),
     modelsError: Array.isArray(initialized.models)

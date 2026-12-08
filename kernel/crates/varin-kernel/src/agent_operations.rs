@@ -39,7 +39,7 @@ pub(super) fn execute(
                 .lock()
                 .map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
             let operation = catalog
-                .decide_permission_with_rule(&p.operation_id, &p.permission_id, &p.decision, p.persisted_rule)
+                .decide_permission_option(&p.operation_id, &p.permission_id, &p.decision, p.persisted_rule, p.option_id.as_deref())
                 .map_err(domain)?;
             catalog.capture_operation_read(operation)
         }

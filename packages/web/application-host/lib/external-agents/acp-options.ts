@@ -24,17 +24,18 @@ function grokEfforts(meta: RecordValue): string[] {
   });
 }
 
-function choices(value: unknown): ConfigOption['options'] {
+function choices(value: unknown, provider?: string): ConfigOption['options'] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => {
     const row = record(entry);
-    if (Array.isArray(row.options)) return choices(row.options);
+    if (Array.isArray(row.options)) return choices(row.options, text(row.name) || provider);
     if (typeof row.value !== 'string' || typeof row.name !== 'string')
       return [];
     return [
       {
         value: row.value,
         name: row.name,
+        ...(text(row.provider) || provider ? { provider: text(row.provider) || provider! } : {}),
         ...(typeof row.description === 'string'
           ? { description: row.description }
           : {}),
@@ -254,7 +255,7 @@ export class AcpOptions {
       thinking = this.category('thought_level'),
       mode = this.category('mode');
     this.capabilities.models = model
-      ? model.options.map((option) => ({ id: option.value, name: option.name }))
+      ? model.options.map((option) => ({ id: option.value, name: option.name, ...(option.provider ? { provider: option.provider } : {}) }))
       : this.legacyModels;
     if (thinking)
       this.capabilities.models = this.capabilities.models.map((entry) => ({

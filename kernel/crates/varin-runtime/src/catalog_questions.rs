@@ -2,13 +2,19 @@
 use super::*;
 
 pub const QUESTION_TOOL: &str = "ask_user";
+pub(super) const HARNESS_QUESTION: &str = "harness_question";
+
+enum QuestionBody {
+    Tool(super::tool_content::ToolCallMetadata),
+    Harness(Value),
+}
 
 pub struct QuestionAnswerPreparation {
     operation_id: String,
     run_id: String,
     epoch: u64,
     answers: Option<Value>,
-    call: super::tool_content::ToolCallMetadata,
+    body: QuestionBody,
     content: crate::content::ContentStore,
     publication: crate::content::ContentPublication,
 }
@@ -25,8 +31,11 @@ impl QuestionAnswerPreparation {
     pub fn load(self) -> Result<PreparedQuestionAnswer> {
         let answered = self.answers.is_some();
         let body = if let Some(answers) = self.answers {
-            let call = self.call.load(&self.content)?;
-            let questions = crate::questions::QuestionSet::parse(call.arguments)?;
+            let arguments = match self.body {
+                QuestionBody::Tool(call) => call.load(&self.content)?.arguments,
+                QuestionBody::Harness(arguments) => arguments,
+            };
+            let questions = crate::questions::QuestionSet::parse(arguments)?;
             let (answers, text) = questions.answer(answers)?;
             json!({"text":text,"questionAnswer":{"operationId":self.operation_id,"answers":answers}})
         } else {
@@ -54,6 +63,9 @@ impl QuestionAnswerPreparation {
 /// Questions retain their real tool/Run owner. A replaceable driver may remain active
 /// and schedule other work while this one original question waits for user input.
 fn driver_question_owner(db: &Connection, op: &Operation, run: &Run) -> Result<bool> {
+    if op.intent["kind"] == HARNESS_QUESTION {
+        return Ok(super::harness_threads::binding(db, &run.thread_id)?.is_some());
+    }
     let intent = super::tool_content::ToolIntent::from_operation(op)?;
     let root = super::tool_content::root_tool_context(
         db,
@@ -76,6 +88,30 @@ fn driver_question_owner(db: &Connection, op: &Operation, run: &Run) -> Result<b
 }
 
 impl Catalog {
+    pub fn open_harness_question(&mut self, run_id: &str, epoch: u64, operation_id: &str, arguments: Value) -> Result<()> {
+        crate::questions::QuestionSet::parse(arguments.clone())?;
+        let tx = self.db.transaction()?;
+        let run: Run = record(&tx, "runs", run_id)?;
+        fence(&run, epoch)?;
+        super::harness_threads::require_dispatched(&tx, &run)?;
+        let mut op = Operation {
+            id: operation_id.into(), run_id: run_id.into(), epoch, revision: 1, phase: OperationPhase::Waiting,
+            outcome: None, effect: Effect::None, cancel_requested: false, lifetime: Lifetime::Call,
+            handed_off: true, executor: Some(QUESTION_TOOL.into()), execution_owner: None,
+            waiting_on: None, intent: json!({"kind":HARNESS_QUESTION,"call":{"name":QUESTION_TOOL,"arguments":arguments}}),
+            result: None, host_job: None, resource_source: None, mcp_resource_subscription: None,
+            managed_process: None, external_receipt: None, call_completion: None,
+        };
+        // A question is observed on a live callback. Its durable answer does not
+        // reschedule the Run, because the original callback still owns execution.
+        tx.execute("INSERT INTO operations(id,run_id,body) VALUES(?1,?2,?3)", params![op.id, op.run_id, encode(&op)?])?;
+        op.waiting_on = Some(register_question_wait(&tx, &op)?);
+        put(&tx, "operations", &op.id, &op)?;
+        event(&tx, &op.id, op.revision, "question.opened", Value::Null)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn question_has_driver_owner(&self, operation_id: &str) -> Result<bool> {
         let operation = self.operation(operation_id)?;
         if operation.executor.as_deref() != Some(QUESTION_TOOL) { return Ok(false); }
@@ -112,30 +148,7 @@ impl Catalog {
                 "question is no longer admitted".into(),
             ));
         }
-        let cursor = tx.query_row("SELECT coalesce(max(cursor),0) FROM events", [], |r| {
-            read_number(r, 0)
-        })?;
-        let wait = Wait {
-            id: wait_id.clone(),
-            run_id: run.id.clone(),
-            subject: op.id.clone(),
-            kind: "operation.settled".into(),
-            after_cursor: cursor,
-            deadline_at_ms: None,
-            trigger_cursor: None,
-            cancelled: false,
-        };
-        tx.execute(
-            "INSERT INTO waits(id,run_id,body) VALUES(?1,?2,?3)",
-            params![wait.id, wait.run_id, encode(&wait)?],
-        )?;
-        event(
-            &tx,
-            &wait.id,
-            1,
-            "wait.registered",
-            serde_json::to_value(&wait)?,
-        )?;
+        let wait_id = register_question_wait(&tx, &op)?;
         super::result_content::publish_job_acceptance(&tx, &mut op, &admitted, "awaiting_user")?;
         op.handed_off = true;
         op.phase = OperationPhase::Waiting;
@@ -185,13 +198,17 @@ impl Catalog {
         if original.executor.as_deref() != Some(QUESTION_TOOL) {
             return Err(RuntimeError::Invalid("not a user question".into()));
         }
-        let call = super::tool_content::ToolIntent::from_operation(&original)?.call().clone();
+        let body = if original.intent["kind"] == HARNESS_QUESTION {
+            QuestionBody::Harness(original.intent["call"]["arguments"].clone())
+        } else {
+            QuestionBody::Tool(super::tool_content::ToolIntent::from_operation(&original)?.call().clone())
+        };
         Ok(QuestionAnswerPreparation {
             operation_id: operation_id.into(),
             run_id: original.run_id,
             epoch: self.epoch,
             answers,
-            call,
+            body,
             content: self.content.clone(),
             publication: self.content.begin_publication(),
         })
@@ -246,7 +263,7 @@ impl Catalog {
                 && (run.state != RunState::Waiting
                     || run.waiting_on.as_deref() != Some(&wait_id)))
             || wait.cancelled
-            || !super::result_content::job_acceptance_consumed(&tx, &op)?
+            || !question_accepted(&tx, &op)?
         {
             return Err(RuntimeError::Conflict(
                 "question is not awaiting an answer".into(),
@@ -324,6 +341,21 @@ impl Catalog {
         tx.commit()?;
         Ok(op)
     }
+}
+
+fn register_question_wait(tx: &Transaction<'_>, op: &Operation) -> Result<String> {
+    let cursor = tx.query_row("SELECT coalesce(max(cursor),0) FROM events", [], |r| read_number(r, 0))?;
+    let wait = Wait {
+        id: format!("question:{}", op.id), run_id: op.run_id.clone(), subject: op.id.clone(),
+        kind: "operation.settled".into(), after_cursor: cursor, deadline_at_ms: None, trigger_cursor: None, cancelled: false,
+    };
+    tx.execute("INSERT INTO waits(id,run_id,body) VALUES(?1,?2,?3)", params![wait.id, wait.run_id, encode(&wait)?])?;
+    event(tx, &wait.id, 1, "wait.registered", serde_json::to_value(&wait)?)?;
+    Ok(wait.id)
+}
+
+fn question_accepted(db: &Connection, op: &Operation) -> Result<bool> {
+    Ok(op.intent["kind"] == HARNESS_QUESTION || super::result_content::job_acceptance_consumed(db, op)?)
 }
 
 /// Run cancellation closes unanswered questions and makes later responses inert.
@@ -417,7 +449,7 @@ impl Catalog {
         if operation.run_id != run_id
             || operation.executor.as_deref() != Some(QUESTION_TOOL)
             || !operation.handed_off
-            || !matches!(&operation.call_completion, Some(super::result_content::ToolCompletionMetadata::JobAccepted {
+            || operation.intent["kind"] != HARNESS_QUESTION && !matches!(&operation.call_completion, Some(super::result_content::ToolCompletionMetadata::JobAccepted {
                 operation_id: id, phase, effect: Effect::None, lifetime: Lifetime::Thread, ..}) if id == operation_id && phase == "awaiting_user")
         {
             return Err(RuntimeError::Conflict(
@@ -503,5 +535,5 @@ pub(super) fn attention(db: &Connection, op: &Operation, run: &Run, epoch: u64) 
     let active: Option<String> = db.query_row("SELECT active_run FROM branches WHERE id=?1", [&run.branch_id], |r| r.get(0))?;
     if active.as_deref() != Some(&run.id) { return Ok(false); }
     let wait: Wait = record(db, "waits", wait_id)?;
-    Ok(!wait.cancelled && super::result_content::job_acceptance_consumed(db, op)?)
+    Ok(!wait.cancelled && question_accepted(db, op)?)
 }

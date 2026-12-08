@@ -27,8 +27,8 @@ import { materialInputText, parseThreadMaterials, type ThreadInputMaterials } fr
 import { createThreadObjectInputPreparer, parseThreadObjectReferences } from './thread-object-input.js';
 import type { ThreadObjectReference, ThreadDraftSkillOptions, ThreadSkillSelection, ThreadSkillCatalog, ThreadMaterialAttachment } from '@varin/application-client';
 import { createHash } from 'node:crypto';
-import type { ThreadIdentity, ThreadModel, ThreadModelInfo, ThreadSubmit, ThreadSource, ThreadSnapshot, ThreadHistoryPage, ThreadCompact, ThreadContextState, ThreadPrepareSource, ThreadPreparedSource, ThreadResourceRefresh, ThreadChildContinuation, ThreadSourcesAPI } from '@varin/application-client';
-import type { InputMode, InitialContext, InputSubmitParams, InputEnqueueParams, InputResourcePreparation, ContextResources, PreparedExplicitSkill, ModelSessionConfiguration, CredentialScope, PolicyResumeReceipt } from './protocol.generated.js';
+import type { ThreadIdentity, ThreadModel, ThreadModelInfo, ThreadSubmit, ThreadEnqueue, ThreadSource, ThreadSnapshot, ThreadHistoryPage, ThreadCompact, ThreadContextState, ThreadPrepareSource, ThreadPreparedSource, ThreadResourceRefresh, ThreadChildContinuation, ThreadSourcesAPI } from '@varin/application-client';
+import type { InitialContext, InputSubmitParams, InputEnqueueParams, InputResourcePreparation, ContextResources, PreparedExplicitSkill, ModelSessionConfiguration, CredentialScope, PolicyResumeReceipt } from './protocol.generated.js';
 import type { ExistingHostCredentialOwner } from './credential-owner.js';
 import { isAbortError, waitWithSignal } from '../cancellation.js';
 import { launchModelSelection, modelCredentialBindingIdentity, waitForModelBinding } from './model-binding-lifetime.js';
@@ -135,8 +135,35 @@ export class ThreadAdapter {
   bindMaterials(owner: ThreadInputMaterials): void { this.inputMaterials = owner; }
   private messageTime?: () => Promise<MessageTimeSettings>;
   bindMessageTime(settings: () => Promise<MessageTimeSettings>): void { this.messageTime = settings; }
-  private externalReferenceOwner?: Parameters<typeof createThreadObjectInputPreparer>[0]['externalConversation'];
-  bindExternalReferences(owner: NonNullable<ThreadAdapter['externalReferenceOwner']>): void { this.externalReferenceOwner = owner; }
+  private harnessSteering?: (runId: string, input: Awaited<ReturnType<AgentRuntimeClient['input']>>, signal?: AbortSignal) => Promise<void>;
+  bindHarnessSteering(steer: NonNullable<ThreadAdapter['harnessSteering']>): void { this.harnessSteering = steer; }
+  private harnessRecovery?: (threadId: string, runId: string, signal?: AbortSignal) => Promise<boolean>;
+  bindHarnessRecovery(recover: NonNullable<ThreadAdapter['harnessRecovery']>): void { this.harnessRecovery = recover; }
+  private harnessTerminal?: (identity: ThreadIdentity, key: string, mode: 'resume' | 'copy', principal: string | null, signal?: AbortSignal) =>
+    Promise<{ threadId: string; branchId: string; cwd: string; sessionId: string }>;
+  bindHarnessTerminal(open: NonNullable<ThreadAdapter['harnessTerminal']>): void { this.harnessTerminal = open; }
+  private refreshHarnessHistory?: (identity: ThreadIdentity, principal: string | null, signal?: AbortSignal) => Promise<void>;
+  bindHarnessHistory(refresh: NonNullable<ThreadAdapter['refreshHarnessHistory']>): void { this.refreshHarnessHistory = refresh; }
+
+  async synchronizeHarnessHistory(identity: ThreadIdentity, signal?: AbortSignal) {
+    const thread = await this.requireIdentity(identity, signal);
+    if (thread.harness && this.refreshHarnessHistory)
+      await this.refreshHarnessHistory(identity, thread.principal_id ?? null, signal);
+  }
+
+  async openHarnessTerminal(identity: ThreadIdentity, key: string, mode: 'resume' | 'copy', signal?: AbortSignal) {
+    const thread = await this.requireIdentity(identity, signal);
+    if (!thread.harness || !this.harnessTerminal)
+      throw Object.assign(new Error('This Thread has no external terminal session'), { code: 'thread-conflict' });
+    return this.harnessTerminal(identity, key, mode, thread.principal_id ?? null, signal);
+  }
+
+  async reconcileHarnessRun(runId: string, signal?: AbortSignal) {
+    const run = await this.requireRun(runId);
+    if (run.executor !== 'harness' || !this.harnessRecovery)
+      throw Object.assign(new Error('This Run has no external executor'), { code: 'thread-conflict' });
+    return { reconciled: await this.harnessRecovery(run.thread_id, run.id, signal) };
+  }
   private async prepareInput(input: ThreadIdentity & ContentReferenceInput & { key: string; text: string; images?: ImageAttachment[]; materials?: ThreadMaterialAttachment[]; attachments?: AttachmentSelection[]; attachmentImageReferences?: Record<string, number>; skills?: ThreadSkillSelection[]; references?: ThreadObjectReference[]; source?: ThreadSource | null; clientTime?: MessageTimeObservation }, signal?: AbortSignal, options: { rawReferences?: boolean; acceptsImages?: boolean } = {}) {
     const sentTime = this.messageTime ? messageSentTime(await this.messageTime(), input.clientTime) : undefined;
     const selected = parseThreadMaterials(input.materials);
@@ -149,7 +176,6 @@ export class ThreadAdapter {
     const references = parseThreadObjectReferences(input.references, input.text);
     const text = references?.length && !options.rawReferences ? await createThreadObjectInputPreparer({
       runtime: this.runtime, admitSource: this.admitSource,
-      ...(this.externalReferenceOwner ? { externalConversation: this.externalReferenceOwner } : {}),
       resolveLazySource: async (location, signal) => (await this.prepareDirectoryLocation(input, `${input.key}:directory-reference`, {
         resourceOwner: location.resource_owner, path: location.path, ...(location.workspace_id ? { workspaceId: location.workspace_id } : {}),
       }, signal)).source,
@@ -372,6 +398,12 @@ export class ThreadAdapter {
       const content = (item.content as { content?: { kind?: string; call?: { name?: string; call_id?: string; arguments?: { location?: string; ref?: string } } } } | null)?.content;
       const call = content?.kind === 'tool_call' ? content.call : undefined;
       const request = historyModelRequestId(item);
+        if (request?.startsWith(`harness/${entry.run_id}/`)) {
+          const binding = await this.runtime.harnessThreadBinding(input.threadId, signal);
+          if (binding) return this.fileResolver(entry.run_id, binding.source ?? {
+            resource_owner: { kind: 'local' }, path: binding.cwd,
+          }, input.path, signal);
+        }
       if (call?.name && ['file_read', 'file_list', 'file_search', 'file_write', 'file_edit'].includes(call.name)
         && (call.arguments?.location || /^(file|read):/.test(call.arguments?.ref ?? '') || (await originalLaunch())?.selection.lazy_work_location)) {
         if (!request || !call.call_id) return { kind: 'unavailable', reason: 'no_source' } as const;
@@ -626,12 +658,12 @@ export class ThreadAdapter {
     if (!this.processTerminals) throw new Error('Process terminals are unavailable');
     return this.processTerminals.openTerminal(input);
   }
-  async decidePermission(input: ThreadIdentity & { operationId: string; permissionId: string; decision: 'allow_once' | 'allow_always' | 'deny' }) {
+  async decidePermission(input: Parameters<import('@varin/application-client').ThreadsAPI['decidePermission']>[0]) {
     await this.requireIdentity(input);
     const operation = await this.requireOperation(input.operationId);
     const run = await this.requireRun(operation.run_id);
     if (run.branch_id !== input.branchId || run.thread_id !== input.threadId) throw new Error('Permission belongs to another branch');
-    return this.runtime.decidePermission(input.operationId, input.permissionId, input.decision);
+    return this.runtime.decidePermission(input.operationId, input.permissionId, input.decision, input.optionId);
   }
   async listMcpInteractions(input: ThreadIdentity & Omit<McpInteractionListParams, 'threadId' | 'branchId'>, signal?: AbortSignal) {
     await this.requireIdentity(input, signal);
@@ -758,27 +790,6 @@ export class ThreadAdapter {
       }
       throw error;
     }
-  }
-  async sendFromExternal(id: string, recipient: ThreadIdentity, request: Parameters<ThreadAdapter['sendMessage']>[1], signal?: AbortSignal) {
-    if (request.replyTo || request.targetThreadId !== recipient.threadId || request.targetBranchId !== recipient.branchId)
-      throw new Error('Select the exact receiving conversation and branch');
-    const original = await this.externalReferenceOwner?.(id, signal);
-    const thread = await this.runtime.thread(recipient.threadId, signal);
-    if (!original || original.deleted || (original.principalId ?? null) !== (thread.principal_id ?? null) ||
-        (original.principalId ?? null) !== (currentRequestPrincipal() ?? null))
-      throw Object.assign(new Error('The original external conversation is unavailable'), { code: 'forbidden' });
-    // The User sends into the recipient's inbox. The external ID is an
-    // authorized source locator, independent of native family authorship.
-    const references = request.contentReferences ?? [];
-    if (!references.some(reference => reference.source.kind === 'external' && reference.source.conversationId === id)) {
-      request = { ...request, contentReferences: [...references, {
-        ref: `external-source:${request.key}`, title: original.title,
-        text: JSON.stringify({ tool: 'read_thread', arguments: { threadId: id, query: { kind: 'recent' } } }),
-        source: { kind: 'external', conversationId: id },
-        number: Math.max(references.length, ...references.map(reference => reference.number ?? 0)) + 1,
-      }] };
-    }
-    return this.sendMessage(recipient, request, signal);
   }
   async controlMessage(identity: ThreadIdentity, request: { messageId: string; expectedRevision: number; action: string; text?: string }, signal?: AbortSignal) {
     await this.requireIdentity(identity, signal);
@@ -1267,6 +1278,23 @@ export class ThreadAdapter {
     let admissionStarted = false;
     try {
       const thread = await this.requireIdentity(input);
+      if (thread.harness) {
+        const branch = thread.branches.find(candidate => candidate.branch_id === input.branchId)!;
+        const previous = branch.latest_run?.configuration;
+        const prepared = await this.prepareInput(input, undefined, {
+          acceptsImages: (thread.harness.capabilities as { images?: boolean } | null)?.images !== false,
+        });
+        const original = previous && typeof previous === 'object' ? previous : {};
+        const configuration = input.harnessOptions ?? original;
+        const command: InputEnqueueParams = { key: input.key, threadId: input.threadId, branchId: input.branchId,
+          mode: 'next_run', input: prepared, configuration };
+        admissionStarted = true;
+        const accepted = await admitThreadInput('runtime.input.enqueue', () => this.runtime.enqueue(command), () => this.runtime.enqueueReceipt(command));
+        void this.continueLaunch(accepted.run_id).catch(() => undefined);
+        const { input_id, run_id, cursor } = accepted;
+        return { input_id, run_id, cursor, thread_id: input.threadId, branch_id: input.branchId };
+      }
+      if (!input.model) throw new Error('Model selection is required for a Varin Run');
       const model = await this.models.resolveModel(input.model);
       try {
         this.assertImagesSupported(input.images, model.configuration);
@@ -1407,17 +1435,32 @@ export class ThreadAdapter {
         return receipt;
       } finally { model.credentialOwner.release(); }
     } catch (error) {
-      if (!admissionStarted || error instanceof KernelRequestError && error.method === 'runtime.input.submit' && error.settlement === 'not_dispatched') {
+      if (!admissionStarted || error instanceof KernelRequestError && (error.method === 'runtime.input.submit' || error.method === 'runtime.input.enqueue') && error.settlement === 'not_dispatched') {
         throw new ThreadPreAdmissionError(error, 'thread-request-failed');
       }
       throw error;
     }
   }
 
-  async enqueue(input: ThreadIdentity & ContentReferenceInput & { key: string; text: string; images?: ImageAttachment[]; materials?: ThreadMaterialAttachment[]; attachments?: AttachmentSelection[]; attachmentImageReferences?: Record<string, number>; skills?: ThreadSkillSelection[]; references?: ThreadObjectReference[]; mode: InputMode; clientTime?: MessageTimeObservation }) {
+  async enqueue(input: ThreadEnqueue) {
     let admissionStarted = false;
     try {
       const thread = await this.requireIdentity(input);
+      if (thread.harness) {
+        const target = thread.branches.find(branch => branch.branch_id === input.branchId)?.active_run_id;
+        const { thread_id, branch_id, ...queued } = await this.submit({ ...input, expectedHead: null });
+        if (input.mode !== 'next_run' && this.harnessSteering && target) {
+          const admitted = await this.requireInput(queued.input_id);
+          if (admitted.state === 'queued') {
+            // Admission already succeeded. A turn that closes before dispatch leaves
+            // the accepted entry queued. A dispatched supplement has its own receipt.
+            await this.harnessSteering(target, admitted).catch(() => undefined);
+            const current = await this.requireInput(admitted.id);
+            return { ...queued, run_id: current.run_id, mode: current.mode };
+          }
+        }
+        return { ...queued, mode: 'next_run' as const };
+      }
       if (input.references?.length || input.contentReferences?.length || input.contentReferenceOccurrences?.length) {
         const accepted = await this.runtime.enqueueReceipt({ key: input.key, threadId: input.threadId, branchId: input.branchId,
           mode: input.mode, input: await this.prepareInput(input, undefined, { rawReferences: true }) });
@@ -1542,6 +1585,14 @@ export class ThreadAdapter {
     const current = await this.requireRun(expectedRunId);
     if (queued.thread_id !== current.thread_id || queued.branch_id !== current.branch_id) {
       throw Object.assign(new Error('Queued input belongs to another task branch'), { code: 'thread-conflict' });
+    }
+    if (current.executor === 'harness') {
+      if (queued.state === 'delivered' && queued.run_id === current.id) return queued;
+      if (queued.state !== 'queued' || queued.mode !== 'next_run' || queued.revision !== expectedRevision || !this.harnessSteering) {
+        throw Object.assign(new Error('Queued input has changed or the current turn cannot accept it'), { code: 'thread-conflict' });
+      }
+      await this.harnessSteering(current.id, queued, signal);
+      return this.requireInput(inputId);
     }
     if (queued.state === 'queued' && queued.mode === 'next_run') {
       const attachments = (queued.content as { attachments?: Array<{ media_type?: string }> } | null)?.attachments;
@@ -1776,6 +1827,10 @@ export class ThreadAdapter {
         void this.continueLaunch(entry.launch.run_id, { signal }).catch(() => undefined);
         return;
       }
+      if (entry.kind === 'harness') {
+        void this.continueLaunch(entry.runId, { signal }).catch(() => undefined);
+        return;
+      }
       this.onLaunchError(entry.runId, new KernelClientError({ code: entry.code, message: entry.message }));
       if (!entry.deterministic) return;
       try { await this.runtime.failRecoveredLaunch(entry.runId, entry.code, entry.message, signal); }
@@ -1844,9 +1899,15 @@ export class ThreadAdapter {
       started = true;
       try {
         signal.throwIfAborted();
+        const run = await this.runtime.run(runId, signal);
+        if (run.executor === 'harness') {
+          if (run.executor_startable) {
+            await this.runtime.startHarnessRun(runId, signal);
+          }
+          return;
+        }
         let launch = await this.runtime.launch(runId, signal);
         if (!launch?.startable || !launch.requires_rebind) return;
-        const run = await this.runtime.run(runId, signal);
         const identity: ThreadIdentity = { runtime: 'agent', threadId: run.thread_id, branchId: run.branch_id };
         const summary = launch.thread_kind === 'summary';
         if (!summary) await this.refreshContext(identity, signal);

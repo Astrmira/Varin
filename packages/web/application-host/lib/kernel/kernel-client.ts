@@ -842,7 +842,7 @@ export class KernelClient {
     }
     return this.credentialBridge.retainSelectedChildModel({ operationId: operation.id, parentRunId: operation.run_id,
       executionOwner: operation.execution_owner, executionEpoch: operation.epoch }, owner,
-    { mcp: child.launch.mcp_binding, extensions: child.launch.extension_bindings }, signal);
+    { mcp: child.launch?.mcp_binding ?? null, extensions: child.launch?.extension_bindings ?? [] }, signal);
   }
   releaseQueuedModelCredentialOwner(runId: string, owner: ExistingHostCredentialOwner): void { this.credentialBridge.releaseQueuedModel(runId, owner); }
   unregisterCredentialOwner(runId: string, bindingId?: string | null): void { this.credentialBridge.unregister(runId, bindingId); }
@@ -992,6 +992,7 @@ export class KernelClient {
     return this.driverBridge.register(runId, lease);
   }
   driverBinding(runId: string): import('./protocol.generated.js').DriverBinding | undefined { return this.driverBridge.binding(runId); }
+  setHarnessExecutor(execute: import('../external-agents/thread-owner.js').HarnessRunExecutor): void { this.driverBridge.setHarnessExecutor(execute); }
   releaseRunDriverOwner(runId: string): void { this.driverBridge.release(runId); }
   isRunDriverInvoking(runId: string): boolean { return this.driverBridge.isInvoking(runId); }
 

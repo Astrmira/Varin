@@ -406,7 +406,14 @@ impl Storage {
 
     fn require_recovery_conversation_grant(grant: &Grant, conversation: &Value, run_id: Option<&str>) -> Result<(), KernelError> {
         if conversation["kind"] != "external" {
-            return Self::require_recovery_grant_owner(grant, None, conversation["threadId"].as_str(), run_id);
+            let thread = conversation["threadId"].as_str();
+            // An ACP transport is scoped to one Thread and survives across its Runs.
+            // The Host supplies the active prompt anchor on the file callback.
+            if thread.is_some() && grant.thread_id.as_deref() == thread
+                && grant.external_transport_id.is_some() && grant.run_id.is_none() {
+                return Ok(());
+            }
+            return Self::require_recovery_grant_owner(grant, None, thread, run_id);
         }
         if run_id.is_some() || !(grant.capabilities.contains("recovery.maintenance")
             || grant.capabilities.contains("storage.admin")

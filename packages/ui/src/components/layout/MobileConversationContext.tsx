@@ -16,9 +16,8 @@ export function MobileConversationContext({ mode, identity, active, readOnly, jo
   const { t } = useI18n();
   const selected = useThreadStore(state => state.selectedIdentity);
   const thread = identity ?? selected;
-  const externalId = useExternalAgentStore(state => state.selectedId);
+  const { id: externalId, snapshot: measured } = useExternalContextSnapshot();
   const external = useExternalAgentStore(state => externalId ? state.snapshots[externalId] : undefined);
-  const measured = useExternalContextSnapshot(externalId ?? undefined).snapshot;
   const planAPI = useRuntimeAPIs().threads?.plan;
   if (mode === 'context') {
     if (thread || !externalId) return <ContextPanelContent identity={identity} active={active} readOnly={readOnly} jobRunId={jobRunId} />;

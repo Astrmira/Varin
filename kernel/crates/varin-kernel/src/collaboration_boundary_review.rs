@@ -173,7 +173,7 @@ grant_id: "parent".into(),
         assert_eq!(children.len(), 1);
         assert_eq!(children[0].parent_run_id, f.context.run_id);
         let read = db.lock().unwrap().capture_child_read(children[0].clone());
-        assert_eq!(read.load().unwrap().launch.tools.len(), 1);
+        assert_eq!(read.load().unwrap().launch.unwrap().tools.len(), 1);
         assert_eq!(children[0].source.pin().unwrap().source.revision, Some(0));
     }
     drop(executor);

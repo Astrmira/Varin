@@ -1,6 +1,6 @@
 # Native Agent Runtime
 
-Native Varin conversations run in the Rust `varin-runtime` crate, with Thread, HistoryBranch, Run, Request, ModelStep, Operation, Wait, queues, and usage persisted in `Catalog` (`conversation.sqlite`) + immutable `ContentStore`. Application Host handles auth, model accounts, resources, MCP, and extensions; `varin-kernel` connects the runtime to Storage, processes, compute, and Host bridges. External harnesses keep their own loops while storing bindings and observations in the Catalog `external_*` tables ([external-agents.md](external-agents.md)).
+The Rust `varin-runtime` crate owns the Catalog (`conversation.sqlite`) and immutable ContentStore for Thread, HistoryBranch, Run, Request, ModelStep, Operation, Wait, queues, and usage. Application Host handles auth, model accounts, resources, MCP, and extensions. The kernel connects the runtime to Storage, processes, compute, and Host bridges. The Run supervisor sends a harness-bound Thread to its selected harness, and the Host records observations in native history ([external-agents.md](external-agents.md)).
 
 Authoritative schema & code: [kernel/protocol/schema.json](../kernel/protocol/schema.json) · [varin-runtime/README.md](../kernel/crates/varin-runtime/README.md) · [catalog.rs](../kernel/crates/varin-runtime/src/catalog.rs) · [execution.rs](../kernel/crates/varin-runtime/src/execution.rs) · [supervisor.rs](../kernel/crates/varin-runtime/src/supervisor.rs) · [run_assembly.rs](../kernel/crates/varin-kernel/src/run_assembly.rs).
 

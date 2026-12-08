@@ -202,15 +202,6 @@ export class ClaudeBridge {
             });
             return { behavior: 'deny', message: reason };
           }
-          this.emit({
-            jsonrpc: '2.0',
-            method: 'notice',
-            params: {
-              sessionId: this.sessionId,
-              turnId,
-              message: 'Native Claude permission matched to the current input.',
-            },
-          });
           const id = randomUUID();
           return new Promise<PermissionResult>((resolve) => {
             const complete = (value: PermissionResult) => {

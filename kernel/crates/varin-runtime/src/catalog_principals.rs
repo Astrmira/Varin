@@ -93,7 +93,7 @@ impl Catalog {
                 [owner],
             )?;
             followups::events::claim_legacy(&tx, owner)?;
-            external::claim_public_principals(&tx, owner)?;
+            tx.execute("UPDATE thread_harness_bindings SET principal=?1 WHERE principal='' AND thread_id IN (SELECT id FROM threads WHERE principal_id=?1)", [owner])?;
             organization::claim_legacy(&tx, owner)?;
         }
         tx.execute("UPDATE runs SET body=json_set(body,'$.principal_id',(SELECT t.principal_id FROM branches b JOIN threads t ON t.id=b.thread_id WHERE b.id=runs.branch_id)) WHERE json_type(body,'$.thread_id')='text'", [])?;

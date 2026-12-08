@@ -526,7 +526,7 @@ function GroupCalendar({ groupId, members, revealChat, api }: { groupId: string;
       pending = controller;
       void Promise.all(targets.map(async ([botId, owner, target]) => {
         const records = await api.followups.arrangements(target, botId, controller.signal);
-        return records.filter(task => task.thread_id === target.threadId && task.branch_id === target.branchId && !task.external_conversation_id && pendingFollowup(task))
+        return records.filter(task => task.thread_id === target.threadId && task.branch_id === target.branchId && pendingFollowup(task))
           .map(task => ({ botId, owner, task }));
       })).then(value => { if (!controller.signal.aborted) setWatches(value.flat()); },
         error => { if (!controller.signal.aborted) setError(messageError(error)); });

@@ -73,6 +73,16 @@ const threadSource = (value: unknown): NonNullable<ThreadSubmit['source']> => {
     return { ...base, branchId: text(source.branchId), revision: revision(source.revision), mode: source.mode, ...(source.environmentRunId === undefined ? {} : { environmentRunId: text(source.environmentRunId) }) };
   }
 };
+function harnessOptions(value: unknown): NonNullable<ThreadSubmit['harnessOptions']> {
+  const options = object(value);
+  const fields = ['model', 'thinking', 'mode', 'permissionProfile'] as const;
+  const config = options.config === undefined ? undefined : object(options.config);
+  if (config && Object.values(config).some(value => typeof value !== 'string')) throw new Error('Invalid harness configuration');
+  return {
+    ...Object.fromEntries(fields.flatMap(field => options[field] === undefined ? [] : [[field, text(options[field])]])),
+    ...(config === undefined ? {} : { config: config as Record<string, string> }),
+  };
+}
 
 /** Rust owns the nested query decoder and family authorization; Host owns caller identity. */
 const familyRequest = <T>(value: unknown): Omit<T, 'callerThreadId'> => {
@@ -195,7 +205,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     'research/sources': ['runtime', 'threadId', 'branchId', 'sourceRunId', 'request'],
     'process/terminal': ['runtime', 'threadId', 'branchId', 'operationId'],
     'model/select': ['runtime','threadId','branchId','runId','key','model'],
-    'permission/decide': ['runtime', 'threadId', 'branchId', 'operationId', 'permissionId', 'decision'],
+    'permission/decide': ['runtime', 'threadId', 'branchId', 'operationId', 'permissionId', 'decision', 'optionId'],
     'question/answer': ['runtime', 'threadId', 'branchId', 'operationId', 'answers'],
     'mcp/interactions/list': ['runtime', 'threadId', 'branchId', 'cursor', 'limit'],
     'mcp/interactions/read': ['runtime', 'threadId', 'branchId', 'operationId', 'interactionId'],
@@ -213,7 +223,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     'context/history': ['runtime', 'threadId', 'branchId', 'runId', 'headId', 'beforeId'],
     'history/file': ['runtime', 'threadId', 'branchId', 'itemId', 'path'],
     'context/publish': ['runtime', 'threadId', 'branchId', 'runId'], 'context/cancel': ['runtime', 'threadId', 'branchId', 'runId'], 'context/resume': ['runtime', 'threadId', 'branchId', 'runId'],
-    'messages/send': ['runtime', 'threadId', 'branchId', 'externalSourceId', 'request'],
+    'messages/send': ['runtime', 'threadId', 'branchId', 'request'],
     'messages/control': ['runtime', 'threadId', 'branchId', 'request'],
     'messages/list': ['runtime', 'threadId', 'branchId', 'request'],
     'messages/feed': ['runtime', 'threadId', 'branchId', 'request'],
@@ -449,8 +459,9 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     operationId: text(body.operationId), interactionId: text(body.interactionId), expectedRevision: revision(body.expectedRevision),
     action: text(body.action) as McpSamplingOutputAction }, signal));
   post('permission/decide', 'write', body => {
-    if (body.decision !== 'allow_once' && body.decision !== 'allow_always' && body.decision !== 'deny') throw new Error('Invalid permission decision');
-    return adapter.decidePermission({ ...identity(body), operationId: text(body.operationId), permissionId: text(body.permissionId), decision: body.decision });
+    if (body.decision !== 'allow_once' && body.decision !== 'allow_always' && body.decision !== 'deny' && body.decision !== 'select') throw new Error('Invalid permission decision');
+    return adapter.decidePermission({ ...identity(body), operationId: text(body.operationId), permissionId: text(body.permissionId), decision: body.decision,
+      ...(body.optionId === undefined ? {} : { optionId: text(body.optionId) }) });
   });
   post('question/answer', 'write', body => {
     if (!Array.isArray(body.answers)) throw new Error('Question answers must be an array');
@@ -470,8 +481,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
       ...(request.targetThreadId === undefined ? {} : { targetThreadId: text(request.targetThreadId) }),
       ...(request.targetBranchId === undefined ? {} : { targetBranchId: text(request.targetBranchId) }),
       ...(request.replyTo === undefined ? {} : { replyTo: text(request.replyTo) }) };
-    return body.externalSourceId === undefined ? adapter.sendMessage(target, input, signal)
-      : adapter.sendFromExternal(text(body.externalSourceId), target, input, signal);
+    return adapter.sendMessage(target, input, signal);
   });
   post('messages/control', 'write', (body, signal) => {
     const request = object(body.request);
@@ -611,13 +621,12 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
   post('followup/source-routes', 'read', (body, signal) => listThreadSourceRoutes(adapter, identity(body), text(body.followupId), signal));
   post('followup/source-route/put', 'write', (body, signal) => {
     const value = object(body.route);
-    if (Object.keys(value).some(key => !['followupId', 'expectedRevision', 'objectId', 'threadId', 'branchId', 'externalConversationId', 'senderId', 'userInput'].includes(key))) throw new Error('Invalid source route field');
+    if (Object.keys(value).some(key => !['followupId', 'expectedRevision', 'objectId', 'threadId', 'branchId', 'senderId', 'userInput'].includes(key))) throw new Error('Invalid source route field');
     if (typeof value.userInput !== 'boolean') throw new Error('Explicit user input selection is required');
     if (value.userInput && !currentRequestPrincipal()) throw new Error('A verified user identity is required for personal chat input');
     const route: import('@varin/protocol').FollowupSourceRoute = {
       followupId: text(value.followupId), expectedRevision: revision(value.expectedRevision), objectId: text(value.objectId),
       threadId: text(value.threadId), branchId: text(value.branchId), userInput: value.userInput,
-      ...(value.externalConversationId === undefined ? {} : { externalConversationId: value.externalConversationId === null ? null : text(value.externalConversationId) }),
       ...(value.senderId == null ? {} : { senderId: text(value.senderId) }),
     };
     if (route.userInput && !route.senderId) throw new Error('Your exact source sender identity is required');
@@ -738,7 +747,8 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
         ...(body.references === undefined ? {} : { references: parseThreadObjectReferences(body.references, body.text as string)! }), ...parseContentReferenceInput(body as ContentReferenceInput, body.text as string),
         ...(body.clientTime === undefined ? {} : { clientTime: parseClientTime(body.clientTime)! }),
         expectedHead: body.expectedHead === null ? null : text(body.expectedHead),
-        model: modelSelection(body.model) };
+        ...(body.model === undefined ? {} : { model: modelSelection(body.model) }) };
+      if (body.harnessOptions !== undefined) input.harnessOptions = harnessOptions(body.harnessOptions);
       if (body.agent !== undefined) {
         const agent = object(body.agent);
         if (Object.keys(agent).some(key => !['profileId', 'workFocus'].includes(key)) || !isWorkFocusId(agent.workFocus)) throw new Error('Invalid Agent selection');
@@ -773,7 +783,9 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
       if (typeof body.text !== 'string' || (!body.text.length && !images?.length && !materials?.length && !attachments?.length && !(Array.isArray(body.contentReferences) && body.contentReferences.length))) throw new Error('Text, images or materials are required');
       return { ...selected, key: text(body.key), text: body.text, ...(images === undefined ? {} : { images }), ...(attachmentImageReferences === undefined ? {} : { attachmentImageReferences }), ...(materials === undefined ? {} : { materials }), ...(attachments === undefined ? {} : { attachments }), ...(body.skills === undefined ? {} : { skills: parseThreadSkills(body.skills, body.text as string)! }),
         ...(body.references === undefined ? {} : { references: parseThreadObjectReferences(body.references, body.text as string)! }), ...parseContentReferenceInput(body as ContentReferenceInput, body.text as string),
-        ...(body.clientTime === undefined ? {} : { clientTime: parseClientTime(body.clientTime)! }), mode: body.mode as 'boundary' | 'interrupt' | 'next_run' };
+        ...(body.clientTime === undefined ? {} : { clientTime: parseClientTime(body.clientTime)! }),
+        ...(body.harnessOptions === undefined ? {} : { harnessOptions: harnessOptions(body.harnessOptions) }),
+        mode: body.mode as 'boundary' | 'interrupt' | 'next_run' };
     });
     return adapter.enqueue(input);
   });
@@ -810,6 +822,12 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
   post('run', 'read', body => adapter.requireRun(text(body.runId)));
   post('run/cancel', 'write', async body => { await adapter.requireRun(text(body.runId)); return adapter.runtime.cancelRun(text(body.runId)); });
   post('run/resume', 'write', body => adapter.resume(text(body.runId), text(body.waitId)));
+  post('run/reconcile-harness', 'write', (body, signal) => adapter.reconcileHarnessRun(text(body.runId), signal));
+  post('harness/open-terminal', 'write', (body, signal) => {
+    if (body.mode !== 'resume' && body.mode !== 'copy') throw new Error('Invalid terminal handoff mode');
+    return adapter.openHarnessTerminal(identity(body), text(body.key), body.mode, signal);
+  });
+  post('harness/refresh-history', 'write', (body, signal) => adapter.synchronizeHarnessHistory(identity(body), signal));
   post('run/retry-preparation', 'write', async body => { await adapter.retryPreparation(text(body.runId)); return {}; });
   post('operation', 'read', body => adapter.requireOperation(text(body.operationId)));
   post('operation/calls', 'read', async (body, signal) => {

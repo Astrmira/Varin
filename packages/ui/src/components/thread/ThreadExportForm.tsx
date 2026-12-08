@@ -1,6 +1,6 @@
 import React from 'react';
 import { composerWorkflowFailure } from './composerWorkflowState';
-import { getRuntimeEndpointGeneration, threadMemorySourceText, type ConversationExportOptions, type ExternalAgentsAPI, type ExternalConversationSnapshot, type ThreadIdentity, type ThreadSnapshot, type ThreadsAPI } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, threadMemorySourceText, type ConversationExportOptions, type ThreadIdentity, type ThreadSnapshot, type ThreadsAPI } from '@varin/application-client';
 import { useI18n } from '@/lib/i18n';
 import { Button } from '@/components/ui/button';
 import { prepareConversationDownload } from '@/lib/agent-runtime/conversationExport';
@@ -16,17 +16,6 @@ export function ThreadExportForm({ api, identity, snapshot }: { api: ThreadsAPI;
       return { items: page.items.map(item => ({ id: item.id, source: item.source, text: threadMemorySourceText(item) })), previous: page.previous };
     }}
     download={(selection, signal) => prepareConversationDownload(api.workflows!, { ...cut, ...selection }, signal)} />;
-}
-
-export function ExternalExportForm({ api, snapshot }: { api: ExternalAgentsAPI; snapshot: ExternalConversationSnapshot }) {
-  const [cut] = React.useState(() => ({ id: snapshot.conversation.id, headId: snapshot.items.at(-1)?.id ?? null }));
-  const project = (items: ExternalConversationSnapshot['items']) => items.map(item => ({ id: item.id, source: item.kind, text: item.text }));
-  return <ConversationExportForm<number> headId={cut.headId} items={project(snapshot.items)} previous={snapshot.previous}
-    read={async (cursor, signal) => {
-      const page = await api.read(cut.id, cursor, signal);
-      return { items: project(page.items), previous: page.previous };
-    }}
-    download={(selection, signal) => prepareConversationDownload(api, { ...selection, ...cut }, signal)} />;
 }
 
 type ExportItem = { id: string; source: string; text: string };

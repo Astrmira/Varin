@@ -913,7 +913,7 @@ fn continuation_freezes_the_previous_actual_model_and_policy_instead_of_initial_
     }
     .connection_identity()
     .unwrap();
-    let binding:RequestBinding=serde_json::from_value(json!({"child_dispatch":null,"goal":null,"resource_activations":[],"resource_checkpoint_id":null,"connection_identity":identity,"provider_family":configuration.provider_family,"model":configuration.model,"credential_ref":null,"configuration_generation":configuration.configuration_generation,"tool_schema_generation":first.launch.tool_schema_generation,"tools":f.launch.tools,"instruction_sources":[],"memory_checkpoint":null,"attachment_refs":[],"environment_cursor":0,"history_range":{"branch_id":first.child_branch_id,"ancestor_id":null,"leaf_id":f.db.head(&first.child_branch_id).unwrap()}})).unwrap();
+    let binding:RequestBinding=serde_json::from_value(json!({"child_dispatch":null,"goal":null,"resource_activations":[],"resource_checkpoint_id":null,"connection_identity":identity,"provider_family":configuration.provider_family,"model":configuration.model,"credential_ref":null,"configuration_generation":configuration.configuration_generation,"tool_schema_generation":first.launch.as_ref().unwrap().tool_schema_generation,"tools":f.launch.tools,"instruction_sources":[],"memory_checkpoint":null,"attachment_refs":[],"environment_cursor":0,"history_range":{"branch_id":first.child_branch_id,"ancestor_id":null,"leaf_id":f.db.head(&first.child_branch_id).unwrap()}})).unwrap();
     assert!(f
         .db
         .activate_model_selection(&choice, f.db.epoch(), &binding)
@@ -1037,7 +1037,7 @@ fn continuation_freezes_the_previous_actual_model_and_policy_instead_of_initial_
     finish(&mut f.db, &first, Some("selected configuration finished"));
     let command = continuation_command(&f.db, &first, "preserve-selection", json!("continue"));
     let next = accept(&mut f.db, command);
-    assert_eq!(next.launch.model, configuration.model);
+    assert_eq!(next.launch.as_ref().unwrap().model, configuration.model);
     assert_eq!(
         f.db.capture_delegated_execution(next.clone())
             .unwrap()
@@ -1046,7 +1046,7 @@ fn continuation_freezes_the_previous_actual_model_and_policy_instead_of_initial_
             .policy_target,
         target
     );
-    assert_eq!(next.launch.policy, artifact.identity);
+    assert_eq!(next.launch.as_ref().unwrap().policy, artifact.identity);
     let source = ready_source(&mut f.db, &next);
     let child = prepare(&mut f.db, &next, source);
     let new_run = child.receipt.as_ref().unwrap().run_id.clone();

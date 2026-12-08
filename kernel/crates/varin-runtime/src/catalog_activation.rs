@@ -87,6 +87,7 @@ pub enum MessageActivation {
 pub(in crate::catalog) fn fact(row: &QueuedInputMetadata) -> Result<&IngressActivationFact> {
     match &row.origin {
         InputOrigin::Message { activation, .. }
+        | InputOrigin::UserContinuation { activation, .. }
         | InputOrigin::WorkEvent { activation, .. }
         | InputOrigin::Followup { activation, .. }
         | InputOrigin::Calendar { activation, .. }
@@ -99,6 +100,7 @@ pub(in crate::catalog) fn fact(row: &QueuedInputMetadata) -> Result<&IngressActi
 }
 pub(in crate::catalog) fn set_fact(row: &mut QueuedInputMetadata, next: IngressActivationFact) {
     if let InputOrigin::Message { activation, .. }
+    | InputOrigin::UserContinuation { activation, .. }
     | InputOrigin::WorkEvent { activation, .. }
     | InputOrigin::Followup { activation, .. }
     | InputOrigin::Calendar { activation, .. }
@@ -325,6 +327,7 @@ pub(in crate::catalog) fn write_changed(
             InputOrigin::ComputerRequest { .. } => "computer.request_activation_changed",
             InputOrigin::ComputerEvent { .. } => "computer.control_activation_changed",
             InputOrigin::WorkEvent { .. } => "work.activation_changed",
+            InputOrigin::UserContinuation { .. } => "input.queue_changed",
             _ => "message.activation_changed",
         },
         json!({"input_id":row.id}),
@@ -338,7 +341,7 @@ pub(in crate::catalog) fn bind_pending(tx: &Transaction<'_>, run: &Run) -> Resul
     }
     let execution_id = execution_for_run(tx, &run.id)?;
     let rows = {
-        let mut q=tx.prepare("SELECT body FROM input_queue WHERE branch_id=?1 AND origin IN ('message','work_event','followup','calendar','computer_request','computer_event') AND state='queued' AND json_extract(body,'$.origin.activation.state')='pending' ORDER BY cursor")?;
+        let mut q=tx.prepare("SELECT body FROM input_queue WHERE branch_id=?1 AND origin IN ('message','work_event','followup','calendar','computer_request','computer_event','user_continuation') AND state='queued' AND json_extract(body,'$.origin.activation.state')='pending' ORDER BY cursor")?;
         let rows = q.query_map([&run.branch_id], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?))
             .collect::<Result<Vec<QueuedInputMetadata>>>()?
@@ -374,7 +377,7 @@ pub(in crate::catalog) fn bind_execution(
     execution_id: &str,
 ) -> Result<()> {
     let rows = {
-        let mut q=tx.prepare("SELECT body FROM input_queue WHERE branch_id=?1 AND origin IN ('message','work_event','followup','calendar','computer_request','computer_event') AND state='queued' AND json_extract(body,'$.origin.activation.state')='pending' AND json_extract(body,'$.origin.activation.execution_id') IS NULL ORDER BY cursor")?;
+        let mut q=tx.prepare("SELECT body FROM input_queue WHERE branch_id=?1 AND origin IN ('message','work_event','followup','calendar','computer_request','computer_event','user_continuation') AND state='queued' AND json_extract(body,'$.origin.activation.state')='pending' AND json_extract(body,'$.origin.activation.execution_id') IS NULL ORDER BY cursor")?;
         let rows = q.query_map([branch], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?))
             .collect::<Result<Vec<QueuedInputMetadata>>>()?
@@ -382,7 +385,12 @@ pub(in crate::catalog) fn bind_execution(
     for mut row in rows {
         if row.mode == InputMode::NextRun {
             let execution = delegated::execution(tx, execution_id)?;
-            if !matches!(&execution.trigger, delegated::DelegatedTrigger::MessageRequest { message_id, .. } if message_id == &row.id) { continue; }
+            let expected = match &execution.trigger {
+                delegated::DelegatedTrigger::MessageRequest { message_id, .. } => Some(message_id),
+                delegated::DelegatedTrigger::UserContinuation { input_id, .. } => input_id.as_ref(),
+                _ => None,
+            };
+            if expected != Some(&row.id) { continue; }
         }
         if ingress::hold(tx, &row, None)?.is_some() {
             continue;
@@ -441,6 +449,7 @@ fn cancel_unlaunched_trigger(
         | DelegatedTrigger::Followup { input_id, .. }
         | DelegatedTrigger::Calendar { input_id, .. } => input_id,
         DelegatedTrigger::MessageRequest { message_id, .. } => message_id,
+        DelegatedTrigger::UserContinuation { input_id: Some(input_id), .. } => input_id,
         _ => return Ok(()),
     };
     if trigger != &row.id || execution.receipt.is_some() || execution.cancel_requested {
@@ -479,7 +488,7 @@ fn cancel_unlaunched_trigger(
         Value::Null,
     )?;
     let rows: Vec<QueuedInputMetadata> = {
-        let mut query = tx.prepare("SELECT body FROM input_queue WHERE origin IN ('message','work_event','followup','calendar','computer_request','computer_event') AND state='queued' AND json_extract(body,'$.origin.activation.state')='pending' AND json_extract(body,'$.origin.activation.execution_id')=?1")?;
+        let mut query = tx.prepare("SELECT body FROM input_queue WHERE origin IN ('message','work_event','followup','calendar','computer_request','computer_event','user_continuation') AND state='queued' AND json_extract(body,'$.origin.activation.state')='pending' AND json_extract(body,'$.origin.activation.execution_id')=?1")?;
         let rows = query.query_map([execution_id], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?))
             .collect::<Result<_>>()?
@@ -496,7 +505,7 @@ fn cancel_unlaunched_trigger(
 
 pub(in crate::catalog) fn cancel_run(tx: &Transaction<'_>, run: &str) -> Result<()> {
     let rows = {
-        let mut q=tx.prepare("SELECT body FROM input_queue WHERE run_id=?1 AND origin IN ('message','work_event','followup','calendar','computer_request','computer_event') AND state='queued' AND activation='activating'")?;
+        let mut q=tx.prepare("SELECT body FROM input_queue WHERE run_id=?1 AND origin IN ('message','work_event','followup','calendar','computer_request','computer_event','user_continuation') AND state='queued' AND activation='activating'")?;
         let rows = q.query_map([run], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?))
             .collect::<Result<Vec<QueuedInputMetadata>>>()?
@@ -508,7 +517,7 @@ pub(in crate::catalog) fn cancel_run(tx: &Transaction<'_>, run: &str) -> Result<
 }
 pub(in crate::catalog) fn cancel_thread(tx: &Transaction<'_>, thread: &str) -> Result<()> {
     let rows = {
-        let mut q=tx.prepare("SELECT q.body FROM input_queue q JOIN branches b ON b.id=q.branch_id WHERE b.thread_id=?1 AND q.origin IN ('message','work_event','followup','calendar','computer_request','computer_event') AND q.state='queued' AND q.activation='activating'")?;
+        let mut q=tx.prepare("SELECT q.body FROM input_queue q JOIN branches b ON b.id=q.branch_id WHERE b.thread_id=?1 AND q.origin IN ('message','work_event','followup','calendar','computer_request','computer_event','user_continuation') AND q.state='queued' AND q.activation='activating'")?;
         let rows = q.query_map([thread], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?))
             .collect::<Result<Vec<QueuedInputMetadata>>>()?
@@ -580,10 +589,15 @@ pub(in crate::catalog) fn validate_pending(
     }
     Ok(())
 }
+pub enum RootExecutor {
+    Model(launch_content::LaunchMetadata),
+    Harness(harness_threads::HarnessBinding),
+}
+
 pub struct RootCapture {
     row: QueuedInputMetadata,
     run: Run,
-    launch: launch_content::LaunchMetadata,
+    executor: RootExecutor,
     head: Option<String>,
     checkpoint: Option<context::CheckpointRead>,
     epoch: u64,
@@ -602,7 +616,7 @@ pub enum PreparedRequestActivation {
     Root {
         row: QueuedInputMetadata,
         previous: Run,
-        launch: launch_content::LaunchMetadata,
+        executor: RootExecutor,
         submission: submissions::PreparedSubmission,
     },
     Child {
@@ -634,7 +648,7 @@ impl RequestActivationPreparation {
                 let RootCapture {
                     row,
                     run,
-                    launch,
+                    executor,
                     head,
                     checkpoint,
                     epoch,
@@ -645,9 +659,15 @@ impl RequestActivationPreparation {
                 content.load_history_payload(&history)?;
                 let checkpoint_id = checkpoint.as_ref().map(|c| c.id.clone());
                 let context = checkpoint.map(context::CheckpointRead::load).transpose()?;
-                let mut selection = launch.selection.clone();
-                selection.rebase_policy_models(&content)?;
-                if let Some(source) = selection.source.as_mut() {
+                let mut selection = match &executor {
+                    RootExecutor::Model(launch) => {
+                        let mut selection = launch.selection.clone();
+                        selection.rebase_policy_models(&content)?;
+                        Some(selection)
+                    }
+                    RootExecutor::Harness(_) => None,
+                };
+                if let Some(source) = selection.as_mut().and_then(|selection| selection.source.as_mut()) {
                     if source.mode == SourceMode::Materialized
                         && source.environment_run_id.is_none()
                     {
@@ -656,20 +676,27 @@ impl RequestActivationPreparation {
                 }
                 if let Some(resources) = context.as_ref().and_then(|c| c.resources.as_ref()) {
                     if followups::normalized_source(resources.source.clone(), &run.id)
-                        != followups::normalized_source(selection.source.clone(), &run.id)
+                        != followups::normalized_source(match &executor {
+                            RootExecutor::Model(_) => selection.as_ref().and_then(|s| s.source.clone()),
+                            RootExecutor::Harness(binding) => binding.source.clone(),
+                        }, &run.id)
                     {
                         return Err(RuntimeError::Conflict(
                             "request context no longer describes the retained source".into(),
                         ));
                     }
                 }
-                let intent=content.save(&json!({"input_id":row.id,"previous_run_id":run.id,"previous_run_revision":run.revision,"launch_revision":launch.revision}))?;
-                let extension_admission = launches::ExtensionAdmission {
+                let launch_revision = match &executor { RootExecutor::Model(launch) => Some(launch.revision), RootExecutor::Harness(_) => None };
+                let intent=content.save(&json!({"input_id":row.id,"previous_run_id":run.id,"previous_run_revision":run.revision,"launch_revision":launch_revision}))?;
+                let extension_admission = selection.as_ref().map(|_| launches::ExtensionAdmission {
                     state: launches::ExtensionAdmissionState::Pending,
-                };
+                });
                 let submission = submissions::PreparedSubmission {
+                    harness_directory: None,
+                    harness_private_source: None,
+                    harness_prepared_launch: None,
                     workbench_child: false,
-                    extension_admission: Some(extension_admission),
+                    extension_admission,
                     attachments: Vec::new(),
                     title: None,
                     input_id: row.id.clone(),
@@ -679,13 +706,13 @@ impl RequestActivationPreparation {
                         thread_id: row.thread_id.clone(),
                         branch_id: row.branch_id.clone(),
                         expected_head: head,
-                        configuration: run.configuration.clone(),
+                        configuration: row.origin.ingress_configuration().cloned().unwrap_or_else(|| run.configuration.clone()),
                     },
                     epoch,
                     intent,
                     history: history.clone(),
                     environment: Vec::new(),
-                    launch: Some(selection),
+                    launch: selection,
                     inherit_source: false,
                     inherited_tools: None,
                     initial: None,
@@ -700,7 +727,7 @@ impl RequestActivationPreparation {
                 Ok(PreparedRequestActivation::Root {
                     row,
                     previous: run,
-                    launch,
+                    executor,
                     submission,
                 })
             }
@@ -734,7 +761,7 @@ impl Catalog {
             return Ok((Vec::new(), None));
         }
         let rows = {
-            let mut q=self.db.prepare("SELECT body FROM input_queue WHERE origin IN ('message','work_event','followup','calendar','computer_request','computer_event') AND state='queued' AND activation='activating' ORDER BY cursor")?;
+            let mut q=self.db.prepare("SELECT body FROM input_queue WHERE origin IN ('message','work_event','followup','calendar','computer_request','computer_event','user_continuation') AND state='queued' AND activation='activating' ORDER BY cursor")?;
             let rows = q.query_map([], |r| r.get::<_, String>(0))?;
             rows.map(|r| Ok(serde_json::from_str(&r?)?))
                 .collect::<Result<Vec<QueuedInputMetadata>>>()?
@@ -891,7 +918,11 @@ impl Catalog {
                     };
                     candidates.push(RequestActivationPreparation::Child { row, preparation });
                 } else {
-                    let Some(launch) = self.launch_metadata(&run.id)? else {
+                    let executor = if let Some(binding) = self.harness_binding(&run.thread_id)? {
+                        RootExecutor::Harness(binding)
+                    } else if let Some(launch) = self.launch_metadata(&run.id)? {
+                        RootExecutor::Model(launch)
+                    } else {
                         self.fail_request_activation(&row.id, row.revision, "launch_unavailable")?;
                         return Ok(());
                     };
@@ -905,7 +936,7 @@ impl Catalog {
                         checkpoint: self.capture_active_checkpoint(&row.branch_id)?,
                         row,
                         run,
-                        launch,
+                        executor,
                         epoch: self.epoch,
                         history: serde_json::from_str(&history)?,
                         content: self.content.clone(),
@@ -942,6 +973,9 @@ impl Catalog {
                 IngressActivationFact::Pending { execution_id: None }
             )
         {
+            if row.origin.is_user_ingress() {
+                row.state = InputState::Cancelled;
+            }
             write_changed(
                 &tx,
                 &mut row,
@@ -994,7 +1028,7 @@ impl Catalog {
             PreparedRequestActivation::Root {
                 row,
                 previous,
-                launch,
+                executor,
                 submission,
             } => {
                 if self.epoch != submission.epoch {
@@ -1008,18 +1042,18 @@ impl Catalog {
                     Err(e) => return Err(e),
                 }
                 let actual = self.run(&previous.id)?;
-                let current = self
-                    .launch_metadata(&previous.id)?
-                    .ok_or_else(|| RuntimeError::NotFound("original request launch".into()))?;
+                let unchanged = match &executor {
+                    RootExecutor::Model(launch) => self.launch_metadata(&previous.id)?.is_some_and(|current|
+                        current.selection == launch.selection && current.policy_target == launch.policy_target && current.revision == launch.revision),
+                    RootExecutor::Harness(binding) => self.harness_binding(&previous.thread_id)?.as_ref() == Some(binding),
+                };
                 let active: Option<String> = self.db.query_row(
                     "SELECT active_run FROM branches WHERE id=?1",
                     [&row.branch_id],
                     |r| r.get(0),
                 )?;
                 if actual != previous
-                    || current.selection != launch.selection
-                    || current.policy_target != launch.policy_target
-                    || current.revision != launch.revision
+                    || !unchanged
                     || self.head(&row.branch_id)? != submission.identity.expected_head
                     || active.is_some()
                     || latest_run(&self.db, &row.branch_id)?
@@ -1047,10 +1081,11 @@ impl Catalog {
                 }
                 let tx = self.db.transaction()?;
                 let receipt = Self::submit_admission_tx(&tx, self.epoch, &self.message_time, &submission, None)?;
-                let mut current: launch_content::LaunchMetadata =
-                    record(&tx, "run_launches", &receipt.run_id)?;
-                current.policy_target = launch.policy_target;
-                put(&tx, "run_launches", &receipt.run_id, &current)?;
+                if let RootExecutor::Model(launch) = executor {
+                    let mut current: launch_content::LaunchMetadata = record(&tx, "run_launches", &receipt.run_id)?;
+                    current.policy_target = launch.policy_target;
+                    put(&tx, "run_launches", &receipt.run_id, &current)?;
+                }
                 event(
                     &tx,
                     &row.id,

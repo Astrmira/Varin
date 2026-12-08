@@ -13,7 +13,7 @@ import type {
 export interface HarnessInput extends Omit<ExternalInput, 'attachments'> {
   control?: 'compact';
   /** Catalog identity for controlled writes made during this execution. */
-  recoveryTurnId?: string;
+  recoveryAnchor?: import('../kernel/protocol.generated.js').RecoveryAnchor;
   /** Host-prepared immutable paths. Never accepted from public input. */
   files?: Array<{ attachment: import('@varin/protocol').Attachment; path: string }>;
 }
@@ -82,7 +82,7 @@ export function createHarnessSessionEvents(connection: HarnessConnection) {
       return () => { subscribers.delete(subscriber); };
     },
     submit(input: HarnessInput, { inputId, beforeDispatch }: { inputId: string; beforeDispatch?: HarnessSink['beforeDispatch'] }) {
-      void connection.prompt({ ...input, recoveryTurnId: inputId }, {
+      void connection.prompt(input, {
         ...(beforeDispatch ? { beforeDispatch } : {}),
         started: nativeId => emit({ inputId, kind: 'started', nativeId }),
         execution: value => emit({ inputId, kind: 'execution', value }),

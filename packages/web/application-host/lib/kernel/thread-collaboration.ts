@@ -6,7 +6,7 @@ import { parseExplicitSkillCommand } from '../agent-resources/activation.js';
 import { ResourceScopeError } from './thread-resource-scope.js';
 import type { ThreadSkillInputPreparer } from './thread-skill-input.js';
 import { randomUUID } from 'node:crypto';
-import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
+import { admitMaterializedRoot, admitRunSourceAuthority, originalMaterializationLocation, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
 import { captureContinuationStage, prepareChildSourceStore, prepareContinuationSourceStore, prepareRefreshedContinuationSourceStore, releaseRefreshScratch } from './child-source-store.js';
 import { withManagedChildSource, releaseManagedUnacceptedSource, type ChildSourcePreparation } from './managed-source-collaboration.js';
 import { KernelClientError, type KernelClient } from './kernel-client.js';
@@ -41,10 +41,18 @@ export interface ThreadCollaborationOwners {
   settleRunCheckpoints?(runId: string, signal: AbortSignal): Promise<void>;
   prepareContext: ContextPreparer;
   prepareModel?(child: DelegatedExecution, signal: AbortSignal): Promise<DelegatedExecution>;
+  prepareHarnessDirectory?(child: DelegatedExecution, signal: AbortSignal): Promise<HarnessChildDirectory>;
+  closeHarnessWorkspace?(threadId: string, signal: AbortSignal): Promise<void>;
   prepareSkillInput?: ThreadSkillInputPreparer;
   prepareMaterials?(threadId: string, signal: AbortSignal): Promise<void>;
   reconcileDomainReceipts?(signal: AbortSignal): Promise<void>;
   onError(operationId: string | undefined, error: unknown, stage: string): void;
+}
+
+export interface HarnessChildDirectory {
+  cwd: string;
+  privateSource?: import('./protocol.generated.js').LaunchSource;
+  preparedLaunch?: import('./protocol.generated.js').HarnessLaunch;
 }
 
 const childWakeEvents = new Set(['child.accepted', 'child.execution_accepted', 'child.report_ready', 'child.cancel_requested']);
@@ -54,16 +62,16 @@ const arrangementChanges = new Set(['calendar.definition_changed', 'followup.cha
 const dependencyCleanupPending = 'child.dependencies_cleanup_pending';
 const childScopeChanges = new Set(['operation.settled', 'goal.changed', 'bot.execution_gate_published', 'mcp.resource_holder_released', 'mcp.resource_source_retired']);
 
-function mcpSourceOwners(selection: DelegatedExecution['launch']['mcp_binding']): SourceResourceOwner[] {
+function mcpSourceOwners(selection: NonNullable<DelegatedExecution['launch']>['mcp_binding'] | undefined): SourceResourceOwner[] {
   return Object.values(selection?.provenance.servers ?? {}).map(server => server.owner.resource_owner);
 }
 
 function childSourceOwners(child: DelegatedExecution): (SourceResourceOwner | undefined)[] {
-  return [child.launch.source?.resource_owner, child.source_basis?.source.resource_owner,
+  return [child.launch?.source?.resource_owner, child.source_basis?.source.resource_owner,
     child.source_basis?.kind === 'refreshed' ? child.source_basis.incoming.source.resource_owner : undefined,
     child.source?.kind !== 'absent' ? child.source?.handoff?.source.resource_owner : undefined,
     child.source?.kind === 'ready' || child.source?.kind === 'shared' ? child.source.selection.resource_owner : undefined,
-    ...mcpSourceOwners(child.launch.mcp_binding)];
+    ...mcpSourceOwners(child.launch?.mcp_binding)];
 }
 
 function affectsChild(child: DelegatedExecution, event: RuntimeEvent): boolean {
@@ -466,7 +474,7 @@ export class ThreadCollaboration {
     const fixed = child.source.selection;
     // A continuation's retained launch template has no source. Hybrid file tools
     // follow its separately prepared child selection without rewriting that template.
-    const tools = sourceToolSchemas({ ...launch, source: fixed }).map(tool => tool.name as ThreadSource['tools'][number]);
+    const tools = launch ? sourceToolSchemas({ ...launch, source: fixed }).map(tool => tool.name as ThreadSource['tools'][number]) : [];
     if (fixed.mode === 'live_root' && fixed.live_root) return {
       resourceOwner: fixed.resource_owner, mode: fixed.mode, liveRoot: fixed.live_root,
       workspaceId: fixed.workspace_id, executionWorkspaceId: fixed.execution_workspace_id, tools,
@@ -477,6 +485,28 @@ export class ThreadCollaboration {
     return { resourceOwner: fixed.resource_owner, mode: fixed.mode, workspaceId: fixed.workspace_id, executionWorkspaceId: fixed.execution_workspace_id,
       branchId: fixed.branch_id, revision: fixed.revision, tools,
       ...(fixed.environment_run_id ? { environmentRunId: fixed.environment_run_id } : {}) };
+  }
+
+  private async harnessDirectory(child: DelegatedExecution, signal: AbortSignal): Promise<HarnessChildDirectory> {
+    if (child.source?.kind === 'ready' && child.source.selection.mode === 'fixed_branch'
+      && child.source.selection.resource_owner.kind === 'local') {
+      const { kernel } = this.owners;
+      const source = child.source.selection;
+      const { storageRoot, key, relativeTarget, targetPath } = await originalMaterializationLocation(
+        (kernel.handshake ?? await kernel.start()).storageRoot, source.workspace_id, child.child_thread_id);
+      const grant = await kernel.claimChildSource({ handoffOperationId: child.source.handoff?.operation_id ?? `child-source-handoff:${child.child_operation_id}`,
+        grantId: `harness-materialize:${randomUUID()}`, childThreadId: child.child_thread_id, childBranchId: child.child_branch_id }, signal);
+      try {
+        const scoped = kernel.scoped(grant);
+        const root = await scoped.fileRootRegister({ workspaceId: source.workspace_id, executionWorkspaceId: source.execution_workspace_id, canonicalRoot: storageRoot }, signal);
+        const result = await scoped.fileMaterialize({ operationId: `harness-materialize:${key}`, workspaceId: source.workspace_id,
+          rootId: String(root.rootId), path: relativeTarget, sourceRoot: child.source.pin.root }, signal);
+        if (result.status !== 'materialized') throw new Error('Harness workspace materialization requires reconciliation');
+        return { cwd: await admitMaterializedRoot(targetPath, signal) };
+      } finally { await kernel.revokeGrant(grant.grantId); }
+    }
+    if (!this.owners.prepareHarnessDirectory) throw new Error('Harness directory preparation is unavailable');
+    return this.owners.prepareHarnessDirectory(child, signal);
   }
   private async prepareSource(child: DelegatedExecution, signal: AbortSignal, onProgress?: (progress: ChildPreparationProgress) => void): Promise<DelegatedExecution> {
     if (child.source?.kind === 'project') {
@@ -584,6 +614,10 @@ export class ThreadCollaboration {
   }
   private async settle(child: DelegatedExecution, signal: AbortSignal): Promise<DelegatedExecution> {
     if (!child.receipt || child.source?.kind !== 'ready' || !['materialized','fixed_branch','native_workspace'].includes(child.source.selection.mode)) return child;
+    if (child.launch === null && child.selected_profile.work_mode === 'isolated_write') {
+      if (!this.owners.closeHarnessWorkspace) throw new Error('Harness workspace release is unavailable');
+      await this.owners.closeHarnessWorkspace(child.child_thread_id, signal);
+    }
     const { kernel, runtime, storageAdapter, resolveLiveSource } = this.owners;
     const runId = child.receipt.run_id;
     const launch = child.selected_profile.workbench ? await runtime.launch(runId, signal) : undefined;
@@ -684,7 +718,7 @@ export class ThreadCollaboration {
     // Completed children must detach their original observers before releasing
     // the source handoff. A failed fence retains that same source for retry.
     if (child.report && child.receipt) await runtime.releaseMcpResourceSource(child.receipt.run_id);
-    const selection = child.launch.mcp_binding;
+    const selection = child.launch?.mcp_binding;
     const managed = selection && Object.values(selection.provenance.servers).some(server => server.owner.resource_owner.kind === 'managed_host');
     // A Run receipt precedes source/credential/MCP preparation. Keep the original
     // definition cut until Catalog publishes its independent child binding.
@@ -828,23 +862,26 @@ export class ThreadCollaboration {
           else if (location) child = await this.attachSelectedDirectory(child, location.source, location.provenance ?? null, signal);
         }
         child = await this.prepareSource(child, signal, progress);
+        const harnessDirectory = child.launch === null ? await this.harnessDirectory(child, signal) : undefined;
         stage = 'Preparing child context';
         progress({ phase: 'context' });
         await this.owners.prepareMaterials?.(child.child_thread_id, signal);
         const source = this.childSource(child);
         const identity: ThreadIdentity = { runtime: 'agent', threadId: child.child_thread_id, branchId: child.child_branch_id };
         const checkpoint = child.trigger.kind !== 'dispatch' ? await runtime.context(child.child_branch_id, signal) : null;
-        if (child.trigger.kind !== 'dispatch' && (!checkpoint || !prepareContext.forSource)) throw new Error('Continuation context provenance is unavailable');
+        if (child.trigger.kind !== 'dispatch' && child.launch !== null && (!checkpoint || !prepareContext.forSource)) throw new Error('Continuation context provenance is unavailable');
+        const parent = !checkpoint && child.launch === null && child.trigger.kind !== 'dispatch'
+          ? await runtime.thread(child.parent_thread_id, signal) : undefined;
         const prepare = () => {
-          if (checkpoint) return prepareContext.forSource!(checkpoint, source, signal);
-          const threadRole = child.dispatch_thread_role;
+          if (checkpoint && prepareContext.forSource) return prepareContext.forSource(checkpoint, source, signal);
+          const threadRole = child.dispatch_thread_role ?? (parent ? parent.bot_id && !parent.parent_thread_id ? 'main' : 'worker' : undefined);
           if (!threadRole) throw new Error('Dispatch context role is unavailable');
           return prepareContext(identity, source, { mode: 'agent', threadRole,
             projectId: child.project_id, childProfile: child.selected_profile }, signal);
         };
         const context = await waitWithSignal(prepare(), signal);
         let inputPreparation: InputResourcePreparation | undefined;
-        if (child.trigger.kind === 'user_continuation' && !child.input_prepared) {
+        if (child.trigger.kind === 'user_continuation' && !child.trigger.input_id && !child.input_prepared) {
           const input = child.input as { text?: unknown } | string;
           const text = typeof input === 'string' ? input : typeof input?.text === 'string' ? input.text : '';
           if (parseExplicitSkillCommand(text)) {
@@ -863,6 +900,14 @@ export class ThreadCollaboration {
           ...(source.mode === 'native_workspace' && source.nativeScope ? { nativeScope: source.nativeScope } : {}),
           ...(source.environmentRunId ? { environmentRunId: source.environmentRunId } : {}) } : null,
           context, expectedContextCheckpoint: checkpoint?.id ?? null, ...(lazy ? { lazyWorkLocation: lazy } : {}),
+          ...(harnessDirectory ? { harnessDirectory: harnessDirectory.cwd } : {}),
+          ...(harnessDirectory?.preparedLaunch ? { harnessPreparedLaunch: harnessDirectory.preparedLaunch } : {}),
+          ...(harnessDirectory?.privateSource ? { harnessPrivateSource: {
+            resourceOwner: harnessDirectory.privateSource.resource_owner, mode: harnessDirectory.privateSource.mode,
+            workspaceId: harnessDirectory.privateSource.workspace_id, executionWorkspaceId: harnessDirectory.privateSource.execution_workspace_id,
+            branchId: harnessDirectory.privateSource.branch_id, revision: harnessDirectory.privateSource.revision,
+            liveRoot: harnessDirectory.privateSource.live_root,
+          } } : {}),
           ...(inputPreparation ? { inputPreparation } : {}) }, signal);
       }
       if (child.receipt && child.state === 'ready') {

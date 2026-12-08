@@ -5,7 +5,6 @@ import type { ComputerCatalog } from '@/lib/computers';
 import type { InitialResourceFile, ResourceFilesViewLocation } from '@/components/views/ResourceFilesView';
 
 export type BotWorkspaceView =
-  | { kind: 'external'; key: string; id: string; title: string }
   | { kind: 'work'; key: string; identity: ThreadIdentity; title: string; operationId?: string }
   | { kind: 'computer'; key: string; desktop: ComputerDesktop; title: string }
   | ResourceFilesViewLocation;

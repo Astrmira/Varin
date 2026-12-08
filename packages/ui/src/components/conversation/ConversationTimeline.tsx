@@ -2,6 +2,7 @@ import { shareSnapshot } from '@/lib/agent-runtime/structural-sharing';
 import type { ThreadStreamingStore } from '@/lib/agent-runtime/thread-streaming-store';
 import { countUiWork } from '@/lib/performance-observation';
 import React from 'react';
+import { HarnessIcon } from '../thread/HarnessIcon';
 import { threadMaterialsFromResult } from '@/components/thread/threadMaterialsFromResult';
 import { InlineUiViews } from '@/components/interactive-ui/InlineUiViews';
 import { presentInvocation, invocationData } from './toolInvocation';
@@ -258,7 +259,13 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
   }, [fileTarget, identity]);
   const forkEntry = React.useCallback<NonNullable<ChatTimelineProps['onFork']>>(entry => onFork?.(entry.id), [onFork]);
   const recoverEntry = React.useCallback<NonNullable<ChatTimelineProps['onRecover']>>(entry => onRecover?.(entry.id), [onRecover]);
-  const context = React.useMemo(() => ({ api, identity, head, fileDirectory: cwd, readOnly, quote: onQuote, revealQuestion: onQuestion, openFile, fileTarget, openContext, memory, followups: snapshot?.followups, snapshot, openSection: onOpenSection, toolExecutions: view.toolExecutions, uiCards, uiInlineViews: true, uiEmbeds: uiPlacement.embeds, sourceEntry, renderExtras, liveGeneration, resourceTargets, unavailableResources, findMaterial }),
+  const context = React.useMemo(() => {
+    const harness = snapshot?.thread.harness;
+    const names = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi', acp: harness?.profileId ?? 'ACP' };
+    const assistant = harness ? { name: names[harness.harness],
+      icon: <HarnessIcon harness={harness.harness} profileId={harness.profileId} className="size-3.5 shrink-0" /> } : undefined;
+    return { api, identity, head, fileDirectory: cwd, readOnly, quote: onQuote, revealQuestion: onQuestion, openFile, fileTarget, openContext, memory, followups: snapshot?.followups, snapshot, openSection: onOpenSection, toolExecutions: view.toolExecutions, uiCards, uiInlineViews: true, uiEmbeds: uiPlacement.embeds, sourceEntry, renderExtras, liveGeneration, resourceTargets, unavailableResources, findMaterial, assistant };
+  },
     [api, identity, head, cwd, readOnly, onQuote, onQuestion, openFile, fileTarget, openContext, memory, view.toolExecutions, uiCards, uiPlacement, snapshot, onOpenSection, sourceEntry, renderExtras, liveGeneration, resourceTargets, unavailableResources, findMaterial]);
   return <ConversationContext.Provider value={context}>{preparedEntry === entryKey && <ChatTimeline historyCursorFor={historyCursorFor} key={entryKey} sessionId={timelineKey} cwd={cwd} earlierHistory={earlierHistory} navigation={navigation}
     onScrollContainerChange={onScrollContainerChange}

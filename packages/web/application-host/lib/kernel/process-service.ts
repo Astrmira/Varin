@@ -540,7 +540,7 @@ export function createKernelProcessService(options: Options) {
           const client = options.client.scoped(grant);
           const { rootId } = await client.fileRootRegister({ workspaceId, executionWorkspaceId, canonicalRoot });
           if (typeof rootId !== 'string') throw new Error('Original external file root is unavailable');
-          return { client, workspaceId, rootId, canonicalRoot, conversationId: external.conversationId,
+          return { client, workspaceId, rootId, canonicalRoot,
             ...(executionDirectoryAlias && { executionDirectoryAlias }),
             close: () => options.client.retireGrant(grant.grantId) };
         } catch (error) {

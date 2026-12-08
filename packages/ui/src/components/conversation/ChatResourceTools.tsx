@@ -4,7 +4,7 @@ import { Icon } from '@/components/icon/Icon';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { useI18n } from '@/lib/i18n';
-import { useOptionalConversationPresentation } from './ConversationContext';
+import { useTimelinePresentation } from './ConversationContext';
 import { ToolDisclosure } from './ToolDisclosure';
 import { toolRecord, toolText } from './toolInvocation';
 import type { ToolViewProps } from './toolViewTypes';
@@ -36,7 +36,7 @@ function SymbolChildren({ items, callId, path, prefix }: { items: unknown[]; cal
 
 export function ToolFileLink({ callId, path, line, label, office }: { callId: string; path: string; line?: number; label?: string;
   office?: { objectId?: string; changed?: string[] } }) {
-  const conversation = useOptionalConversationPresentation();
+  const conversation = useTimelinePresentation();
   const target = React.useMemo<ChatFileTarget | null>(() => conversation ? {
     path, runtimeKey: getRuntimeKey(), open: () => conversation.openFile(callId, path, line, office),
     resolve: async () => {

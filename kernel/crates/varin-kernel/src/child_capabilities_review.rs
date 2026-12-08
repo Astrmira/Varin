@@ -288,7 +288,7 @@ fn normal_child_inherits_actual_parent_note_and_plan_declarations() {
     f.launch.tools = tools.clone();
     let child = f.accept();
     let child = f.db.capture_child_read(child).load().unwrap();
-    assert_eq!(child.launch.tools, tools);
+    assert_eq!(child.launch.as_ref().unwrap().tools, tools);
     assert_eq!(
         child.selected_profile.work_mode,
         varin_runtime::catalog::dispatch::ChildWorkMode::ReadOnly
@@ -689,8 +689,8 @@ fn lazy_file_child_admission_uses_the_resolved_mode_and_belongs_to_its_original_
     assert!(f.db.require_lazy_child_launch(run, &location).is_ok());
     assert!(f.db.require_lazy_child_launch(run, &wrong).is_err());
     assert!(f.db.require_lazy_child_launch(&f.context.run_id, &location).is_err());
-    assert!(admitted.launch.source.is_none());
-    assert!(admitted.launch.tools_ref.is_object());
+    assert!(admitted.launch.as_ref().unwrap().source.is_none());
+    assert!(admitted.launch.as_ref().unwrap().tools_ref.is_object());
     let selected = f.db.launch_intent(run).unwrap().unwrap().selection;
     assert!(selected.tools.iter().all(|tool| !crate::work_locations::is_control(&tool.name)));
     let reader = selected.tools.iter().find(|t|t.name=="file_read").unwrap();

@@ -5,7 +5,6 @@ import { getRuntimeEndpointGeneration, ConversationOrganizationError, type Conve
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { useThreadStore } from './useThreadStore';
-import { useExternalAgentStore } from './useExternalAgentStore';
 
 export interface OrganizationPage { query: ConversationOrganizationQuery; snapshot: ConversationOrganizationSnapshot | null; loading: boolean; error: string | null }
 export interface OrganizationMetadataIntent {
@@ -48,7 +47,7 @@ export function mergeOrganizationSnapshots(snapshots: ConversationOrganizationSn
 }
 const mergePages = (pages: Record<string, OrganizationPage>) => mergeOrganizationSnapshots(Object.values(pages).flatMap(page => page.snapshot ?? []));
 /** A view uses only its own page membership, never another search/picker's cached results. */
-export function organizationViewSnapshot(pages: Record<string, OrganizationPage>, query: ConversationOrganizationQuery, expanded: (object: { kind: 'container' | 'native' | 'external'; id: string }) => boolean): ConversationOrganizationSnapshot | null {
+export function organizationViewSnapshot(pages: Record<string, OrganizationPage>, query: ConversationOrganizationQuery, expanded: (object: { kind: 'container' | 'native'; id: string }) => boolean): ConversationOrganizationSnapshot | null {
   const snapshots: ConversationOrganizationSnapshot[] = [];
   const visited = new Set<string>();
   const collect = (scope: ConversationOrganizationQuery) => {
@@ -165,9 +164,8 @@ export async function submitOrganizationMetadata(items: ConversationOrganization
   } finally {
     if (currentMutationHost(owner.host)) {
       await refreshConversationOrganization();
-      const nativeIds = remaining.flatMap(item => item.conversation.kind === 'native' ? [item.conversation.id] : []);
+      const nativeIds = remaining.map(item => item.conversation.id);
       if (currentMutationHost(owner.host) && nativeIds.length) await useThreadStore.getState().refreshThreads(nativeIds);
-      if (currentMutationHost(owner.host) && remaining.some(item => item.conversation.kind === 'external')) await useExternalAgentStore.getState().refresh();
     }
   }
 }

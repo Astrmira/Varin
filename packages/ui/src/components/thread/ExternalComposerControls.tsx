@@ -1,13 +1,22 @@
 import React from 'react';
+import { Popover } from '@base-ui/react/popover';
+import { AnimatePresence, motion } from 'motion/react';
 import { CODEX_PERMISSION_PROFILE_OPTION, type ExternalAgentCapabilities } from '@varin/application-client';
 import { useI18n } from '@/lib/i18n';
 import { Icon } from '@/components/icon/Icon';
 import { cn } from '@/lib/utils';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { dropdownMenuPopupClass } from '@/components/ui/dropdown-menu.styles';
+import { MenuHighlight } from '@/components/ui/MenuHighlight';
+import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import { ModelLogo } from '@/components/ui/ModelLogo';
+import { Switch } from '@/components/ui/switch';
+import { SwapText } from '@/components/motion/SwapText';
+import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { THINKING_LEVELS } from '@varin/protocol';
-import { ThinkingControl, ThinkingSlider } from './ThinkingSlider';
+import { ThinkingSlider } from './ThinkingSlider';
 import { externalGenericOptions, externalModelChoice, externalThinkingOptions, normalizeExternalSessionChoice, type ExternalSessionChoice } from './externalSessionChoice';
+import './external-composer.css';
 
 export interface ExternalComposerOptions {
   capabilities?: ExternalAgentCapabilities;
@@ -26,12 +35,12 @@ export type ExternalSelectorKind = 'model' | 'thinking' | 'mode' | { config: str
 
 type SelectorValue = { id: string; name: string; description?: string };
 type Translate = ReturnType<typeof useI18n>['t'];
-function permissionLabel(value: string, t: Translate) {
+function permissionLabel(value: string, name: string, t: Translate) {
   switch (value) {
     case ':read-only': return t('external.codex.permissions.readOnly');
     case ':workspace': return t('external.codex.permissions.workspace');
     case ':danger-full-access': return t('external.codex.permissions.full');
-    default: return value;
+    default: return name;
   }
 }
 const isPermission = (kind: ExternalSelectorKind) => typeof kind === 'object' && kind.config === CODEX_PERMISSION_PROFILE_OPTION;
@@ -39,10 +48,10 @@ const isPermission = (kind: ExternalSelectorKind) => typeof kind === 'object' &&
 function selector(options: ExternalComposerOptions, kind: ExternalSelectorKind, t: Translate): { current?: string; selected?: string; values: SelectorValue[] } {
   const { capabilities: caps, choice } = options;
   if (typeof kind === 'object') {
-    const config = caps?.configOptions?.find(option => option.id === kind.config);
+    const config = externalGenericOptions(choice, caps).find(option => option.id === kind.config);
     return { current: config?.currentValue === undefined ? undefined : String(config.currentValue), selected: choice.config?.[kind.config], values: config?.type === 'boolean'
       ? [{ id: 'true', name: 'true' }, { id: 'false', name: 'false' }] : config?.options.map(value => ({
-        id: value.value, name: isPermission(kind) ? permissionLabel(value.value, t) : value.name,
+        id: value.value, name: isPermission(kind) ? permissionLabel(value.value, value.name, t) : value.name,
         ...(value.description ? { description: value.description } : {}),
       })) ?? [] };
   }
@@ -65,169 +74,275 @@ function choose(options: ExternalComposerOptions, kind: ExternalSelectorKind, va
   } else onChange(kind === 'model' ? externalModelChoice(choice, value ?? '', capabilities) : { ...choice, [kind]: value });
 }
 
-function ExternalThinkingSlider({ options, inline, compact, onComplete }: { options: ExternalComposerOptions; inline?: boolean; compact?: boolean; onComplete?(): void }) {
-  const { t } = useI18n();
-  const { selected, current, values } = selector(options, 'thinking', t);
-  const stops = values.map(item => {
+type IconName = React.ComponentProps<typeof Icon>['name'];
+type ConfigOption = NonNullable<ExternalAgentCapabilities['configOptions']>[number];
+type ChoiceRow = { id: string; name: string; provider?: string };
+
+function thinkingStops(options: ExternalComposerOptions, t: Translate) {
+  const { selectedModel } = externalThinkingOptions(options.choice, options.capabilities);
+  const labels = options.capabilities?.models.find(model => model.id === selectedModel)?.thinkingLabels;
+  return selector(options, 'thinking', t).values.map(item => {
     const known = THINKING_LEVELS.find(level => level === item.id);
-    return { id: item.id, name: known && item.name === item.id ? t(`settings.agents.thinking.${known}`) : item.name };
+    return { id: item.id, name: known ? t(`settings.agents.thinking.${known}`) : labels?.[item.id] ?? item.name };
   });
-  const currentName = stops.find(stop => stop.id === current)?.name ?? current ?? t('external.notReported');
-  const select = (id?: string) => { choose(options, 'thinking', id); onComplete?.(); };
-  const props = { label: t('chat.modelControls.thinking'), stops, value: selected || current, disabled: options.disabled, onSelect: select };
-  const inherit = <button type="button" className="thinking-slider-reset" disabled={options.disabled} aria-pressed={!selected}
-    onClick={() => select()}>{t('external.inheritCurrent', { current: currentName })}{!selected && <Icon name="check" className="ml-1 inline size-3" />}</button>;
-  return inline ? <ThinkingSlider key={JSON.stringify(stops.map(stop => stop.id))} {...props}>{inherit}</ThinkingSlider> :
-    <ThinkingControl {...props} compact={compact} triggerLabel={t('chat.context.thinking')} onOpen={() => options.onInteract('menu')} badge={options.source === 'cached' ? t('external.previousCapabilities') : undefined}>{inherit}</ThinkingControl>;
 }
 
-/** The same next-input menu is used by the toolbar and the slash layer. Never mutates a live session. */
-export function ExternalOptionMenu({ options, kind, onComplete }: { options: ExternalComposerOptions; kind: ExternalSelectorKind; onComplete?(): void }) {
+function ThinkingSection({ options, onComplete }: { options: ExternalComposerOptions; onComplete?(): void }) {
   const { t } = useI18n();
-  const [query, setQuery] = React.useState('');
-  const { current, selected, values } = selector(options, kind, t);
-  const currentName = values.find(value => value.id === current)?.name ??
-    (current ? isPermission(kind) ? permissionLabel(current, t) : current : t('external.notReported'));
-  const apply = (value?: string) => { choose(options, kind, value); onComplete?.(); };
-  if (kind === 'thinking' && values.length > 1) return <ExternalThinkingSlider options={options} inline onComplete={onComplete} />;
-  return <div className="min-w-56 max-w-sm space-y-1 p-1 typography-meta">
-    <p className="px-2 py-1 text-muted-foreground">{t('external.nextTurnOptions')}{options.source === 'cached' ? ` · ${t('external.previousCapabilities')}` : ''}</p>
-    {kind === 'model' && <input type="search" aria-label={t('external.searchModels')} placeholder={t('external.searchModels')} className="mb-1 w-full rounded border border-border bg-background px-2 py-1.5" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); if (event.key !== 'Escape') event.stopPropagation(); }} />}
-    <button type="button" disabled={options.disabled} className="flex w-full items-center justify-between gap-2 rounded px-2 py-2 text-left hover:bg-interactive-hover" onClick={() => apply()}>
-      <span>{t('external.inheritCurrent', { current: currentName })}</span>{selected === undefined || selected === '' ? <Icon name="check" className="size-3.5 shrink-0" /> : null}
-    </button>
-    {isPermission(kind) && options.source === 'live' && selected && !values.some(value => value.id === selected) &&
-      <p role="status" className="px-2 py-1 text-muted-foreground">{t('external.codex.permissions.unavailable')}</p>}
-    {kind === 'model' && options.capabilities?.modelsError && <div role="alert" className="space-y-1 px-2 py-1 text-destructive">
-      <p>{t('external.modelsError')}: {options.capabilities.modelsError}</p>
-      {options.onRetryModels && <button type="button" disabled={options.disabled || options.retryDisabled || Boolean(options.retryDisabledReason)} className="underline" onClick={options.onRetryModels}>{t(options.capabilities.modelsRefresh ? 'external.retryModels' : 'external.reconnect')}</button>}
-      {options.retryDisabledReason && <p className="text-muted-foreground">{options.retryDisabledReason}</p>}
-    </div>}
-    <div className="max-h-64 overflow-y-auto">
-      {values.filter(value => `${value.name} ${value.id}`.toLowerCase().includes(query.toLowerCase())).map(value => <button type="button" key={value.id} disabled={options.disabled} title={value.description}
-        className="flex w-full items-center justify-between gap-3 rounded px-2 py-2 text-left hover:bg-interactive-hover" onClick={() => apply(value.id)}>
-        <span>{typeof kind === 'object' && options.capabilities?.configOptions?.find(option => option.id === kind.config)?.type === 'boolean' ? t(value.id === 'true' ? 'external.yes' : 'external.no') : value.name}</span>{selected === value.id && <Icon name="check" className="size-3.5 shrink-0" />}
-      </button>)}
-      {!options.capabilities && <p className="px-2 py-2 text-muted-foreground">{t('external.capabilitiesPending')}</p>}
-    </div>
+  const stops = thinkingStops(options, t);
+  const { selected, current } = selector(options, 'thinking', t);
+  if (stops.length < 2) return stops.length === 1 ? <p className="external-composer-section-label">{t('external.composerThinking')} · {stops[0]!.name}</p> : null;
+  return <div className="external-composer-thinking">
+    <ThinkingSlider key={JSON.stringify(stops.map(stop => stop.id))} label={t('external.composerThinking')}
+      stops={stops} value={selected || current} disabled={options.disabled}
+      onSelect={value => { choose(options, 'thinking', value); onComplete?.(); }} />
   </div>;
 }
-function OptionChip({ options, kind, label, icon, compact }: { options: ExternalComposerOptions; kind: ExternalSelectorKind; label: string; icon?: React.ComponentProps<typeof Icon>['name']; compact?: boolean }) {
+
+function ChoiceRows({ rows, value, label, search, disabled, models, onSelect }: {
+  rows: ChoiceRow[]; value?: string | undefined; label: string; search?: React.RefObject<HTMLInputElement | null>;
+  disabled?: boolean | undefined; models?: boolean; onSelect(id: string): void;
+}) {
+  const root = React.useRef<HTMLDivElement>(null);
+  const [highlight, setHighlight] = React.useState<string>();
+  const checked = rows.findIndex(row => row.id === value);
+  const groups = new Map<string | undefined, ChoiceRow[]>();
+  for (const row of rows) {
+    const list = groups.get(row.provider);
+    if (list) list.push(row);
+    else groups.set(row.provider, [row]);
+  }
+  const focusRow = (current: HTMLElement, key: string) => {
+    const buttons = [...(root.current?.querySelectorAll<HTMLElement>('button[role="menuitemradio"]') ?? [])];
+    const index = buttons.indexOf(current);
+    const next = key === 'Home' ? 0 : key === 'End' ? buttons.length - 1 : index + (key === 'ArrowDown' ? 1 : -1);
+    if (next < 0 && search?.current) search.current.focus();
+    else {
+      const button = buttons[Math.max(0, Math.min(buttons.length - 1, next))];
+      button?.focus({ preventScroll: true }); button?.scrollIntoView?.({ block: 'nearest' });
+    }
+  };
+  return <div ref={root} role="group" aria-label={label} className="external-composer-rows" onPointerLeave={() => setHighlight(undefined)}>
+    <MenuHighlight />
+    {[...groups].map(([provider, list]) => <React.Fragment key={provider ?? ''}>
+      {provider && <p className="external-composer-provider">{provider}</p>}
+      {list.map(row => <button key={row.id} type="button" role="menuitemradio" disabled={disabled}
+        aria-checked={row.id === value} data-checked={row.id === value ? '' : undefined}
+        data-highlighted={highlight === row.id ? '' : undefined}
+        tabIndex={row.id === value || checked < 0 && row === rows[0] ? 0 : -1}
+        className="external-composer-row" onPointerEnter={() => setHighlight(row.id)} onFocus={() => setHighlight(row.id)} onBlur={() => setHighlight(undefined)}
+        onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) { event.preventDefault(); focusRow(event.currentTarget, event.key); } }}
+        onClick={() => onSelect(row.id)}>
+        {models && <ModelLogo modelId={row.id} displayName={row.name} className="size-4 shrink-0" />}
+        <span className="min-w-0 flex-1">{row.name}</span>
+        <span className="inline-grid size-3.5 shrink-0 place-items-center text-primary" aria-hidden="true">{row.id === value && <Icon name="check" className="size-3" />}</span>
+      </button>)}
+    </React.Fragment>)}
+  </div>;
+}
+
+function ModelSection({ options, onComplete }: { options: ExternalComposerOptions; onComplete?(): void }) {
+  const { t } = useI18n();
+  const { capabilities } = options;
+  const [query, setQuery] = React.useState('');
+  const search = React.useRef<HTMLInputElement>(null);
+  const rows = capabilities?.models ?? [];
+  const visible = rows.filter(row => [row.name, row.id, row.provider].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const label = t('external.model');
+  const chooseModel = (id: string) => { choose(options, 'model', id); onComplete?.(); };
+  if (!rows.length && capabilities && !capabilities.modelsError && !options.choice.model) return null;
+  return <section className="external-composer-section" aria-label={label}>
+    <p className="external-composer-section-label">{label}</p>
+    {rows.length > 8 && <label className="external-composer-search">
+      <Icon name="search" className="size-3.5 shrink-0 text-muted-foreground" />
+      <input ref={search} type="search" value={query} onChange={event => setQuery(event.target.value)}
+        aria-label={t('external.searchModels')} placeholder={t('external.composerSearch', { count: rows.length })}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && visible[0]) { event.preventDefault(); chooseModel(visible[0].id); }
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            search.current?.closest('section')?.querySelector<HTMLElement>('button[role="menuitemradio"]')?.focus();
+          }
+        }} />
+    </label>}
+    {capabilities?.modelsError && <div role="alert" className="space-y-1 px-2 py-1 text-destructive">
+      <p>{t('external.modelsError')}: {capabilities.modelsError}</p>
+      {options.onRetryModels && <button type="button" disabled={options.disabled || options.retryDisabled || Boolean(options.retryDisabledReason)}
+        className="rounded border px-2 py-1 text-foreground" onClick={options.onRetryModels}>{t(capabilities.modelsRefresh ? 'external.retryModels' : 'external.reconnect')}</button>}
+      {options.retryDisabledReason && <p className="text-muted-foreground">{options.retryDisabledReason}</p>}
+    </div>}
+    {!capabilities && <p className="external-composer-section-label">{t('external.capabilitiesPending')}</p>}
+    <div className={cn(rows.length > 8 && 'external-composer-model-list')}>
+      <ChoiceRows rows={visible} value={options.choice.model || capabilities?.current?.model} label={label} search={search}
+        disabled={options.disabled} models onSelect={chooseModel} />
+      {query && !visible.length && <p className="external-composer-section-label">{t('external.composerNoModels')}</p>}
+    </div>
+  </section>;
+}
+
+function configValue(options: ExternalComposerOptions, config: ConfigOption) {
+  return options.choice.config?.[config.id] ?? (config.currentValue === undefined ? undefined : String(config.currentValue));
+}
+
+const isPermissionConfig = (config: ConfigOption) => config.purpose === 'permission';
+
+function ModeControls({ options, compact, permission }: { options: ExternalComposerOptions; compact?: boolean | undefined; permission: boolean }) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
-  const { selected, current, values } = selector(options, kind, t);
-  const value = selected || current;
-  const name = values.find(item => item.id === value)?.name ?? (value ? isPermission(kind) ? permissionLabel(value, t) : value : label);
-  return <DropdownMenu open={open} onOpenChange={next => { setOpen(next); if (next) options.onInteract('menu'); }}>
-    <DropdownMenuTrigger asChild><button type="button" disabled={options.disabled} aria-label={compact ? `${label} · ${name}` : label} title={`${label}: ${name}`}
-      className={cn(compact ? 'composer-icon-trigger' : 'flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 typography-meta hover:bg-interactive-hover',
-        compact && kind === 'mode' && selected && selected !== current ? 'composer-icon-tint text-primary' : selected ? 'text-foreground' : 'text-muted-foreground')}>
-      {kind === 'model' ? <ModelLogo modelId={value} displayName={value ? name : undefined} className="size-3.5" />
-        : icon && <Icon name={icon} className="size-3.5 shrink-0" />}
-      {!compact && <><span className="max-w-40 truncate">{name}</span>{options.source === 'cached' && <span className="text-muted-foreground/65">{t('external.previousCapabilities')}</span>}</>}
-    </button></DropdownMenuTrigger>
-    <DropdownMenuContent side="top" align="end" portalToBody className="overflow-y-auto overscroll-contain"><ExternalOptionMenu options={options} kind={kind} onComplete={() => setOpen(false)} /></DropdownMenuContent>
+  const legacy = Boolean(options.capabilities?.modes?.length)
+    && (options.capabilities?.modeKind === 'permission') === permission;
+  const sections = [
+    ...(legacy ? [{ kind: 'mode' as const, label: permission ? t('external.codex.permissions') : t('external.mode') }] : []),
+    ...externalGenericOptions(options.choice, options.capabilities)
+      .filter(item => permission ? isPermissionConfig(item) : item.category === 'mode')
+      .map(item => ({ kind: { config: item.id }, label: item.id === CODEX_PERMISSION_PROFILE_OPTION ? t('external.codex.permissions') : item.name })),
+  ].map(section => {
+    const { current, selected, values } = selector(options, section.kind, t);
+    return { ...section, value: selected ?? current, values };
+  });
+  if (!sections.length) return null;
+  const label = permission ? t('external.composerPermission') : t('external.mode');
+  const icon = permission ? 'shield-check' : 'list-check-2';
+  const names = sections.map(section => section.values.find(value => value.id === section.value)?.name ?? section.value).filter(Boolean);
+  const name = names.join(' · ') || t('external.notReported');
+  const tint = !permission && sections.some(({ value, values }) => value && value !== (values.find(item => item.id === 'default') ?? values[0])?.id);
+  const changeOpen = (next: boolean) => { setOpen(next); if (next) options.onInteract('menu'); };
+  const chooseMode = (kind: ExternalSelectorKind, id: string) => { choose(options, kind, id); setOpen(false); };
+  const trigger = <><Icon name={icon} className={cn(compact ? 'size-4' : 'size-3.5', 'shrink-0')} />
+    {!compact && <span className="max-w-36 truncate"><SwapText text={name} hold={0} resize /></span>}</>;
+  const missing = sections.some(section => section.value && !section.values.some(value => value.id === section.value));
+  const unavailable = missing ? <p role="status" className="px-2 py-1 typography-meta text-muted-foreground">{t('external.codex.permissions.unavailable')}</p> : null;
+  if (compact) return <>
+    <button type="button" className={cn('composer-icon-trigger', tint ? 'composer-icon-tint text-primary' : 'text-muted-foreground')}
+      aria-label={label} title={name} disabled={options.disabled} onClick={() => changeOpen(true)}>{trigger}</button>
+    <MobileOverlayPanel open={open} title={label} onClose={() => setOpen(false)}>
+      {sections.map(({ kind, label: title, value, values }) => <section key={JSON.stringify(kind)}>
+        {sections.length > 1 && <p className="external-composer-section-label">{title}</p>}
+        <ChoiceRows rows={values} value={value} label={title} onSelect={id => chooseMode(kind, id)} />
+      </section>)}
+      {unavailable}
+    </MobileOverlayPanel>
+  </>;
+  return <DropdownMenu open={open} onOpenChange={changeOpen}>
+    <DropdownMenuTrigger asChild><button type="button" className={cn('external-composer-chip text-muted-foreground', tint && 'composer-icon-tint text-primary')}
+      aria-label={label} title={name} disabled={options.disabled}>{trigger}</button></DropdownMenuTrigger>
+    <DropdownMenuContent side="top" align="start" sideOffset={7} portalToBody className="min-w-48">
+      {sections.map(({ kind, label: title, value, values }) => <React.Fragment key={JSON.stringify(kind)}>
+        <DropdownMenuLabel>{sections.length > 1 ? title : label}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={value ?? ''} onValueChange={id => chooseMode(kind, String(id))}>
+          {values.map(value => <DropdownMenuRadioItem key={value.id} value={value.id}>{value.name}</DropdownMenuRadioItem>)}
+        </DropdownMenuRadioGroup>
+      </React.Fragment>)}
+      {unavailable}
+    </DropdownMenuContent>
   </DropdownMenu>;
+}
+
+function Parameter({ options, config }: { options: ExternalComposerOptions; config: ConfigOption }) {
+  const value = configValue(options, config);
+  const set = (id: string) => choose(options, { config: config.id }, id);
+  const label = <span className="min-w-0 flex-1">{config.name}</span>;
+  if (config.type === 'boolean') return <label className="external-composer-param">
+    <Icon name={parameterIcon(config)} className="size-3.5 shrink-0 text-muted-foreground" />{label}
+    <Switch checked={value === 'true'} disabled={options.disabled} aria-label={config.name} onCheckedChange={checked => set(String(checked))} />
+  </label>;
+  const selected = config.options.findIndex(option => option.value === value);
+  return <div className="external-composer-param">{label}
+    {config.options.length <= 4
+      ? <div role="group" aria-label={config.name} className="external-composer-segments"
+          style={{ '--segment-count': config.options.length, '--segment-index': selected } as React.CSSProperties}>
+          {selected >= 0 && <span aria-hidden="true" />}
+          {config.options.map(option => <button key={option.value} type="button" aria-pressed={option.value === value}
+            disabled={options.disabled} onClick={() => set(option.value)}>{option.name}</button>)}
+        </div>
+      : <select aria-label={config.name} className="max-w-[65%] rounded border border-border bg-background px-2 py-1"
+          value={value ?? ''} disabled={options.disabled} onChange={event => set(event.target.value)}>
+          {selected < 0 && <option value="" disabled />}
+          {config.options.map(option => <option key={option.value} value={option.value}>{option.name}</option>)}
+        </select>}
+  </div>;
+}
+
+function parameterIcon(config: ConfigOption): IconName {
+  return /^(?:ultra|ultracode)$/.test(config.id) ? 'sparkling' : 'flashlight';
+}
+
+function ModelPanel({ options }: { options: ExternalComposerOptions }) {
+  const { t } = useI18n();
+  const configurations = externalGenericOptions(options.choice, options.capabilities)
+    .filter(config => !isPermissionConfig(config) && config.category !== 'mode');
+  const parameters = configurations.filter(config => config.category === 'model_config');
+  const other = configurations.filter(config => config.category !== 'model_config' && !['model', 'thought_level'].includes(config.category ?? ''));
+  const dirty = Boolean(options.choice.model || options.choice.thinking || options.choice.mode || Object.keys(options.choice.config ?? {}).length);
+  return <>
+    <div className="external-composer-panel-head">
+      <span>{t('external.composerNextTurn')}</span>
+      <button type="button" aria-hidden={!dirty} tabIndex={dirty ? 0 : -1} disabled={!dirty || options.disabled}
+        data-visible={dirty || undefined} onClick={() => options.onChange({})}>{t('external.composerRestore')}</button>
+    </div>
+    <ModelSection options={options} />
+    <ThinkingSection options={options} />
+    {[{ title: t('external.composerModelParameters'), rows: parameters }, { title: t('external.composerOther'), rows: other }].map(({ title, rows }) =>
+      rows.length > 0 && <section key={title} className="external-composer-section" aria-label={title}>
+        <p className="external-composer-section-label">{title}</p>
+        {rows.map(config => <Parameter key={config.id} config={config} options={options} />)}
+      </section>)}
+  </>;
 }
 
 export function ExternalModelControls({ options, compact }: { options: ExternalComposerOptions; compact?: boolean }) {
   const { t } = useI18n();
-  const parameters = externalGenericOptions(options.choice, options.capabilities).filter(option => option.category === 'model_config');
-  const { levels, selectedModel } = externalThinkingOptions(options.choice, options.capabilities);
-  return <>{(levels?.length ?? 0) > 1 ? <ExternalThinkingSlider key={selectedModel} options={options} compact={compact} />
-    : Boolean(levels?.length || options.capabilities?.modelsError && options.choice.thinking) && <OptionChip options={options} kind="thinking" label={t('chat.context.thinking')} icon="brain" compact={compact} />}
-    <OptionChip options={options} kind="model" label={t('external.model')} compact={compact} />
-    {!compact && parameters.map(option => <ConfigControl key={option.id} options={options} option={option} />)}</>;
-}
-function BooleanOption({ options, id, label }: { options: ExternalComposerOptions; id: string; label: string }) {
-  const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
-  const { current, selected } = selector(options, { config: id }, t);
-  const value = selected ?? current;
-  const checked = value === undefined ? undefined : value === 'true';
-  return <div className="flex shrink-0 items-center">
-    <button type="button" disabled={options.disabled} aria-label={label} aria-pressed={checked}
-      className={cn('rounded-md px-2 py-1 typography-meta hover:bg-interactive-hover', selected === undefined ? 'text-muted-foreground' : 'text-foreground')}
-      onClick={() => { options.onInteract('menu'); choose(options, { config: id }, checked ? 'false' : 'true'); }}>{label}: {t(checked === undefined ? 'external.notReported' : checked ? 'external.yes' : 'external.no')}</button>
-    <DropdownMenu open={open} onOpenChange={next => { setOpen(next); if (next) options.onInteract('menu'); }}>
-      <DropdownMenuTrigger asChild><button type="button" disabled={options.disabled} aria-label={t('external.optionSettings', { name: label })} className="rounded px-0.5 py-1 text-muted-foreground hover:bg-interactive-hover"><Icon name="arrow-down-s" className="size-3" /></button></DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" portalToBody><ExternalOptionMenu options={options} kind={{ config: id }} onComplete={() => setOpen(false)} /></DropdownMenuContent>
-    </DropdownMenu>
-  </div>;
-}
-function ConfigControl({ options, option }: { options: ExternalComposerOptions; option: NonNullable<ExternalAgentCapabilities['configOptions']>[number] }) {
-  return option.type === 'boolean' ? <BooleanOption options={options} id={option.id} label={option.name} />
-    : <OptionChip options={options} kind={{ config: option.id }} label={option.name}
-      icon={option.id === CODEX_PERMISSION_PROFILE_OPTION ? 'shield-check' : undefined} />;
-}
-export function ExternalModeControls({ options, compact }: { options: ExternalComposerOptions; compact?: boolean }) {
-  return compact ? <MobileExternalModeControls options={options} /> : <DesktopExternalModeControls options={options} />;
-}
-
-function MobileExternalModeControls({ options }: { options: ExternalComposerOptions }) {
-  const { t } = useI18n();
-  const caps = options.capabilities;
-  const generic = externalGenericOptions(options.choice, caps);
-  return <>
-    {!!caps?.modes?.length && <OptionChip options={options} kind="mode" label={t('external.mode')} compact
-      icon={caps.protocol?.name === 'codex-app-server' ? 'list-check-2' : 'shield-user'} />}
-    {generic.length > 0 && <DropdownMenu onOpenChange={open => { if (open) options.onInteract('menu'); }}>
-      <DropdownMenuTrigger asChild><button type="button" disabled={options.disabled} className="composer-icon-trigger" aria-label={t('external.sessionOptions')}><Icon name="settings-3" className="size-4" /></button></DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" portalToBody className="max-h-80 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain">
-        {generic.map(option => {
-          const label = option.id === CODEX_PERMISSION_PROFILE_OPTION ? t('external.codex.permissions') : option.name;
-          return <section key={option.id} aria-label={label}><p className="px-3 pt-2 typography-meta">{label}</p><ExternalOptionMenu options={options} kind={{ config: option.id }} /></section>;
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>}
+  const reduced = usePrefersReducedMotion();
+  const { selected, current, values } = selector(options, 'model', t);
+  const value = selected || current;
+  const modelName = values.find(row => row.id === value)?.name ?? value ?? t('external.model');
+  const stops = thinkingStops(options, t);
+  const thinking = selector(options, 'thinking', t);
+  const effort = stops.length > 1 ? stops.find(stop => stop.id === (thinking.selected ?? thinking.current))?.name : undefined;
+  const flags = externalGenericOptions(options.choice, options.capabilities).filter(config =>
+    config.category === 'model_config' && config.type === 'boolean' && configValue(options, config) === 'true');
+  const label = t('external.composerModelAndThinking');
+  const changeOpen = (next: boolean) => { setOpen(next); if (next) options.onInteract('menu'); };
+  const trigger = <>
+    <ModelLogo modelId={value} displayName={modelName} className="size-3.5 shrink-0" />
+    <span className="external-composer-model-name"><SwapText text={modelName} hold={0} resize /></span>
+    {!compact && effort && <span className="flex shrink-0 text-muted-foreground">·&nbsp;<SwapText text={effort} hold={0} resize /></span>}
+    <AnimatePresence initial={false}>{flags.map(flag => <motion.span className="inline-grid shrink-0 place-items-center overflow-hidden" key={flag.id} title={flag.name}
+      initial={reduced ? false : { opacity: 0, scale: .5, width: 0 }} animate={{ opacity: 1, scale: 1, width: 12 }}
+      exit={reduced ? undefined : { opacity: 0, scale: .5, width: 0 }} transition={{ type: 'spring', duration: .32, bounce: .25 }}>
+      <Icon name={parameterIcon(flag)} className="size-3 text-muted-foreground" />
+    </motion.span>)}</AnimatePresence>
+    <Icon name="arrow-down-s" className="external-composer-caret size-3 shrink-0 text-muted-foreground" />
   </>;
+  if (compact) return <>
+    <button type="button" className="external-composer-chip" title={modelName} aria-label={label} aria-expanded={open} disabled={options.disabled} onClick={() => changeOpen(true)}>{trigger}</button>
+    <MobileOverlayPanel open={open} title={label} contentMaxHeightClassName="max-h-[min(72vh,560px)]" onClose={() => setOpen(false)}>
+      <ModelPanel options={options} />
+    </MobileOverlayPanel>
+  </>;
+  return <Popover.Root open={open} onOpenChange={changeOpen}>
+    <Popover.Trigger className="external-composer-chip" title={modelName} aria-label={label} disabled={options.disabled}>{trigger}</Popover.Trigger>
+    <Popover.Portal><Popover.Positioner side="top" align="end" sideOffset={7} collisionPadding={8} className="z-50">
+      <Popover.Popup aria-label={label} className={cn(dropdownMenuPopupClass, 'external-composer-panel')}
+        initialFocus={method => method === 'keyboard'}><ModelPanel options={options} /></Popover.Popup>
+    </Popover.Positioner></Popover.Portal>
+  </Popover.Root>;
 }
 
-function DesktopExternalModeControls({ options }: { options: ExternalComposerOptions }) {
+export function ExternalModeControls({ options, compact }: { options: ExternalComposerOptions; compact?: boolean }) {
+  return <><ModeControls options={options} compact={compact} permission={false} /><ModeControls options={options} compact={compact} permission /></>;
+}
+
+/** Slash commands use the same choices as the toolbar. */
+export function ExternalOptionMenu({ options, kind, onComplete }: { options: ExternalComposerOptions; kind: ExternalSelectorKind; onComplete?(): void }) {
   const { t } = useI18n();
-  const root = React.useRef<HTMLDivElement>(null), row = React.useRef<HTMLDivElement>(null);
-  const [collapsed, setCollapsed] = React.useState(false), [open, setOpen] = React.useState(false);
-  const caps = options.capabilities;
-  const generic = externalGenericOptions(options.choice, caps).filter(option => option.category !== 'model_config')
-    .map(option => option.id === CODEX_PERMISSION_PROFILE_OPTION ? { ...option, name: t('external.codex.permissions') } : option);
-  // Measure the actual row and its toolbar neighbours, including long backend-provided labels.
-  // The hidden measurement row keeps its intrinsic width while the compact menu is displayed.
-  React.useLayoutEffect(() => {
-    const node = root.current, content = row.current;
-    const footer = node?.closest<HTMLElement>('[data-chat-input-footer]'), parent = node?.parentElement;
-    if (!node || !content || !footer || !parent || typeof ResizeObserver === 'undefined') return;
-    const measure = () => {
-      const width = footer.clientWidth; if (!width) return;
-      const siblings = [...parent.children].filter(item => item !== node).reduce((sum, item) => sum + item.getBoundingClientRect().width + 2, 0);
-      const actions = footer.querySelector<HTMLElement>('.conversation-composer-actions');
-      const models = footer.querySelector<HTMLElement>('.conversation-composer-models');
-      const sameRow = models && Math.abs(models.getBoundingClientRect().bottom - parent.getBoundingClientRect().bottom) < 20;
-      const modelControls = models?.firstElementChild;
-      const modelWidth = modelControls ? [...modelControls.children].reduce((sum, item) => sum + item.getBoundingClientRect().width + 8, 0) : models?.getBoundingClientRect().width ?? 0;
-      const available = width - siblings - (actions?.getBoundingClientRect().width ?? 0) - (sameRow ? modelWidth : 0) - 20;
-      setCollapsed(content.scrollWidth > available);
-    };
-    const observer = new ResizeObserver(measure); observer.observe(footer); observer.observe(content); observer.observe(parent);
-    measure(); return () => observer.disconnect();
-  });
-  if (!caps?.modes?.length && !generic?.length) return null;
-  return <div ref={root} className="relative min-w-0">
-    <div ref={row} aria-hidden={collapsed || undefined} inert={collapsed || undefined} className="flex w-max items-center gap-0.5 whitespace-nowrap"
-      style={collapsed ? { position: 'absolute', visibility: 'hidden', pointerEvents: 'none' } : undefined}>
-      {Boolean(caps?.modes?.length) && <OptionChip options={options} kind="mode" label={t('external.mode')}
-        icon={caps?.protocol?.name === 'codex-app-server' ? 'list-check-2' : 'shield-user'} />}
-      {generic.map(option => <ConfigControl key={option.id} options={options} option={option} />)}
-    </div>
-    {collapsed && <DropdownMenu open={open} onOpenChange={next => { setOpen(next); if (next) options.onInteract('menu'); }}>
-      <DropdownMenuTrigger asChild><button type="button" disabled={options.disabled} className="flex items-center gap-1 rounded-md px-2 py-1 typography-meta text-muted-foreground hover:bg-interactive-hover"><Icon name="settings-3" className="size-3.5" />{t('external.sessionOptions')}</button></DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" portalToBody className="max-h-80 overflow-y-auto">
-        {Boolean(caps?.modes?.length) && <section aria-label={t('external.mode')}><p className="px-3 pt-2 typography-meta">{t('external.mode')}</p><ExternalOptionMenu options={options} kind="mode" /></section>}
-        {generic?.map(option => <section key={option.id} aria-label={option.name}><p className="px-3 pt-2 typography-meta">{option.name}</p><ExternalOptionMenu options={options} kind={{ config: option.id }} /></section>)}
-      </DropdownMenuContent>
-    </DropdownMenu>}
-  </div>;
+  if (kind === 'model') return <ModelSection options={options} onComplete={onComplete} />;
+  if (kind === 'thinking') return <ThinkingSection options={options} onComplete={onComplete} />;
+  const { values, selected, current } = selector(options, kind, t);
+  return <ChoiceRows rows={values} value={selected ?? current} label={t('external.mode')} disabled={options.disabled}
+    onSelect={id => { choose(options, kind, id); onComplete?.(); }} />;
 }
-
 /** Cached selections are editable. Only a live directory may invalidate an override. */
 export function ExternalChoiceValidation({ options }: { options: ExternalComposerOptions }) {
   const { t } = useI18n();
@@ -238,5 +353,9 @@ export function ExternalChoiceValidation({ options }: { options: ExternalCompose
     if (JSON.stringify(normalized) === JSON.stringify(options.choice)) return;
     options.onChange(normalized); setCleared(true);
   }, [options]);
-  return cleared ? <p role="status" className="px-3 py-1 typography-meta text-muted-foreground">{t('external.invalidChoice')}</p> : null;
+  const permission = options.choice.config?.[CODEX_PERMISSION_PROFILE_OPTION];
+  const unavailable = permission !== undefined && options.capabilities && !options.capabilities.configOptions?.some(config =>
+    isPermissionConfig(config) && config.id === CODEX_PERMISSION_PROFILE_OPTION && config.options.some(choice => choice.value === permission));
+  const message = unavailable ? t('external.codex.permissions.unavailable') : cleared ? t('external.invalidChoice') : undefined;
+  return message ? <p role="status" className="px-3 py-1 typography-meta text-muted-foreground">{message}</p> : null;
 }

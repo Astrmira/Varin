@@ -1,6 +1,8 @@
 import { CODEX_PERMISSION_PROFILE_OPTION, remapThinkingLevel, type ExternalAgentCapabilities, type ExternalInput } from '@varin/application-client';
 
 export type ExternalSessionChoice = Pick<ExternalInput, 'model' | 'thinking' | 'mode' | 'config'>;
+const effortOrder = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const effortRank = (level: string) => effortOrder.indexOf(level === 'extra_high' ? 'xhigh' : level);
 
 function externalPrimaryConfig(capabilities: ExternalAgentCapabilities | undefined, category: string) {
   return capabilities?.configOptions?.find(option => option.category === category && option.type !== 'boolean');
@@ -29,11 +31,11 @@ function projectedConfigIds(choice: ExternalSessionChoice, capabilities?: Extern
 
 export function externalGenericOptions(choice: ExternalSessionChoice, capabilities?: ExternalAgentCapabilities) {
   const projected = projectedConfigIds(choice, capabilities);
-  const options = capabilities?.configOptions?.filter(option => !projected.has(option.id)) ?? [];
-  // Keep an unavailable permission choice visible so it can be cleared explicitly.
-  if (choice.config?.[CODEX_PERMISSION_PROFILE_OPTION] && !options.some(option => option.id === CODEX_PERMISSION_PROFILE_OPTION))
-    options.push({ id: CODEX_PERMISSION_PROFILE_OPTION, name: 'Codex permissions', type: 'select', options: [] });
-  return options;
+  const { selectedModel } = externalThinkingOptions(choice, capabilities);
+  const perModel = capabilities?.models.find(model => model.id === selectedModel)?.configOptions ?? [];
+  const shared = capabilities?.configOptions?.filter(option => !projected.has(option.id)
+    && !perModel.some(modelOption => modelOption.id === option.id)) ?? [];
+  return [...shared, ...perModel];
 }
 
 /** A model change must not carry an invisible effort override to a different model. */
@@ -47,9 +49,22 @@ export function externalModelChoice(choice: ExternalSessionChoice, model: string
   if (selectedModel === previous.selectedModel) return next;
   for (const option of capabilities?.configOptions ?? [])
     if (option.category === 'model_config' || option.category === 'thought_level') delete config[option.id];
-  const prior = choice.thinking || (previous.sessionOption && choice.config?.[previous.sessionOption.id]);
-  const thinking = prior && levels?.length && (levels.includes(prior) || previous.levels?.includes(prior))
-    ? remapThinkingLevel(prior, previous.levels ?? [], levels) : undefined;
+  const nextOptions = capabilities?.models.find(model => model.id === selectedModel)?.configOptions;
+  for (const option of capabilities?.models.find(model => model.id === previous.selectedModel)?.configOptions ?? []) {
+    const replacement = nextOptions?.find(candidate => candidate.id === option.id && candidate.type === option.type);
+    if (!replacement || replacement.type !== 'boolean' && !replacement.options.some(value => value.value === config[option.id]))
+      delete config[option.id];
+  }
+  const prior = choice.thinking || (previous.sessionOption && choice.config?.[previous.sessionOption.id])
+    || capabilities?.current?.thinking || (typeof previous.sessionOption?.currentValue === 'string' ? previous.sessionOption.currentValue : undefined);
+  let thinking: string | undefined;
+  if (prior && levels?.length) {
+    const rank = effortRank(prior);
+    const known = levels.filter(level => effortRank(level) >= 0);
+    thinking = levels.includes(prior) ? prior : rank < 0 || !known.length
+      ? remapThinkingLevel(prior, previous.levels ?? [], levels)
+      : known.reduce((closest, level) => Math.abs(effortRank(level) - rank) < Math.abs(effortRank(closest) - rank) ? level : closest);
+  }
   return { ...next, thinking };
 }
 
@@ -71,7 +86,8 @@ export function normalizeExternalSessionChoice(choice: ExternalSessionChoice, ca
   let next = { ...choice };
   if (next.model && !capabilities.modelsError && !capabilities.models.some(model => model.id === next.model)) next = externalModelChoice(next, '', capabilities);
   if (next.mode && !capabilities.modes?.some(mode => mode.id === next.mode)) next.mode = undefined;
-  const { levels, sessionOption, modelChanged, hideSessionConfig } = externalThinkingOptions(next, capabilities);
+  const { levels, sessionOption, selectedModel, modelChanged, hideSessionConfig } = externalThinkingOptions(next, capabilities);
+  const modelOptions = capabilities.models.find(model => model.id === selectedModel)?.configOptions;
   const previousEffort = sessionOption && next.config?.[sessionOption.id];
   if (sessionOption && previousEffort && levels?.includes(previousEffort)) {
     next.thinking ??= previousEffort;
@@ -83,9 +99,10 @@ export function normalizeExternalSessionChoice(choice: ExternalSessionChoice, ca
     next.config = Object.fromEntries(Object.entries(next.config).filter(([id, value]) => {
       // An obsolete permission selection must not fall through to a broader current profile.
       if (id === CODEX_PERMISSION_PROFILE_OPTION) return true;
-      const option = capabilities.configOptions?.find(item => item.id === id);
+      const perModel = modelOptions?.find(item => item.id === id);
+      const option = perModel ?? capabilities.configOptions?.find(item => item.id === id);
       return option && !(option.category === 'thought_level' && hideSessionConfig)
-        && !(option.category === 'model_config' && modelChanged)
+        && !(option.category === 'model_config' && modelChanged && !perModel)
         && (option.type === 'boolean' ? value === 'true' || value === 'false' : option.options.some(item => item.value === value));
     }));
   }

@@ -92,6 +92,7 @@ export interface ChatAssistantMessage {
   content: ChatAssistantContent[];
   errorMessage?: string;
   model: string;
+  modelDisplayName?: string;
   provider: string;
   rawStopReason?: string;
   responseModel?: string;

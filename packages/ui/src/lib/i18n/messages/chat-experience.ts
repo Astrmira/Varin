@@ -1,4 +1,5 @@
 const rows = [
+  ['chat.fileChange.waiting','Waiting for approval','等待审批','等待核准','En attente d’autorisation','En espera de aprobación','承認待ち','승인 대기 중','Oczekiwanie na zatwierdzenie','Aguardando aprovação','Очікується схвалення'],
   ['chat.completedWork','Work details','工作过程','工作過程','Étapes de travail','Pasos de trabajo','作業の詳細','작업 과정','Przebieg pracy','Etapas do trabalho','Перебіг роботи'],
   ['settings.chat.generationSpeed','Show generation speed','显示生成速度','顯示生成速度','Afficher la vitesse de génération','Mostrar velocidad de generación','生成速度を表示','생성 속도 표시','Pokaż szybkość generowania','Mostrar velocidade de geração','Показувати швидкість генерації'],
   ['chat.speed.title','Generation speed','生成速度','生成速度','Vitesse de génération','Velocidad de generación','生成速度','생성 속도','Szybkość generowania','Velocidade de geração','Швидкість генерації'],

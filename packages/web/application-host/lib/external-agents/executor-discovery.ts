@@ -46,7 +46,7 @@ export async function inspectExecutors(service: Pick<ExternalAgentsService, 'set
 /** The kernel chooses the executor and authorizes the original invocation.
  * Only project saved, untrusted message text into the caller's model context. */
 export async function externalSessionTool(
-  service: Pick<ExternalAgentsService, 'nativeSessions' | 'nativeHistory' | 'adoptNativeSession' | 'forkNativeSession'>,
+  service: Pick<ExternalAgentsService, 'nativeSessions' | 'nativeHistory' | 'importNativeThread' | 'forkNativeThread'>,
   input: Record<string, unknown>,
   principal: string | null,
   key: string,
@@ -72,10 +72,10 @@ export async function externalSessionTool(
     };
   }
   const selected = { ...selection, reference, key };
-  const conversation = input.action === 'adopt' ? await service.adoptNativeSession(selected, principal, signal)
-    : input.action === 'fork' ? await service.forkNativeSession({
+  const conversation = input.action === 'adopt' ? await service.importNativeThread(selected, principal, signal)
+    : input.action === 'fork' ? await service.forkNativeThread({
       ...selected, ...(typeof input.checkpoint === 'string' ? { checkpoint: input.checkpoint } : {}),
     }, principal, signal) : undefined;
   if (!conversation) throw new Error('Invalid native session action');
-  return { conversationId: conversation.id, title: conversation.title };
+  return { conversationId: conversation.threadId, branchId: conversation.branchId, title: conversation.title };
 }

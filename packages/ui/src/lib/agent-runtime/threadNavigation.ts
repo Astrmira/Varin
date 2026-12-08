@@ -26,15 +26,7 @@ async function selectConversationShell(bot: boolean, assertCurrent: () => void, 
   else if (!bot && current === VARIN_WORKBENCH_BOT_PROFILE_ID) await selectActiveWorkbenchProfile(VARIN_WORKBENCH_DEFAULT_PROFILE_ID, undefined, { beforeCommit: async () => assertCurrent(), ...(selectOnLeavingBot ? { selectOnLeavingBot } : {}) });
 }
 export async function openExternalConversationFromNavigation(id: string): Promise<void> {
-  const host = getRuntimeEndpointGeneration(), request = ++navigation;
-  const surface = useUIStore.getState().mainSurfaceSelectionRevision;
-  const current = () => { if (host !== getRuntimeEndpointGeneration() || request !== navigation || surface !== useUIStore.getState().mainSurfaceSelectionRevision) throw new Error('Conversation navigation was superseded'); };
-  const { useExternalAgentStore } = await import('@/stores/useExternalAgentStore');
-  const state = useExternalAgentStore.getState();
-  if (state.host !== host || !state.conversations.some(conversation => conversation.id === id)) await state.refresh();
-  current(); await selectConversationShell(false, current); current();
-  useExternalAgentStore.getState().select(id);
-  useUIStore.getState().setSettingsDialogOpen(false);
+  await openThreadFromNavigation({ threadId: id });
 }
 export async function openThreadFromNavigation(target: { threadId: string; branchId?: string; directory?: string | null }): Promise<ThreadIdentity> {
   const host = getRuntimeEndpointGeneration(); const request = ++navigation;

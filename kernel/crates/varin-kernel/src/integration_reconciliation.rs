@@ -77,34 +77,32 @@ pub(crate) fn reconcile(
         let saved=&data["operationBinding"];
         let db=owner.lock().map_err(error)?;
         if saved["kind"]=="external_code_exchange" {
-            let child=db.external_message_target(&run.id,saved["externalOperationId"].as_str().ok_or_else(||error("external exchange source missing"))?).map_err(error)?
-                .ok_or_else(||error("external exchange belongs to an unavailable Agent"))?;
-            let original=child.handoff.as_ref().ok_or_else(||error("external exchange has no retained source"))?;
-            let physical=child.source.as_ref().ok_or_else(||error("external file source is unprepared"))?;
+            let original_id = saved["externalOperationId"].as_str().ok_or_else(|| error("Exchange source is missing"))?;
+            let execution = db.delegated_execution(original_id).map_err(error)?;
+            db.require_delegated_parent(&run.id, &execution.child_operation_id, original_id).map_err(error)?;
+            let child = db.child_task(&execution.child_operation_id).map_err(error)?;
+            let original_source = execution.original_exchange_source.as_ref()
+                .ok_or_else(|| error("The original file source is unavailable"))?;
             let receiving=invocation.call.name=="update";
             let peer=invocation.call.arguments[if receiving{"source"}else{"target"}].as_str();
             let target=&journal_target;
-            let valid_target=if receiving{target==&source}else if physical.get("nativeSource").is_some(){
-                let original_target:varin_runtime::catalog::launches::SourceSelection=serde_json::from_value(physical["nativeSource"].clone())?;
-                target==&original_target && target.mode==varin_runtime::SourceMode::NativeWorkspace
-            }else{
-                let mut original_target:varin_runtime::catalog::launches::SourceSelection=serde_json::from_value(physical["baseline"]["source"].clone())?;
-                original_target.mode=varin_runtime::SourceMode::Materialized;
-                original_target.environment_run_id=Some(child.conversation_id.clone());
-                target==&original_target && target.mode==varin_runtime::SourceMode::Materialized
-            };
+            let valid_target = target == if receiving { &source } else { original_source };
             if saved["operationId"]!=operation.id || saved["parentRunId"]!=run.id || saved["parentThreadId"]!=run.thread_id || saved["parentBranchId"]!=run.branch_id
                 || saved["callId"]!=invocation.call.call_id || saved["origin"]!=serde_json::to_value(&invocation.origin)?
                 || saved["direction"]!=if receiving{"receive"}else{"send"} || !valid_target
-                || saved["childThreadId"]!=if receiving{child.conversation_id.as_str()}else{run.thread_id.as_str()}
-                || saved["targetThreadId"]!=if receiving{run.thread_id.as_str()}else{child.conversation_id.as_str()}
+                || saved["childThreadId"]!=if receiving{child.child_thread_id.as_str()}else{run.thread_id.as_str()}
+                || saved["targetThreadId"]!=if receiving{run.thread_id.as_str()}else{child.child_thread_id.as_str()}
                 || saved["result"]["workspaceId"]!=source.workspace_id
                 || !peer.is_some_and(|id| {
                     if id.contains('/') {
-                        matches!(db.resolve_execution_reference(id).map(|reference|reference.target),Ok(varin_runtime::catalog::model_references::ExecutionTarget::External{conversation_id,operation_id:Some(operation_id),..}) if conversation_id==child.conversation_id && operation_id==child.operation_id)
-                    } else {db.resolve_external_agent(id).ok().flatten().as_deref()==Some(child.conversation_id.as_str()) || id==child.operation_id}
+                        matches!(db.resolve_execution_reference(id).map(|reference| reference.target),
+                            Ok(varin_runtime::catalog::model_references::ExecutionTarget::Delegated { execution_id, .. }) if execution_id == original_id)
+                    } else {
+                        db.agent_identity(id).ok().is_some_and(|identity| identity["threadId"] == child.child_thread_id)
+                            || id == original_id
+                    }
                 })
-                || original.source.workspace_id!=source.workspace_id || original.source.resource_owner!=source.resource_owner {
+                || original_source.workspace_id != source.workspace_id || original_source.resource_owner != source.resource_owner {
                 return Err(KernelError::Authorization("external exchange journal differs from its original invocation or source".into()));
             }
             saved.clone()

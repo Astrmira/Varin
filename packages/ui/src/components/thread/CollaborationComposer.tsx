@@ -1,6 +1,6 @@
 import { prepareQuotedFiles } from '@/lib/agent-runtime/quoteAttachments';
 import React from 'react';
-import { ThreadRequestError, getRuntimeEndpointGeneration, type ContentReference, type ExternalAgentsAPI, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
+import { ThreadRequestError, getRuntimeEndpointGeneration, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
 import type { AttachmentSelection, MessageFeedEntry } from '@varin/protocol';
 import { Icon } from '@/components/icon/Icon';
 import { CollaborationAvatar } from './CollaborationAvatar';
@@ -24,7 +24,6 @@ import { composerFileSelections, removeComposerFile } from '@/components/chat/co
 import { ComposerSelectedFiles } from './ComposerSelectedFiles';
 import { ThreadFileDrafts } from './ThreadAttachments';
 import { CollaborationMemberMenu } from './CollaborationMemberMenu';
-import { prepareExternalDraft } from '@/lib/agent-runtime/prepareExternalDraft';
 
 export type CollaborationTarget = ThreadIdentity;
 export function CollaborationComposer({
@@ -40,8 +39,6 @@ export function CollaborationComposer({
   moreMembers,
   loadingMembers,
   memberError,
-  externalTarget,
-  sourceReference,
 }: {
   api: ThreadsAPI;
   identity?: ThreadIdentity;
@@ -55,8 +52,6 @@ export function CollaborationComposer({
   moreMembers: boolean;
   loadingMembers?: boolean;
   memberError?: string;
-  externalTarget?: { id: string; name: string; api: ExternalAgentsAPI };
-  sourceReference?: ContentReference;
 }) {
   const { t } = useI18n();
   const draft = useThreadDraftStore((state) => state.drafts[draftKey] ?? EMPTY_THREAD_DRAFT);
@@ -98,32 +93,9 @@ export function CollaborationComposer({
   const recipients = members
     .flatMap(member => (member.detail?.branches ?? []).map((branch, index) => ({ member, branch, index })))
     .sort((a, b) => Number(a.member.threadId === identity?.threadId) - Number(b.member.threadId === identity?.threadId));
-  const sendExternal = async (current: ThreadDraft, target: NonNullable<typeof externalTarget>) => {
-    patch({ collaboration: { ...current.collaboration, targets: [], sending: true } });
-    setPreparationError(undefined);
-    const isCurrent = () => host === getRuntimeEndpointGeneration();
-    try {
-      const prepared = await prepareExternalDraft({ draft: current, draftKey, conversationId: target.id,
-        api: target.api, nativeReader: api, isCurrent, text: current.text, selection: {} });
-      if (!prepared) return;
-      const references = prepared.request.contentReferences ?? [];
-      const request = !current.externalInput && sourceReference ? { ...prepared.request, contentReferences: [...references, {
-        ...sourceReference, number: Math.max(references.length, ...references.map(reference => reference.number ?? 0)) + 1,
-      }] } : prepared.request;
-      patch({ externalInput: request, externalInputSnapshot: prepared.captured });
-      await target.api.send(target.id, request.key, request, { mode: 'next_turn' });
-      if (!isCurrent()) return;
-      const latest = useThreadDraftStore.getState().drafts[draftKey];
-      patch({ ...(latest ? acknowledgeDraftMarkers(latest, prepared.captured.editorText, prepared.captured.markerObjectIds,
-        prepared.captured.markerOccurrenceIds, prepared.captured) : {}), externalInput: undefined, externalInputSnapshot: undefined });
-      onSent();
-    } catch (error) { if (isCurrent()) setPreparationError(error instanceof Error ? error.message : String(error)); }
-    finally { if (isCurrent()) patch({ collaboration: { targets: [], afterCurrent, sending: false } }); }
-  };
   const send = async () => {
     const current = useThreadDraftStore.getState().drafts[draftKey] ?? draft;
-    if (current.collaboration?.sending || (!current.text.trim() && !current.files?.length && !current.selectedAttachments?.length && !current.markerObjects?.length && !current.images.length)) return;
-    if (externalTarget) return sendExternal(current, externalTarget);
+    if (current.externalInput || current.collaboration?.sending || (!current.text.trim() && !current.files?.length && !current.selectedAttachments?.length && !current.markerObjects?.length && !current.images.length)) return;
     if (!api.messages || !identity || !targets.length) return;
     const snapshot = current.collaboration?.snapshot ?? { editorText: current.text, markerObjectIds: current.markerObjects?.map(object => object.id),
       markerOccurrenceIds: current.references?.map(reference => reference.id), images: current.images, fileIds: current.files?.map(file => file.id), selectedAttachmentIds: current.selectedAttachments?.map(file => file.id) };
@@ -148,10 +120,6 @@ export function CollaborationComposer({
         }
         const transferred = await prepareQuotedFiles({ ...quotes, attachments, attachmentImageReferences: imageReferences }, identity, input => api.attachments.upload(identity, input), api, current.markerObjects);
         quotes = { contentReferences: transferred.contentReferences, contentReferenceOccurrences: transferred.contentReferenceOccurrences };
-        if (sourceReference) {
-          const references = quotes.contentReferences ?? [];
-          quotes.contentReferences = [...references, { ...sourceReference, number: Math.max(references.length, ...references.map(reference => reference.number ?? 0)) + 1 }];
-        }
         attachments = transferred.attachments ?? []; imageReferences = transferred.attachmentImageReferences ?? {};
       }
     }
@@ -178,12 +146,7 @@ export function CollaborationComposer({
       attempts.map(async (attempt) => {
         if ('receipt' in attempt && attempt.receipt) return attempt;
         try {
-          const source = sourceReference?.source;
           const messages = api.messages!;
-          if (source?.kind === 'external') {
-            if (!messages.sendFromExternal) throw new Error(t('ui.content.sendUnavailable'));
-            return { request: attempt.request, receipt: await messages.sendFromExternal(source.conversationId, identity, attempt.request) };
-          }
           const receipt = await messages.send(identity, attempt.request);
           return { request: attempt.request, receipt };
         } catch (failure) {
@@ -240,7 +203,7 @@ export function CollaborationComposer({
         )}
         <div className="flex items-center gap-2 typography-micro text-muted-foreground">
           <span>{t('collaboration.to')}</span>
-          {externalTarget ? <span className="min-w-0 truncate text-foreground">{externalTarget.name}</span> : direct ? (
+          {direct ? (
             <span className="min-w-0 truncate text-foreground">{memberName(direct.threadId)}</span>
           ) : (
             <DropdownMenu open={recipientsOpen} onOpenChange={setRecipientsOpen}>
@@ -298,7 +261,7 @@ export function CollaborationComposer({
           value={draft.text} references={draft.references} interactions={draft.interactions} markerObjects={draft.markerObjects}
           onEditorStateChange={state => saveComposerState(draftKey, state)} onMarkerActivate={setMarkerPreview} onMarkerError={setPreparationError}
           editable={!busy && !retained} onPaste={event => { const files = [...(event.clipboardData?.files ?? [])]; if (files.length) { event.preventDefault(); addFiles(files); } }}
-          aria-label={t('chat.messages.text')} placeholder={t(direct || externalTarget ? 'collaboration.directPlaceholder' : 'collaboration.placeholder')}
+          aria-label={t('chat.messages.text')} placeholder={t(direct ? 'collaboration.directPlaceholder' : 'collaboration.placeholder')}
           className="min-h-16 border-0 bg-transparent px-0 py-2 typography-meta"
           languageContext={{ inputMode: 'normal', knownAgentNames: new Set(), confirmedMentions: new Set(), knownSlashNames: new Set(), attachmentFilenames: currentFileNames(draft) }}
           onChange={change => useThreadDraftStore.getState().patch(draftKey, current => composerDraftChange(current, change.value, change.references, change.interactions, change.markerObjects))}
@@ -315,7 +278,7 @@ export function CollaborationComposer({
         <div className="flex items-center gap-2">
           <button type="button" disabled={busy || retained} aria-label={t('chat.attachments.choose')} onClick={() => fileInput.current?.click()}><Icon name="attachment-2" className="size-4" /></button>
           <span className="flex-1 typography-micro text-muted-foreground">
-            {t(direct || externalTarget ? 'collaboration.directHint' : 'collaboration.sendHint')}
+            {t(direct ? 'collaboration.directHint' : 'collaboration.sendHint')}
           </span>
           {pending && (
             <button
@@ -327,7 +290,7 @@ export function CollaborationComposer({
               {t('chat.messages.newDraft')}
             </button>
           )}
-          {!externalTarget && <DropdownMenu>
+          <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" className="collaboration-send-timing" disabled={busy || retained}
                 aria-label={t('collaboration.queue.timing')} title={t(afterCurrent ? 'collaboration.queue.afterHint' : 'collaboration.queue.nowHint')}>
@@ -343,12 +306,12 @@ export function CollaborationComposer({
                 {afterCurrent === value && <Icon name="check" className="ml-auto size-4" />}
               </DropdownMenuItem>)}
             </DropdownMenuContent>
-          </DropdownMenu>}
+          </DropdownMenu>
           <Button
             type="button"
             size="icon"
             className="size-7 rounded-lg"
-            disabled={busy || (!draft.text.trim() && !draft.files?.length && !draft.selectedAttachments?.length && !draft.markerObjects?.length && !draft.images.length) || (!externalTarget && !targets.length)}
+            disabled={busy || (!draft.text.trim() && !draft.files?.length && !draft.selectedAttachments?.length && !draft.markerObjects?.length && !draft.images.length) || !targets.length || !!draft.externalInput}
             onClick={() => void send()}
             aria-label={t(pending ? 'chat.messages.retry' : 'collaboration.send')}
           >

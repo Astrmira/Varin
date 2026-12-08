@@ -11,7 +11,7 @@ import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { useUIStore } from '@/stores/useUIStore';
-import { arrangementTargetKey as targetKey, externalTargetId, useArrangementExternalTargets } from './arrangementTargets';
+import { arrangementTargetKey as targetKey } from './arrangementTargets';
 import { ArrangementSourceRoutes } from './ArrangementSourceRoutes';
 import { EventSourceConditions } from './EventSourceConditions';
 import { eventConditionsValid } from './eventConditionSchema';
@@ -20,7 +20,7 @@ import { followupStatus } from '@/lib/followupPresentation';
 
 type Props = { api: ThreadFollowupsAPI; identity: ThreadIdentity; botId?: string | null; followups: Followup[];
   focusId?: string; focusToken?: number; createOpen?: boolean; onCreateOpenChange?(open: boolean): void; visibleArrangementIds?: Set<string>;
-  fixedDestination?: string; fixedExternalId?: string;
+  fixedDestination?: string;
   pending: boolean; act(work: () => Promise<unknown>): Promise<void>; records(item: Followup): React.ReactNode };
 const schedules = createScheduledTasksHttpAPI();
 const sourceKey = (value: { extensionId: string; sourceId: string; host?: VarinEventSourceHost }) => JSON.stringify([value.extensionId, value.sourceId, ...(value.host ? [value.host.hostId, value.host.connectionId, value.host.endpointIdentity] : [])]);
@@ -45,7 +45,7 @@ export function ThreadEventArrangements(props: Props) {
   const identity = React.useMemo<ThreadIdentity>(() => ({ runtime, threadId, branchId }), [runtime, threadId, branchId]);
   return <EventArrangements key={JSON.stringify([host, getRuntimeEndpointGeneration(), threadId, branchId])} {...props} identity={identity} />;
 }
-function EventArrangements({ api, identity, botId, followups, pending, act, records, focusId, focusToken, createOpen, onCreateOpenChange, visibleArrangementIds, fixedDestination, fixedExternalId }: Props) {
+function EventArrangements({ api, identity, botId, followups, pending, act, records, focusId, focusToken, createOpen, onCreateOpenChange, visibleArrangementIds, fixedDestination }: Props) {
   const { t } = useI18n();
   const [creating, setCreating] = React.useState(false);
   const [created, setCreated] = React.useState(false);
@@ -71,15 +71,15 @@ function EventArrangements({ api, identity, botId, followups, pending, act, reco
     <CollapsibleTrigger asChild className="w-auto"><Button size="sm" variant="outline">
       <Icon name="add" className="mr-1 size-3.5" />{t(creating ? 'arrangements.cancelEdit' : 'arrangements.create')}
     </Button></CollapsibleTrigger>
-    <CollapsibleContent keepMounted>{created && <div className="pt-3"><ArrangementEditor key={creationKey} api={api} identity={identity} botId={botId} pending={pending} fixedDestination={fixedDestination} fixedExternalId={fixedExternalId}
+    <CollapsibleContent keepMounted>{created && <div className="pt-3"><ArrangementEditor key={creationKey} api={api} identity={identity} botId={botId} pending={pending} fixedDestination={fixedDestination}
       act={act} onSaved={() => { resetCreation.current = true; setCreating(false); }} /></div>}</CollapsibleContent>
     </Collapsible>}
     {items.map(item => <div key={item.id} hidden={visibleArrangementIds ? !visibleArrangementIds.has(item.id) : undefined}><ArrangementRow api={api} identity={identity}
-      focusId={focusId} focusToken={focusToken} fixedDestination={fixedDestination} fixedExternalId={fixedExternalId} descriptor={item.trigger.kind === 'plugin_event' ? directory.find(source => sourceKey(source) === sourceKey(item.trigger.kind === 'plugin_event' ? item.trigger.source : { extensionId: '', sourceId: '' })) : undefined} item={item} pending={pending} act={act} records={records} /></div>)}
+      focusId={focusId} focusToken={focusToken} fixedDestination={fixedDestination} descriptor={item.trigger.kind === 'plugin_event' ? directory.find(source => sourceKey(source) === sourceKey(item.trigger.kind === 'plugin_event' ? item.trigger.source : { extensionId: '', sourceId: '' })) : undefined} item={item} pending={pending} act={act} records={records} /></div>)}
   </section>;
 }
 
-function ArrangementRow({ api, identity, item, pending, act, records, focusId, focusToken, descriptor, fixedDestination, fixedExternalId }: Omit<Props, 'followups' | 'botId'> & { item: Followup; descriptor?: VarinEventSourceDescriptor }) {
+function ArrangementRow({ api, identity, item, pending, act, records, focusId, focusToken, descriptor, fixedDestination }: Omit<Props, 'followups' | 'botId'> & { item: Followup; descriptor?: VarinEventSourceDescriptor }) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(focusId === item.id);
   React.useEffect(() => { if (focusId === item.id) setOpen(true); }, [focusId, focusToken, item.id]);
@@ -138,7 +138,7 @@ function ArrangementRow({ api, identity, item, pending, act, records, focusId, f
         <Button size="sm" variant="outline" disabled={pending} onClick={() => void act(async () => { await api.backlog({ ...identity, followupId: item.id, expectedRevision: item.revision, action: 'discard' }); setDiscarding(false); })}>{t('arrangements.confirmDiscard')}</Button>
         <Button size="sm" variant="ghost" onClick={() => setDiscarding(false)}>{t('arrangements.keep')}</Button>
       </div>}
-      {botId && <Collapsible open={editing}><CollapsibleContent keepMounted>{instruction !== undefined && <ArrangementEditor key={editKey} api={api} identity={identity} botId={botId} fixedDestination={fixedDestination} fixedExternalId={fixedExternalId}
+      {botId && <Collapsible open={editing}><CollapsibleContent keepMounted>{instruction !== undefined && <ArrangementEditor key={editKey} api={api} identity={identity} botId={botId} fixedDestination={fixedDestination}
         original={basis ?? item} instruction={instruction} pending={pending} act={act} onSaved={() => { refreshEdit.current = true; setEditing(false); setSaved(true); }} />}</CollapsibleContent></Collapsible>}
       {botId && <Collapsible open={routesOpen} onOpenChange={value => { setRoutesOpen(value); setRoutesVisited(true); }}>
         <CollapsibleTrigger>{t('arrangements.routes.title')}</CollapsibleTrigger><CollapsibleContent keepMounted>{routesVisited && <ArrangementSourceRoutes api={api} identity={identity} item={item} pending={pending} act={act} />}</CollapsibleContent>
@@ -149,9 +149,9 @@ function ArrangementRow({ api, identity, item, pending, act, records, focusId, f
 }
 
 /** Source refresh changes choices, never the draft or its original revision. */
-function ArrangementEditor({ api, identity, botId, original, instruction = '', pending, act, onSaved, fixedDestination, fixedExternalId }: {
+function ArrangementEditor({ api, identity, botId, original, instruction = '', pending, act, onSaved, fixedDestination }: {
   api: ThreadFollowupsAPI; identity: ThreadIdentity; botId: string; original?: Followup; instruction?: string;
-  fixedDestination?: string; fixedExternalId?: string;
+  fixedDestination?: string;
   pending: boolean; act(work: () => Promise<unknown>): Promise<void>; onSaved(): void;
 }) {
   const { t } = useI18n();
@@ -177,9 +177,9 @@ function ArrangementEditor({ api, identity, botId, original, instruction = '', p
   const [calendarId, setCalendarId] = React.useState(original?.timing.kind === 'scheduled' ? original.timing.calendarId : '');
   const [runEmpty, setRunEmpty] = React.useState(original?.timing.kind === 'scheduled' && original.timing.runEmpty);
   const [repeat, setRepeat] = React.useState(original?.repeat ?? 'each');
-  const [target, setTarget] = React.useState(targetKey(original ? { threadId: original.thread_id, branchId: original.branch_id, externalConversationId: original.external_conversation_id } : { ...identity, externalConversationId: fixedExternalId }));
-  const [firstContact, setFirstContact] = React.useState(original?.first_contact === 'create_bot_session' && !original.external_conversation_id);
-  const external = useArrangementExternalTargets(target);
+  const [target, setTarget] = React.useState(targetKey(original?.delivery_target ??
+    (original ? { threadId: original.thread_id, branchId: original.branch_id } : identity)));
+  const [firstContact, setFirstContact] = React.useState(original?.first_contact === 'create_bot_session');
   const [anchor] = React.useState(() => original ? { threadId: original.thread_id, branchId: original.branch_id } : { threadId: identity.threadId, branchId: identity.branchId });
   const [error, setError] = React.useState('');
   const [uncertain, setUncertain] = React.useState(false);
@@ -204,7 +204,7 @@ function ArrangementEditor({ api, identity, botId, original, instruction = '', p
   }, [botId, timing, refresh]);
   const source = sources?.find(value => sourceKey(value) === selectedSource);
   const connection = source?.connections.find(value => value.connectionId === connectionId && value.accountId === accountId);
-  const targets = new Map<string, { threadId: string; branchId: string; externalConversationId?: string | null; label: string; reason?: string }>();
+  const targets = new Map<string, { threadId: string; branchId: string; label: string; reason?: string }>();
   for (const thread of fixedDestination ? [] : threads.filter(value => !value.deleted_at_ms && !value.archived && (!value.bot_id || value.bot_id === botId || value.parent_thread_id))) {
     for (const branch of thread.branches) {
       const value = { threadId: thread.thread_id, branchId: branch.branch_id };
@@ -213,13 +213,12 @@ function ArrangementEditor({ api, identity, botId, original, instruction = '', p
   }
   // The current explicitly selected identity remains a choice even before catalog discovery finishes.
   if (!targets.has(targetKey(identity))) targets.set(targetKey(identity), { ...identity, label: fixedDestination ?? identity.threadId });
-  for (const entry of external.entries) targets.set(targetKey({ ...anchor, externalConversationId: entry.id }), { ...anchor, externalConversationId: entry.id, label: entry.label, reason: entry.reason });
   const selectedTarget = targets.get(target);
   const parsedFilter = source && filterValid && eventConditionsValid(source.filterSchema, filter) ? filter : null;
   const availableCalendars = (calendars ?? []).filter(task => task.calendar && task.enabled && !task.calendar.definition.deleted && task.target.kind === 'existing_work' && targetKey(task.target) === targetKey({ threadId: selectedTarget?.threadId ?? anchor.threadId, branchId: selectedTarget?.branchId ?? anchor.branchId }));
   const targetMissing = !targets.has(target);
   const ms = Number(windowSeconds) * 1000;
-  const valid = !!name.trim() && !!intent.trim() && !!source?.available && !!connection?.available && !!accountId && !!parsedFilter && targets.has(target) && external.selectable && !selectedTarget?.reason
+  const valid = !!name.trim() && !!intent.trim() && !!source?.available && !!connection?.available && !!accountId && !!parsedFilter && targets.has(target) && !selectedTarget?.reason
     && (timing !== 'batch' || windowSeconds.trim() !== '' && Number.isSafeInteger(ms) && ms > 0)
     && (timing !== 'scheduled' || availableCalendars.some(task => task.calendar!.definition.id === calendarId));
   const disabled = pending || savingLocal || uncertain;
@@ -230,8 +229,8 @@ function ArrangementEditor({ api, identity, botId, original, instruction = '', p
       if (!valid || !source || !parsedFilter) return;
       const selectedTarget = targets.get(target)!;
       request.current = { key, ...(basis ? { expectedRevision: basis.revision } : {}), botId,
-        threadId: selectedTarget.threadId, branchId: selectedTarget.branchId, externalConversationId: selectedTarget.externalConversationId ?? null,
-        firstContact: !selectedTarget.externalConversationId && firstContact ? 'create_bot_session' : null, name: name.trim(), instruction: intent,
+        threadId: selectedTarget.threadId, branchId: selectedTarget.branchId,
+        firstContact: firstContact ? 'create_bot_session' : null, name: name.trim(), instruction: intent,
         source: { ...(source.host ? { host: source.host } : {}), extensionId: source.extensionId, sourceId: source.sourceId, connectionId, accountId }, filter: parsedFilter,
         timing: timing === 'batch' ? { kind: timing, windowMs: ms } : timing === 'scheduled' ? { kind: timing, calendarId, runEmpty } : { kind: timing }, repeat };
     }
@@ -271,14 +270,12 @@ function ArrangementEditor({ api, identity, botId, original, instruction = '', p
     </>}
     <label className="block">{t('arrangements.instruction')}<Textarea aria-label={t('arrangements.instruction')} value={intent} disabled={disabled} onChange={event => setIntent(event.target.value)} rows={3} /></label>
     {fixedDestination ? <p>{t('arrangements.target')} · {fixedDestination}</p> : <>
-    <label className="block">{t('arrangements.target')}<select aria-label={t('arrangements.target')} className="block max-w-full" value={target} disabled={disabled} onChange={event => { setTarget(event.target.value); if (externalTargetId(event.target.value)) setFirstContact(false); }}>
+    <label className="block">{t('arrangements.target')}<select aria-label={t('arrangements.target')} className="block max-w-full" value={target} disabled={disabled} onChange={event => setTarget(event.target.value)}>
       {targetMissing && <option value={target} disabled>{t('arrangements.targetMissing')}</option>}
       {[...targets].map(([key, value]) => <option key={key} value={key} disabled={!!value.reason}>{value.label}{value.reason ? ` · ${value.reason}` : ''}</option>)}
     </select></label>
-    {external.id && <div className="space-y-1">{external.loading && <p role="status">{t('common.loading')}</p>}{external.error && <p role="alert">{external.error}</p>}{external.note && <p className="text-muted-foreground">{external.note}</p>}<Button size="sm" variant="ghost" onClick={external.refresh}>{t('arrangements.externalRefresh')}</Button></div>}
-    {external.directoryError && <p role="status">{external.directoryError}</p>}
-    {!external.id && <div className="space-y-1"><label className="flex gap-2"><input type="checkbox" aria-label={t('arrangements.firstContact')} checked={firstContact} disabled={disabled} onChange={event => setFirstContact(event.target.checked)} />{t('arrangements.firstContact')}</label>
-      <p className="text-xs text-muted-foreground">{t('arrangements.firstContactDescription')}</p></div>}
+    <div className="space-y-1"><label className="flex gap-2"><input type="checkbox" aria-label={t('arrangements.firstContact')} checked={firstContact} disabled={disabled} onChange={event => setFirstContact(event.target.checked)} />{t('arrangements.firstContact')}</label>
+      <p className="text-xs text-muted-foreground">{t('arrangements.firstContactDescription')}</p></div>
     </>}
     <label className="block">{t('arrangements.timing')}<select aria-label={t('arrangements.timing')} className="block" value={timing} disabled={disabled} onChange={event => setTiming(event.target.value as FollowupEventTiming['kind'])}>
       {(['immediate', 'batch', 'scheduled', 'passive'] as const).map(value => <option key={value} value={value}>{t(`arrangements.${value}`)}</option>)}

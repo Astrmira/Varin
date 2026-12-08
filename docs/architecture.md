@@ -3,7 +3,7 @@
 Varin consists of a shared workbench UI, a single trusted **Application Host**, and a private **Rust kernel**. Web, Electron, and mobile clients all talk to the same Application Host; there is no second backend or client-side conversation database.
 
 - **Native conversations** execute in the Rust Agent runtime (`varin-runtime`), with Thread, HistoryBranch, Run, Request, and Operation persisted in its Catalog.
-- **External harnesses** (Codex, Claude Code, Pi, ACP) keep their own execution loops; Varin currently persists their bindings, inputs and observations in the Catalog's `external_*` tables. See [external-agents.md](external-agents.md).
+- **External harnesses** (Codex, Claude Code, Pi, ACP) keep their own execution loops. A bound Thread uses the shared conversation timeline, queue, Run and interaction records. See [external-agents.md](external-agents.md).
 - **Workbench Profiles** (`varin.bot`, `default`, `varin.ide`) only change the UI shell, not execution identity, source, or permissions.
 
 Related guides: [runtime.md](runtime.md) · [resources.md](resources.md) · [retrieval.md](retrieval.md) · [workbench.md](workbench.md) · [extensions.md](extensions.md) · [development.md](development.md)
@@ -44,7 +44,8 @@ Each state domain has a single authoritative writer:
 | State | Authoritative Owner |
 | --- | --- |
 | Thread, HistoryBranch, Run, Request, Operation, Wait, queues, usage | Rust `varin-runtime` Catalog & immutable ContentStore |
-| External harness bindings, inputs, observations & delegation receipts | Rust Catalog `external_*` tables and ContentStore; native session history remains with the external harness |
+| Thread harness binding and observed turn history | Rust Catalog and ContentStore. The external harness owns its original session. |
+| Delegation, workspaces, waits and reports | Rust Catalog and the Application Host's Thread collaboration service |
 | WorkingState, blobs, file leases, process receipts, Recovery/Integration | Rust `varin-kernel` Storage |
 | Active editor buffers & dirty revisions | Client Document Registry (physical I/O via Host Documents) |
 | Directory registration, root admission, versioned doc coordination | Host Documents |

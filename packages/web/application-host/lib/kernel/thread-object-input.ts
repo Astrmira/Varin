@@ -3,6 +3,13 @@ import type { ThreadIdentity, ThreadObjectReference, ThreadSource } from '@varin
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import { resourceSource, resourceThreadSource } from './thread-context.js';
 
+export async function readHarnessReference(runtime: Pick<AgentRuntimeClient, 'thread'>, id: string, signal?: AbortSignal) {
+  const thread = await runtime.thread(id, signal);
+  if (!thread.harness || thread.deleted_at_ms != null)
+    throw Object.assign(new Error('The referenced external conversation is unavailable'), { code: 'reference-denied' });
+  return thread;
+}
+
 const fail = (message: string): never => { throw Object.assign(new Error(message), { code: 'reference-invalid' }); };
 export function parseThreadObjectReferences(value: unknown, text: string): ThreadObjectReference[] | undefined {
   if (value === undefined) return undefined;
@@ -35,7 +42,6 @@ export function createThreadObjectInputPreparer(owners: {
   runtime: Pick<AgentRuntimeClient, 'familyList' | 'thread' | 'launch'>;
   admitSource(source: ThreadSource, identity: ThreadIdentity, runId?: string, signal?: AbortSignal): Promise<void>;
   resolveLazySource?(location: import('./protocol.generated.js').LazyWorkLocation, signal?: AbortSignal): Promise<ThreadSource>;
-  externalConversation?(id: string, signal?: AbortSignal): Promise<Pick<import('@varin/application-client').ExternalConversation, 'id' | 'principalId' | 'deleted' | 'title'>>;
 }) {
   return async (input: ThreadIdentity & { text: string; references: ThreadObjectReference[]; source?: ThreadSource | null }, signal?: AbortSignal): Promise<string> => {
     input = { ...input, ...(input.source ? { source: structuredClone(input.source) } : {}) };
@@ -58,8 +64,8 @@ export function createThreadObjectInputPreparer(owners: {
     if (external.size) {
       const thread = await owners.runtime.thread(input.threadId, signal);
       for (const id of external) {
-        const conversation = await owners.externalConversation?.(id, signal);
-        if (!conversation || conversation.deleted || (conversation.principalId ?? null) !== (thread.principal_id ?? null))
+        const conversation = await readHarnessReference(owners.runtime, id, signal);
+        if ((conversation.principal_id ?? null) !== (thread.principal_id ?? null))
           throw Object.assign(new Error('The referenced external conversation is unavailable to the receiving Agent'), { code: 'reference-denied' });
       }
     }

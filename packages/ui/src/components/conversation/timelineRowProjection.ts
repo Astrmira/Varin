@@ -1,12 +1,12 @@
-import type { ConversationPresentation } from './ConversationContext';
+import type { TimelinePresentation } from './ConversationContext';
 import type { ChatTimelineBlock } from './chatTimelineBlocks';
 import type { ChatTimelineProjection } from './chatTimelineProjection';
 import type { ChatAssistantMessage } from './types';
 
 type RowProjection = Pick<ChatTimelineProjection, 'liveAssistant' | 'resultByCallId'>;
-type RowState = { projection: RowProjection; presentation: ConversationPresentation };
+type RowState = { projection: RowProjection; presentation: TimelinePresentation };
 const rows = new WeakMap<object, RowState>();
-const rowInputs = new WeakMap<object, { source: ChatTimelineProjection; context: ConversationPresentation }>();
+const rowInputs = new WeakMap<object, { source: ChatTimelineProjection; context: TimelinePresentation }>();
 const groupCalls = new WeakMap<object, Set<string>>();
 const executionChildren = new WeakMap<object, Map<string, string[]>>();
 
@@ -19,7 +19,7 @@ const sameRecord = <T>(left: Record<string, T> | undefined, right: Record<string
 /** Stable history rows receive only their live message, results and executions.
  * Parent/child gateway executions remain together. A changing unrelated tool
  * cannot invalidate a row's React memo or its nested context consumers. */
-export function projectTimelineRow(block: ChatTimelineBlock, source: ChatTimelineProjection, context: ConversationPresentation): RowState {
+export function projectTimelineRow(block: ChatTimelineBlock, source: ChatTimelineProjection, context: TimelinePresentation): RowState {
   const group = 'group' in block ? block.group : undefined;
   const owner = group ?? block;
   const previous = rows.get(owner);
@@ -50,9 +50,9 @@ export function projectTimelineRow(block: ChatTimelineBlock, source: ChatTimelin
     executionChildren.set(context.toolExecutions, children);
   }
   for (const id of ids) for (const child of children.get(id) ?? []) ids.add(child);
-  const toolExecutions: ConversationPresentation['toolExecutions'] = {};
-  const uiCards: NonNullable<ConversationPresentation['uiCards']> = {};
-  const uiEmbeds: NonNullable<ConversationPresentation['uiEmbeds']> = {};
+  const toolExecutions: TimelinePresentation['toolExecutions'] = {};
+  const uiCards: NonNullable<TimelinePresentation['uiCards']> = {};
+  const uiEmbeds: NonNullable<TimelinePresentation['uiEmbeds']> = {};
   const entryIds = new Set(group?.entries.map(entry => entry.id) ?? []);
   if (liveAssistant) entryIds.add(liveAssistant.id);
   for (const [key, placement] of Object.entries(context.uiEmbeds ?? {})) if (entryIds.has(placement.sourceEntryId)) uiEmbeds[key] = placement;
@@ -78,7 +78,7 @@ export function projectTimelineRow(block: ChatTimelineBlock, source: ChatTimelin
     uiCards: sameRecord(previous?.presentation.uiCards, uiCards) ? previous!.presentation.uiCards : uiCards,
   };
   const presentation = previous && Object.keys(next).length === Object.keys(previous.presentation).length
-    && (Object.keys(next) as Array<keyof ConversationPresentation>).every(key => previous.presentation[key] === next[key]) ? previous.presentation : next;
+    && (Object.keys(next) as Array<keyof TimelinePresentation>).every(key => previous.presentation[key] === next[key]) ? previous.presentation : next;
   if (previous?.projection === projection && previous.presentation === presentation) return previous;
   const value = { projection, presentation };
   rows.set(owner, value);

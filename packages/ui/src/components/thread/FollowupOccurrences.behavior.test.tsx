@@ -7,7 +7,6 @@ import type { ThreadFollowupsAPI, ThreadFamilyAPI, ThreadsAPI } from '@varin/app
 import { FollowupOccurrences } from './ThreadFollowups';
 const navigation = vi.hoisted(() => ({ open: vi.fn().mockResolvedValue(undefined), external: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('@/lib/agent-runtime/threadNavigation', () => ({ openThreadFromNavigation: navigation.open, openExternalConversationFromNavigation: navigation.external }));
-vi.mock('./ExternalConversation', () => ({ ExternalConversationView: (props: { id: string; turnId?: string; readOnly?: boolean }) => <output data-external>{JSON.stringify(props)}</output> }));
 vi.mock('./ThreadEventArrangements', () => ({ ThreadEventArrangements: () => null }));
 vi.mock('./ThreadFollowupOccurrenceDetails', () => ({ ThreadFollowupOccurrenceDetails: () => null }));
 vi.mock('./ThreadFamily', () => ({ ThreadRunHistory: ({ identity, runId }: { identity: { threadId: string; branchId: string }; runId: string }) => <output>{JSON.stringify({ identity, runId })}</output> }));
@@ -22,7 +21,7 @@ beforeEach(() => { const { window } = parseHTML('<html><body></body></html>'); v
 afterEach(async () => { await act(async () => root.unmount()); vi.unstubAllGlobals(); });
 it('reads real trigger receipts via the management entry but opens their original receiving Run after retargeting', async () => {
   const occurrences = vi.fn().mockResolvedValue({ occurrences: [occurrence], nextCursor: null });
-  await act(async () => root.render(<FollowupOccurrences api={{ occurrences } as unknown as ThreadFollowupsAPI} family={{} as ThreadFamilyAPI} mediaRead={vi.fn() as ThreadsAPI['mediaRead']} identity={identity} item={{ id: 'watch', thread_id: 'new-target', branch_id: 'new-branch', external_conversation_id: 'new-external', trigger: { kind: 'plugin_event' } } as Followup} />));
+  await act(async () => root.render(<FollowupOccurrences api={{ occurrences } as unknown as ThreadFollowupsAPI} family={{} as ThreadFamilyAPI} mediaRead={vi.fn() as ThreadsAPI['mediaRead']} identity={identity} item={{ id: 'watch', thread_id: 'new-target', branch_id: 'new-branch', trigger: { kind: 'plugin_event' } } as Followup} />));
   const click = async (text: string) => { await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent === text)!.click()); };
   await click('Read trigger history'); expect(occurrences).toHaveBeenCalledWith(identity, 'watch', undefined, expect.any(AbortSignal));
   expect(container.textContent).toContain('first-message, second-message'); expect(container.textContent).toContain('original-task');
@@ -38,21 +37,4 @@ it('shows and opens the fixed object-route target while its original event batch
   expect(container.textContent).toContain('routed-task'); expect(container.textContent).not.toContain('default-target');
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent === 'harness.threads.openConversation')!.click());
   expect(navigation.open).toHaveBeenCalledWith({ runtime: 'agent', threadId: 'routed-task', branchId: 'fixed-branch' });
-});
-
-it('reads and navigates the original external receiver and consumed turn rather than the native management anchor', async () => {
-  const external: FollowupOccurrence = { ...occurrence, delivery: null, target: { threadId: 'anchor', branchId: 'anchor-branch', userInput: false, externalConversationId: 'external-original' }, external_delivery: { conversation_id: 'external-original', turn_id: 'queued-turn', state: 'completed', hold_reason: null, consumed_by_turn_id: 'consuming-turn' } };
-  const occurrences = vi.fn().mockResolvedValue({ occurrences: [external], nextCursor: null });
-  await act(async () => root.render(<FollowupOccurrences api={{ occurrences } as unknown as ThreadFollowupsAPI} mediaRead={vi.fn() as ThreadsAPI['mediaRead']} identity={identity} item={{ id: 'watch', thread_id: 'new-anchor', branch_id: 'new-branch', trigger: { kind: 'plugin_event' } } as Followup} />));
-  const click = async (text: string) => { await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent === text)!.click()); };
-  await click('Read trigger history'); expect(container.textContent).toContain('external-original'); expect(container.textContent).not.toContain('new-anchor');
-  await click('Read original external turn'); expect(JSON.parse(container.querySelector('output[data-external]')!.textContent!)).toEqual({ id: 'external-original', turnId: 'consuming-turn', readOnly: true });
-  await click('harness.threads.openConversation'); expect(navigation.external).toHaveBeenCalledWith('external-original');
-});
-it('shows a held external target before a turn exists instead of presenting its native anchor as the receiver', async () => {
-  const held: FollowupOccurrence = { ...occurrence, state: 'held', hold_reason: 'target_unavailable', delivery: null, target: { threadId: 'native-anchor', branchId: 'main', userInput: false, externalConversationId: 'external-held' } };
-  const occurrences = vi.fn().mockResolvedValue({ occurrences: [held], nextCursor: null });
-  await act(async () => root.render(<FollowupOccurrences api={{ occurrences } as unknown as ThreadFollowupsAPI} mediaRead={vi.fn() as ThreadsAPI['mediaRead']} identity={identity} item={{ id: 'watch', thread_id: 'native-anchor', branch_id: 'main', trigger: { kind: 'plugin_event' } } as Followup} />));
-  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent === 'Read trigger history')!.click());
-  expect(container.textContent).toContain('external-held'); expect(container.textContent).not.toContain('native-anchor'); expect(container.textContent).toContain('Receiving target is unavailable');
 });

@@ -9,11 +9,9 @@ import codex from '@/assets/harness-logos/codex.svg';
 
 const state = vi.hoisted(() => ({ sessions: [] as SidebarConversation[], open: vi.fn(async () => {}) }));
 vi.mock('@/components/conversation/sidebarCatalog', () => ({ useSidebarCatalog: () => ({ activeSessions: state.sessions, attentionBySession: {} }) }));
-vi.mock('@/stores/useExternalAgentStore', () => ({ openConversationFromNavigation: state.open,
-  useExternalAgentStore: (select: (state: object) => unknown) => select({ selectedId: 'manual' }) }));
-vi.mock('@/stores/useThreadStore', () => ({ useThreadStore: (select: (state: object) => unknown) => select({ selectedIdentity: null }) }));
+vi.mock('@/stores/useThreadStore', () => ({ useThreadStore: (select: (state: object) => unknown) => select({ selectedIdentity: { threadId: 'manual', branchId: 'main' } }) }));
 vi.mock('@/stores/useProjectsStore', () => ({ useProjectsStore: (select: (state: object) => unknown) => select({ projects: [] }) }));
-vi.mock('@/lib/agent-runtime/threadNavigation', () => ({ startThreadFromNavigation: vi.fn() }));
+vi.mock('@/lib/agent-runtime/threadNavigation', () => ({ startThreadFromNavigation: vi.fn(), openThreadFromNavigation: state.open }));
 vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/ui', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/components/icon/Icon', () => ({ Icon: ({ name }: { name: string }) => <span data-icon={name} /> }));

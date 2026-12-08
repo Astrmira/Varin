@@ -9,8 +9,6 @@ import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
 import { ThreadDraftConversation } from '@/components/thread/ThreadDraftConversation';
 import { MessageHandoff } from '@/components/conversation/messageHandoff';
-import { ExternalConversationView } from '@/components/thread/ExternalConversation';
-import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { useConversationBot } from '@/hooks/useConversationBot';
 import { openBotEntryFor } from '@/lib/bots';
 import { BotFigure } from '@/workbenches/bot/BotFigure';
@@ -32,7 +30,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ active = true, readOnly = fa
   React.useLayoutEffect(() => () => handoff.dispose(), [handoff]);
   const { threads: api } = useRuntimeAPIs();
   const identity = useThreadStore(state => state.selectedIdentity);
-  const externalId = useExternalAgentStore(state => state.selectedId);
   const draftKey = useThreadStore(state => state.selectedDraftKey);
   const catalogLoaded = useThreadStore(state => state.catalogLoaded);
   const hostKey = useThreadStore(state => state.hostKey);
@@ -42,15 +39,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ active = true, readOnly = fa
   React.useEffect(() => { setError(undefined); }, [hostKey]);
   const { directory } = useSelectedThreadWorkspace();
   React.useEffect(() => {
-    if (conversationActive && autoOpenDraft && api && catalogLoaded && !identity && !externalId && !draftKey && !error && !readOnly) {
+    if (conversationActive && autoOpenDraft && api && catalogLoaded && !identity && !draftKey && !error && !readOnly) {
       // This is local presentation initialization, not a user navigation request. A prepared
       // Shell must not switch Profiles again while the enclosing switch is waiting for it.
       const current = useThreadStore.getState();
       if (!current.selectedIdentity && !current.selectedDraftKey) current.openDraft();
     }
-  }, [conversationActive, autoOpenDraft, api, identity, externalId, draftKey, catalogLoaded, error, readOnly, hostKey]);
+  }, [conversationActive, autoOpenDraft, api, identity, draftKey, catalogLoaded, error, readOnly, hostKey]);
   if (!conversationActive) return null;
-  if (externalId) return <ChatErrorBoundary sessionId={externalId} resetKey={JSON.stringify([hostKey, 'external', externalId])}><ExternalConversationView key={`${hostKey}:${externalId}`} id={externalId} readOnly={readOnly} /></ChatErrorBoundary>;
   if (!api) return <p role="alert">Conversation service unavailable</p>;
   if (!identity && draftKey && !readOnly) return <ChatErrorBoundary sessionId={draftKey} resetKey={JSON.stringify([hostKey, 'draft', draftKey])}>
     {conversationHeader}<ThreadDraftConversation key={draftKey} api={api} draftKey={draftKey} handoff={handoff} />

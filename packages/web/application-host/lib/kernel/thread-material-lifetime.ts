@@ -13,6 +13,7 @@ export function createThreadMaterialLifetime(options: {
   runtime: Pick<AgentRuntimeClient, 'materialRetention'>;
   storage: WorkspaceWorkingStateRootAccess;
   materials: WebMaterialStore;
+  releaseHarness?(threadId: string, signal?: AbortSignal): Promise<void>;
   releaseBrowser?(threadId: string): Promise<void>;
   releaseSource?(source:import('./protocol.generated.js').LaunchSource,cleanupId:string,signal?:AbortSignal):Promise<boolean>;
   releaseAttachmentSources?(plan: MaterialRetention, signal?: AbortSignal): Promise<{ pending: boolean; waitingForOperations?: boolean }>;
@@ -59,12 +60,15 @@ export function createThreadMaterialLifetime(options: {
       if (deleted.length && await options.releasePreparations?.(deleted)) {
         plan = await options.runtime.materialRetention(undefined, signal);
       }
+      for (const thread of deleted) await options.releaseHarness?.(thread, signal);
       await retain(plan, signal);
       const preparations = await options.reconcileAttachments?.(plan, signal);
       const scopes = new Map<string, string[]>();
       for (const thread of plan.threads) if (thread.release) {
-        const owners = scopes.get(thread.rootThreadId) ?? [];
-        owners.push(thread.threadId); scopes.set(thread.rootThreadId, owners);
+        for (const root of new Set([thread.rootThreadId, thread.materialOwner ?? thread.rootThreadId])) {
+          const owners = scopes.get(root) ?? [];
+          owners.push(thread.threadId); scopes.set(root, owners);
+        }
       }
       const resumes: Array<() => void> = [];
       try {
@@ -77,8 +81,8 @@ export function createThreadMaterialLifetime(options: {
         for (const [root, deleted] of scopes) {
           signal?.throwIfAborted();
           await createMaterialLifecycle(actorStorage(deleted[0]!)).releaseThreadMaterials(threadMaterialScope(root), deleted);
-          for (const threadId of deleted) await options.releaseBrowser?.(threadId);
         }
+        for (const thread of plan.threads) if (thread.release) await options.releaseBrowser?.(thread.threadId);
         return {
           pending: pendingSources > 0,
           waitingForOperations: Boolean(preparations?.pending || attachmentCleanup?.waitingForOperations),

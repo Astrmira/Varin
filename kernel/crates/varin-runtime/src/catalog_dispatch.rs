@@ -567,13 +567,24 @@ pub struct AgentSourceSelection {
     pub run_id: String,
     pub source: launches::SourceSelection,
 }
+fn admitted_file_source(db: &Connection, run: &Run, execution: Option<&super::delegated::DelegatedExecution>) -> Result<Option<launches::SourceSelection>> {
+    let launch: Option<super::launch_content::LaunchMetadata> = optional_record(db, "run_launches", &run.id)?;
+    if let Some(launch) = launch {
+        return Ok(launch.selection.source);
+    }
+    Ok(execution.and_then(|execution| execution.source.as_ref()).and_then(|source| source.selection()).cloned())
+}
+
+fn delegated_run(db: &Connection, run: &Run) -> Result<Option<super::delegated::DelegatedExecution>> {
+    let body: Option<String> = db.query_row("SELECT body FROM delegated_executions WHERE run_id=?1", [&run.id], |r| r.get(0)).optional()?;
+    body.map(|body| serde_json::from_str(&body).map_err(RuntimeError::from)).transpose()
+}
+
 pub(super) fn agent_file_source(db: &Connection, run: &Run) -> Result<launches::SourceSelection> {
-    let selected: super::launch_content::LaunchMetadata = record(db,"run_launches",&run.id)?;
-    let mut source = selected.selection.source.ok_or_else(|| RuntimeError::Invalid("selected Agent has no file source".into()))?;
+    let execution = delegated_run(db, run)?;
+    let mut source = admitted_file_source(db, run, execution.as_ref())?.ok_or_else(|| RuntimeError::Invalid("selected Agent has no file source".into()))?;
     if run.state.terminal() {
-        let body: Option<String> = db.query_row("SELECT body FROM delegated_executions WHERE run_id=?1", [&run.id], |r| r.get(0)).optional()?;
-        if let Some(body) = body {
-            let execution: super::delegated::DelegatedExecution = serde_json::from_str(&body)?;
+        if let Some(execution) = execution {
             if let super::collaboration::ChildCodeResult::Published { result, .. } = execution.code_result {
                 source.mode=SourceMode::FixedBranch; source.native_scope=None; source.branch_id=Some(result.branch_id); source.revision=Some(result.result_revision);
                 source.live_root=None; source.environment_run_id=None;
@@ -605,11 +616,12 @@ pub(super) fn validate_agent_source(db: &Connection, parent: &Run, source_agent:
         let handoff=handoff.ok_or_else(||RuntimeError::Invalid("Agent source handoff missing".into()))?;
         let run:Run=record(db,"runs",handoff.source_run_id.as_deref().ok_or_else(||RuntimeError::Invalid("Agent source Run missing".into()))?)?;
         let parent_source=launch.selection.source.as_ref().ok_or_else(||RuntimeError::Invalid("dispatch requires a file source".into()))?;
-        let original:super::launch_content::LaunchMetadata=record(db,"run_launches",&run.id)?;
+        let execution = delegated_run(db, &run)?;
+        let original = admitted_file_source(db, &run, execution.as_ref())?;
         // A previously captured live source remains owned by this original Run even
         // after that Run publishes a fixed result. Never replace the captured source.
         if run.thread_id!=thread || exact_run.as_ref().is_some_and(|id|id!=&run.id)
-            || (original.selection.source.as_ref()!=Some(&handoff.source) && agent_file_source(db,&run)? != handoff.source)
+            || (original.as_ref()!=Some(&handoff.source) && agent_file_source(db,&run)? != handoff.source)
             || handoff.source.workspace_id!=parent_source.workspace_id || handoff.source.resource_owner!=parent_source.resource_owner {
             return Err(RuntimeError::Conflict("Agent source differs from its original workspace".into()));
         }

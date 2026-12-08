@@ -4,11 +4,11 @@ import type { CodeExchangeOwners, CodeParticipant } from './code-exchange.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
 import type { Operation, HostJobBinding } from './protocol.generated.js';
 import type { WorkingResult } from '../workspace/working-state/types.js';
-import { exchangeExternalCode } from '../external-agents/code-exchange.js';
-import { openFixedCodeSource } from './code-exchange.js';
+import { inspectOriginalExchange } from '../external-agents/code-exchange.js';
+import { codeIntegration, openExchangeScope, openFixedCodeSource } from './code-exchange.js';
 vi.mock('./code-exchange.js', () => ({ codeIntegration: vi.fn(), openExchangeScope: vi.fn(), openFixedCodeSource: vi.fn() }));
 vi.mock('./managed-code-exchange.js', () => ({ exchangeManagedCode: vi.fn(), releaseManagedCodeResult: vi.fn() }));
-vi.mock('../external-agents/code-exchange.js', () => ({ exchangeExternalCode: vi.fn() }));
+vi.mock('../external-agents/code-exchange.js', () => ({ inspectOriginalExchange: vi.fn() }));
 
 function fixture() {
   const events = new Set<() => void>();
@@ -24,7 +24,7 @@ function fixture() {
     if (method === 'runtime.host_job.code_exchange.queue') {
       op.host_job = { binding: input.binding as HostJobBinding, acceptanceRef: null, mcpHolderReleased: true };
       payload = structuredClone(input.payload);
-      op.host_job!.codeExchange = { requestRef: {}, targetThreadId: 'parent', targetBranchId: 'parent-branch', afterRunId: 'parent-run', externalOperationId: null, started: false };
+      op.host_job!.codeExchange = { requestRef: {}, targetThreadId: 'parent', targetBranchId: 'parent-branch', afterRunId: 'parent-run', afterExecutionId: null, started: false };
       op.revision++; return structuredClone(op);
     }
     if (method === 'runtime.host_job.code_exchange.request') return { kind: 'result', content: { data: structuredClone(payload), parts: [] } };
@@ -44,18 +44,21 @@ function fixture() {
     }
     throw new Error(`Unexpected method ${method}`);
   });
-  const owners = { kernel: { agentRuntimeRequest: rpc }, runtime: {
+  const apply = vi.fn(async (input: unknown) => ({ status: 'applied', receipt: {}, effect: 'confirmed',
+    executorStopped: true, recoveryCoverage: 'files-only', changedFiles: ['a.ts'] }));
+  vi.mocked(openExchangeScope).mockResolvedValue({ release: async () => {} } as Awaited<ReturnType<typeof openExchangeScope>>);
+  vi.mocked(codeIntegration).mockImplementation((_authority, _branch, _source, _target, result) => result as never);
+  const owners = { coordinator: { mergeResult: apply }, kernel: { agentRuntimeRequest: rpc }, runtime: {
     operation: async () => structuredClone(op), launch: async () => ({}), onReady: () => () => {},
     onEvent: (listener: (event: unknown) => void) => { const event = () => listener({ stream: 'durable', kind: 'runtime-event', cursor: 2 }); events.add(event); return () => events.delete(event); },
     reconcileHostTool: vi.fn(),
   }, onCleanupError: (_id: string, error: unknown) => errors.push(error) } as unknown as CodeExchangeOwners;
   const result = { branchId: 'code-exchange:original-exchange', resultRevision: 1, root: 'frozen-root', changedPaths: ['a.ts'], pathStates: {}, baseStates: {} } as WorkingResult;
-  const delivery = { kind: 'external' as const, self, child: { name: 'External Agent', conversation_id: 'external', parent_thread_id: 'parent', parent_branch_id: 'parent-branch' } as import('./protocol.generated.js').ExternalChild,
-    direction: 'receive' as const, result };
-  const apply = vi.mocked(exchangeExternalCode).mockResolvedValue({ executor_stopped: true,
-    completion: { kind: 'result', outcome: 'succeeded', effect: 'confirmed', content: { data: { status: 'applied' }, parts: [] } } });
-  apply.mockClear();
-  return { owners, invocation, delivery, rpc, apply, errors, emit, op: () => op, finish: () => { recipientActive = false; emit(); } };
+  const peer = { ...self, runId: 'child-run', branchId: 'child-branch', member: { ...self.member, threadId: 'harness', name: 'Harness' } };
+  const delivery = { kind: 'native' as const, source: peer, target: self, result };
+  const inspect = vi.mocked(inspectOriginalExchange);
+  inspect.mockReset();
+  return { owners, invocation, delivery, rpc, apply, inspect, errors, emit, replacePayload: (value: unknown) => { payload = value; }, op: () => op, finish: () => { recipientActive = false; emit(); } };
 }
 it('resumes a queued immutable version on a durable Run-end notification after the owner restarts', async () => {
   const f = fixture();
@@ -70,7 +73,7 @@ it('resumes a queued immutable version on a durable Run-end notification after t
   expect(f.apply).not.toHaveBeenCalled();
   f.finish();
   await vi.waitFor(() => expect(f.apply).toHaveBeenCalledOnce());
-  expect(f.apply.mock.calls[0]![7]!.frozen?.root).toBe('frozen-root');
+  expect((f.apply.mock.calls[0]![0] as WorkingResult).root).toBe('frozen-root');
   await vi.waitFor(() => expect(f.op().phase).toBe('terminal'));
   f.emit(); await reopened.dispose();
   expect(f.apply).toHaveBeenCalledOnce(); expect(f.errors).toEqual([]);
@@ -97,4 +100,25 @@ it('withdrawal releases the frozen result and settles the original Job without a
   expect(deleteBranch).toHaveBeenCalledExactlyOnceWith(f.delivery.result.branchId); expect(release).toHaveBeenCalledOnce();
   expect(f.rpc.mock.calls.find(([method]) => method.endsWith('.terminal'))?.[1]).toMatchObject({ binding: { operationId: f.invocation.operationId }, outcome: 'cancelled', effect: 'none', executorStopped: true });
   await queue.dispose(); expect(f.errors).toEqual([]);
+});
+
+it('checks the journal of a previously started exchange without replaying the frozen write', async () => {
+  const f = fixture(), previous = createCodeExchangeQueue(f.owners);
+  await previous.owner.enqueue(f.invocation, 'parent-branch', f.delivery);
+  await previous.dispose();
+  f.op().host_job!.codeExchange!.started = true;
+  f.op().external_receipt = { effect: 'unknown', executor_stopped: false } as Operation['external_receipt'];
+  f.replacePayload({ kind: 'original_journal', authority: f.invocation, branchId: 'parent-branch',
+    self: f.delivery.target, peer: { threadId: 'harness', name: 'Harness' }, direction: 'receive',
+    journal: { operation_id: 'child', conversation_id: 'harness' }, result: f.delivery.result });
+  f.inspect.mockRejectedValueOnce(new Error('The original journal is unavailable'));
+  const queue = createCodeExchangeQueue(f.owners);
+  queue.start();
+  await vi.waitFor(() => expect(f.inspect).toHaveBeenCalledOnce());
+  expect(f.inspect.mock.calls[0]![5]).toMatchObject({ root: 'frozen-root' });
+  expect(f.apply).not.toHaveBeenCalled();
+  await queue.dispose();
+  expect(f.op().external_receipt).toMatchObject({ effect: 'unknown', executor_stopped: false });
+  expect(f.rpc.mock.calls.some(([method]) => method.endsWith('.terminal'))).toBe(false);
+  expect(f.errors).toEqual([]);
 });

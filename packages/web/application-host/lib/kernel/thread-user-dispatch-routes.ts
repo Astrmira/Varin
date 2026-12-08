@@ -4,7 +4,6 @@ import type { ThreadIdentity } from '@varin/application-client';
 import { ThreadPreAdmissionError } from './thread-adapter.js';
 import type { createThreadUserDispatch } from './thread-user-dispatch.js';
 import { parseThreadDispatchInput } from './thread-user-dispatch.js';
-import { parseExternalUserDispatch, type createExternalUserDispatch } from './external-user-dispatch.js';
 
 function dispatchPost(app: Express, auth: RequestHandler) {
   const post = (path: string, run: (body: unknown, signal: AbortSignal) => Promise<unknown>) => {
@@ -44,15 +43,4 @@ export function registerThreadUserDispatchRoutes(app: Express, owner: ReturnType
     await assertRequestAccess({ threads: [input.threadId], runs: [input.runId] }, 'write');
     return owner.dispatch(input, signal);
   });
-}
-
-export function registerExternalUserDispatchRoutes(app: Express, owner: ReturnType<typeof createExternalUserDispatch>, auth: RequestHandler) {
-  const post = dispatchPost(app, auth);
-  post('child/dispatch/external/catalog', (body, signal) => {
-    const input = body as { conversationId?: unknown } | undefined;
-    if (!input || Object.keys(input).some(key => key !== 'conversationId') || typeof input.conversationId !== 'string' || !input.conversationId.trim())
-      throw new Error('Select an external conversation');
-    return owner.catalog(input.conversationId, signal);
-  });
-  post('child/dispatch/external', (body, signal) => owner.dispatch(parseExternalUserDispatch(body), signal));
 }

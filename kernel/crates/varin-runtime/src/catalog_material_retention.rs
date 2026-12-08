@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 pub struct MaterialThreadRetention {
     pub thread_id: String,
     pub root_thread_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material_owner: Option<String>,
     pub release: bool,
 }
 #[derive(Debug, Serialize)]
@@ -237,11 +239,14 @@ impl Catalog {
     ) -> Result<MaterialRetentionRead> {
         let publication = self.content.begin_publication();
         let mut threads = Vec::new();
-        for row in self.db.prepare("SELECT id FROM threads WHERE (?1 IS NULL OR id=?1)")?
-            .query_map([child_id], |row| row.get::<_, String>(0))? {
-            let id = row?;
+        for row in self.db.prepare("SELECT t.id,
+            json_extract(h.body,'$.materialOwner')
+            FROM threads t LEFT JOIN thread_harness_bindings h ON h.thread_id=t.id WHERE (?1 IS NULL OR t.id=?1)")?
+            .query_map([child_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))? {
+            let (id, material_owner) = row?;
             threads.push(MaterialThreadRetention {
                 root_thread_id: scheduling::thread_family(&self.db, &id)?,
+                material_owner,
                 release: drained_threads.contains(&id),
                 thread_id: id,
             });

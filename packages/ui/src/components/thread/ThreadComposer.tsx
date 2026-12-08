@@ -497,9 +497,6 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
         {identityKey && Boolean(markerDraft.directoryImports?.length) && <DirectoryImportCards draftKey={identityKey}
           imports={markerDraft.directoryImports!} locked={Boolean(markerDraft.pendingInput)} preparing={pending} />}
         {external && <ExternalChoiceValidation key={backendIdentity} options={external} />}
-        {external?.delivery && <p className="px-3 pt-1 typography-micro text-muted-foreground" data-external-delivery-mode={external.delivery.mode}>
-          {t(external.delivery.mode === 'steer' ? 'external.sendCurrentTurn' : 'external.sendNextTurn')} · {t('external.nextTurnOptionsHint')}
-        </p>}
 
           <ComposerEditor
             key={identityKey}

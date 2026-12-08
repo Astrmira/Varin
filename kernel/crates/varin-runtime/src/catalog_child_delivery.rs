@@ -381,7 +381,7 @@ impl Catalog {
             {
                 continue;
             }
-            if self.external_child(&wait.subject)?.is_some() { continue; }
+            if wait.kind == "external.child_settled" { continue; }
             let child = self.execution_task(&wait.subject)?;
             self.require_delegated_parent(&run.id, &child.operation_id, &child.execution_id)?;
             if !wait.cancelled && (child.report.is_none() || !child.code_result.settled()) {
@@ -596,7 +596,6 @@ pub fn deliver_waits(catalog: &std::sync::Mutex<Catalog>) -> Result<Vec<String>>
             .map_err(|_| RuntimeError::Invalid("catalog owner failed".into()))
     };
     let mut failure = reconcile_reports(catalog).err();
-    if let Err(error) = super::external_children::deliver_waits(catalog) { failure.get_or_insert(error); }
     let progress = (|| {
         let preparations = lock()?.capture_child_waits()?;
         for preparation in preparations {

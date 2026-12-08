@@ -33,6 +33,11 @@ pub enum InputActivation {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputOrigin {
     UserIngress,
+    UserContinuation {
+        predecessor: String,
+        configuration: Value,
+        activation: super::activation::IngressActivationFact,
+    },
     WorkEvent {
         event_cursor: u64,
         activation: super::activation::IngressActivationFact,
@@ -75,12 +80,21 @@ pub enum InputOrigin {
         command_key: String,
         activation: super::messages::IngressActivationFact,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        configuration: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         edited_intent: Option<Value>,
     },
 }
 impl InputOrigin {
     pub fn is_user_ingress(&self) -> bool {
-        matches!(self, Self::UserIngress)
+        matches!(self, Self::UserIngress | Self::UserContinuation { .. })
+    }
+    pub(super) fn ingress_configuration(&self) -> Option<&Value> {
+        match self {
+            Self::UserContinuation { configuration, .. } => Some(configuration),
+            Self::Message { configuration, .. } => configuration.as_ref(),
+            _ => None,
+        }
     }
     pub(super) fn history_source(&self) -> HistorySource {
         match self {
@@ -123,13 +137,15 @@ impl QueuedInputMetadata {
                 "message records use the read-only message API".into(),
             ));
         }
+        let run_id = self.run_id.or_else(|| match self.origin {
+            InputOrigin::UserContinuation { predecessor, .. } => Some(predecessor),
+            _ => None,
+        }).ok_or_else(|| RuntimeError::Invalid("user input Run is missing".into()))?;
         Ok(QueuedInput {
             id: self.id,
             thread_id: self.thread_id,
             branch_id: self.branch_id,
-            run_id: self
-                .run_id
-                .ok_or_else(|| RuntimeError::Invalid("user input Run is missing".into()))?,
+            run_id,
             mode: self.mode,
             state: self.state,
             revision: self.revision,
@@ -314,6 +330,11 @@ impl Catalog {
         super::inbox::require_unexpired(&tx, &command.key, &command.thread_id, &command.branch_id)?;
         super::threads::require_available(&tx, &command.thread_id)?;
         super::threads::require_public(&tx, &command.thread_id)?;
+        let harness = super::harness_threads::binding(&tx, &command.thread_id)?;
+        if harness.as_ref().is_some_and(|binding| binding.terminal_session_id.is_some())
+        {
+            return Err(RuntimeError::Conflict("Exit the original Agent terminal before sending".into()));
+        }
         super::threads::initialize_title(&tx, &command.thread_id, title.as_deref())?;
         if let Some(expected) = checkpoint {
             let active: Option<String> = tx
@@ -354,7 +375,8 @@ impl Catalog {
         {
             return Err(RuntimeError::Conflict("active Run is closing".into()));
         }
-        if delegated {
+        let queued_continuation = delegated && harness.is_some() && command.mode == InputMode::NextRun;
+        if delegated && !queued_continuation {
             let run = owner
                 .as_ref()
                 .filter(|_| command.mode != InputMode::NextRun)
@@ -396,8 +418,10 @@ impl Catalog {
                 .optional()?;
             body.map(|body| serde_json::from_str(&body)).transpose()?
         };
-        let immediate = owner.is_none();
-        let run_id = if command.mode == InputMode::NextRun || immediate {
+        let immediate = owner.is_none() && !queued_continuation;
+        let run_id = if queued_continuation {
+            predecessor.as_ref().ok_or_else(|| RuntimeError::Conflict("The child has no previous Run".into()))?.id.clone()
+        } else if command.mode == InputMode::NextRun || immediate {
             let desired: Option<super::models::RunModelSelection> = if command
                 .configuration
                 .is_none()
@@ -411,16 +435,13 @@ impl Catalog {
                 .as_ref()
                 .map(|choice| serde_json::to_value(&choice.configuration))
                 .transpose()?;
-            let configuration = command
-                .configuration
-                .clone()
-                .or(inherited_configuration)
-                .or_else(|| predecessor.as_ref().map(|run| run.configuration.clone()))
-                .ok_or_else(|| {
-                    RuntimeError::Invalid(
-                        "an idle branch requires an explicit launch configuration".into(),
-                    )
-                })?;
+            let configuration = if harness.is_some() {
+                command.configuration.clone().unwrap_or_else(|| json!({}))
+            } else {
+                command.configuration.clone().or(inherited_configuration)
+                    .or_else(|| predecessor.as_ref().map(|run| run.configuration.clone()))
+                    .ok_or_else(|| RuntimeError::Invalid("an idle branch requires an explicit launch configuration".into()))?
+            };
             let next = Run {
                 principal_id: super::principals::thread(&tx, &thread)?,
                 id: id(),
@@ -519,8 +540,16 @@ impl Catalog {
             id: input_id.clone(),
             thread_id: command.thread_id.clone(),
             branch_id: command.branch_id.clone(),
-            run_id: Some(run_id.clone()),
-            origin: InputOrigin::UserIngress,
+            run_id: (!queued_continuation).then(|| run_id.clone()),
+            origin: if queued_continuation {
+                InputOrigin::UserContinuation {
+                    predecessor: run_id.clone(),
+                    configuration: command.configuration.clone().unwrap_or_else(|| json!({})),
+                    activation: super::activation::IngressActivationFact::Pending { execution_id: None },
+                }
+            } else {
+                InputOrigin::UserIngress
+            },
             activation: InputActivation::Activating,
             delivered_cursor: None,
             mode: command.mode,
@@ -528,7 +557,7 @@ impl Catalog {
             revision: 1,
             cursor,
         };
-        tx.execute("INSERT INTO input_queue(id,branch_id,run_id,mode,state,cursor,origin,activation,body) VALUES(?1,?2,?3,?4,'queued',?5,'user','activating',?6)",params![input.id,input.branch_id,input.run_id,encode(&input.mode)?.trim_matches('"'),sql_number(cursor)?,encode(&input)?])?;
+        tx.execute("INSERT INTO input_queue(id,branch_id,run_id,mode,state,cursor,origin,activation,body) VALUES(?1,?2,?3,?4,'queued',?5,?6,'activating',?7)",params![input.id,input.branch_id,input.run_id,encode(&input.mode)?.trim_matches('"'),sql_number(cursor)?,if queued_continuation { "user_continuation" } else { "user" },encode(&input)?])?;
         tx.execute(
             "INSERT INTO input_history_content(input_id,body) VALUES(?1,?2)",
             params![input.id, encode(&history_content)?],
@@ -559,6 +588,10 @@ impl Catalog {
             mode: command.mode,
             cursor,
         };
+        if harness.as_ref().is_some_and(|binding| binding.draft) {
+            tx.execute("UPDATE thread_harness_bindings SET body=json_remove(body,'$.draft') WHERE thread_id=?1",
+                [&command.thread_id])?;
+        }
         tx.execute(
             "INSERT INTO commands(id,intent,receipt) VALUES(?1,?2,?3)",
             params![command.key, encoded, encode(&receipt)?],
@@ -579,57 +612,97 @@ impl Catalog {
         expected_run: &str,
     ) -> Result<InputPromotion> {
         let tx = self.db.transaction()?;
-        let mut input: QueuedInputMetadata = record(&tx, "input_queue", id)?;
-        if !input.origin.is_user_ingress() {
-            return Err(RuntimeError::Invalid("only user inputs can be sent from the queue".into()));
-        }
-        super::threads::require_available(&tx, &input.thread_id)?;
-        super::threads::require_public(&tx, &input.thread_id)?;
-        // A delivery or the same promotion may win a retry. Neither requires a
-        // second mutation, even when the response to the first click was lost.
-        if input.state == InputState::Delivered
-            || input.state == InputState::Queued
-                && input.mode != InputMode::NextRun
-                && input.run_id.as_deref() == Some(expected_run)
-        {
-            drop(tx);
-            return Ok(InputPromotion { read: self.capture_queued_input(id)?, accepted: false });
-        }
-        if input.state != InputState::Queued || input.revision != revision {
-            return Err(RuntimeError::Conflict("input has changed or was already cancelled".into()));
-        }
-        let active: Option<String> = tx.query_row(
-            "SELECT active_run FROM branches WHERE id=?1", [&input.branch_id], |row| row.get(0),
-        )?;
-        if active.as_deref() != Some(expected_run) {
-            return Err(RuntimeError::Conflict("the current task has changed".into()));
-        }
-        let current: Run = record(&tx, "runs", expected_run)?;
-        if current.cancel_requested || current.state.terminal() {
-            return Err(RuntimeError::Conflict("the current task is closing".into()));
-        }
-        let successor_id = input.run_id.as_deref()
-            .ok_or_else(|| RuntimeError::Invalid("queued input Run is missing".into()))?;
-        let mut successor: Run = record(&tx, "runs", successor_id)?;
-        if input.mode != InputMode::NextRun || successor.id == current.id
-            || successor.state.terminal() || successor.cancel_requested
-        {
-            return Err(RuntimeError::Conflict("the queued task is closing".into()));
-        }
-        super::policy_switch::close_run_candidate(&tx, &successor.id, successor.revision + 1)?;
-        successor.state = RunState::Cancelled;
-        successor.cancel_requested = true;
-        successor.revision += 1;
-        put(&tx, "runs", &successor.id, &successor)?;
-        input.run_id = Some(current.id.clone());
-        input.mode = InputMode::Interrupt;
-        input.revision += 1;
-        write_input(&tx, &input)?;
-        event(&tx, id, input.revision, "input.promoted", json!({"run_id":current.id,"previous_run_id":successor.id}))?;
+        let promoted = promote_user_input(&tx, id, revision, expected_run)?;
         tx.commit()?;
-        Ok(InputPromotion { read: self.capture_queued_input(id)?, accepted: true })
+        Ok(InputPromotion { read: self.capture_queued_input(id)?, accepted: promoted.is_some() })
     }
 
+    pub fn begin_harness_steer(
+        &mut self,
+        run_id: &str,
+        epoch: u64,
+        input_id: &str,
+        revision: u64,
+        native_id: Option<&str>,
+    ) -> Result<String> {
+        let tx = self.db.transaction()?;
+        let run: Run = record(&tx, "runs", run_id)?;
+        fence(&run, epoch)?;
+        super::harness_threads::require_steering_target(&tx, &run, native_id)?;
+        let input = promote_user_input(&tx, input_id, revision, run_id)?
+            .ok_or_else(|| RuntimeError::Conflict("This input already belongs to a delivery".into()))?;
+        let operation_id = format!("harness:steer:{input_id}");
+        let operation = Operation {
+            id: operation_id.clone(),
+            run_id: run_id.into(),
+            epoch,
+            revision: 1,
+            phase: OperationPhase::Running,
+            outcome: None,
+            effect: Effect::Unknown,
+            cancel_requested: false,
+            lifetime: Lifetime::Call,
+            handed_off: false,
+            executor: Some("harness.steer".into()),
+            execution_owner: None,
+            waiting_on: None,
+            intent: json!({"input_id": input_id}),
+            result: None,
+            host_job: None,
+            resource_source: None,
+            mcp_resource_subscription: None,
+            managed_process: None,
+            external_receipt: None,
+            call_completion: None,
+        };
+        tx.execute(
+            "INSERT INTO operations(id,run_id,body) VALUES(?1,?2,?3)",
+            params![operation_id, run_id, encode(&operation)?],
+        )?;
+        deliver(&tx, &run, &input, &self.message_time)?;
+        event(
+            &tx, &operation_id, operation.revision, "harness.steering_dispatched",
+            json!({"input_id": input_id}),
+        )?;
+        tx.commit()?;
+        Ok(operation_id)
+    }
+
+    pub fn settle_harness_steer(
+        &mut self,
+        run_id: &str,
+        epoch: u64,
+        operation_id: &str,
+        result: HarnessSteerResult,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let run: Run = record(&tx, "runs", run_id)?;
+        fence(&run, epoch)?;
+        let mut operation: Operation = record(&tx, "operations", operation_id)?;
+        if operation.run_id != run_id
+            || operation.epoch != epoch
+            || operation.executor.as_deref() != Some("harness.steer")
+            || operation.phase != OperationPhase::Running
+        {
+            return Err(RuntimeError::Conflict("The harness steer delivery belongs to another execution".into()));
+        }
+        let (outcome, effect, message) = match result {
+            HarnessSteerResult::Accepted => (Outcome::Succeeded, Effect::Confirmed, None),
+            HarnessSteerResult::Rejected { reason } => (Outcome::Failed, Effect::None, Some(reason)),
+            HarnessSteerResult::Unknown { reason } => (Outcome::Indeterminate, Effect::Unknown, Some(reason)),
+        };
+        operation.phase = OperationPhase::Terminal;
+        operation.outcome = Some(outcome);
+        operation.effect = effect;
+        operation.result = Some(OperationResultMetadata::Control {
+            value: json!({"message": message}),
+        });
+        operation.revision += 1;
+        put(&tx, "operations", operation_id, &operation)?;
+        event(&tx, operation_id, operation.revision, "harness.steering_settled", json!({"outcome":outcome}))?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn cancel_input(&mut self, id: &str, revision: u64) -> Result<QueuedInputRead> {
         let tx = self.db.transaction()?;
         let mut input: QueuedInputMetadata = record(&tx, "input_queue", id)?;
@@ -647,10 +720,14 @@ impl Catalog {
                 "input has changed or was already delivered".into(),
             ));
         }
-        input.state = InputState::Cancelled;
-        input.revision += 1;
-        write_input(&tx, &input)?;
-        if input.mode == InputMode::NextRun {
+        if matches!(input.origin, InputOrigin::UserContinuation { .. }) {
+            super::activation::cancel_row(&tx, &mut input)?;
+        } else {
+            input.state = InputState::Cancelled;
+            input.revision += 1;
+            write_input(&tx, &input)?;
+        }
+        if input.mode == InputMode::NextRun && !matches!(input.origin, InputOrigin::UserContinuation { .. }) {
             let mut run: Run = record(
                 &tx,
                 "runs",
@@ -760,6 +837,79 @@ impl Catalog {
         }))
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HarnessSteerResult {
+    Accepted,
+    Rejected { reason: String },
+    Unknown { reason: String },
+}
+
+fn promote_user_input(tx: &Transaction<'_>, id: &str, revision: u64, expected_run: &str) -> Result<Option<QueuedInputMetadata>> {
+    let mut input: QueuedInputMetadata = record(tx, "input_queue", id)?;
+    if !input.origin.is_user_ingress() {
+        return Err(RuntimeError::Invalid("only user inputs can be sent from the queue".into()));
+    }
+    super::threads::require_available(tx, &input.thread_id)?;
+    super::threads::require_public(tx, &input.thread_id)?;
+    // A delivery or the same promotion may win a retry. Neither requires a
+    // second mutation, even when the response to the first click was lost.
+    if input.state == InputState::Delivered
+        || input.state == InputState::Queued
+            && input.mode != InputMode::NextRun
+            && input.run_id.as_deref() == Some(expected_run)
+    {
+        return Ok(None);
+    }
+    if input.state != InputState::Queued || input.revision != revision {
+        return Err(RuntimeError::Conflict("input has changed or was already cancelled".into()));
+    }
+    let active: Option<String> = tx.query_row(
+        "SELECT active_run FROM branches WHERE id=?1", [&input.branch_id], |row| row.get(0),
+    )?;
+    if active.as_deref() != Some(expected_run) {
+        return Err(RuntimeError::Conflict("the current task has changed".into()));
+    }
+    let current: Run = record(tx, "runs", expected_run)?;
+    if current.cancel_requested || current.state.terminal() {
+        return Err(RuntimeError::Conflict("the current task is closing".into()));
+    }
+    if let InputOrigin::UserContinuation { activation, .. } = &input.origin {
+        if !matches!(activation, super::activation::IngressActivationFact::Pending { execution_id: None }) {
+            return Err(RuntimeError::Conflict("the queued continuation already belongs to an execution".into()));
+        }
+        super::activation::set_fact(&mut input, super::activation::IngressActivationFact::Bound {
+            run_id: current.id.clone(),
+            execution_id: None,
+        });
+        input.run_id = Some(current.id.clone());
+        input.mode = InputMode::Interrupt;
+        input.revision += 1;
+        write_input(tx, &input)?;
+        event(tx, id, input.revision, "input.promoted", json!({"run_id":current.id}))?;
+        return Ok(Some(input));
+    }
+    let successor_id = input.run_id.as_deref()
+        .ok_or_else(|| RuntimeError::Invalid("queued input Run is missing".into()))?;
+    let mut successor: Run = record(tx, "runs", successor_id)?;
+    if input.mode != InputMode::NextRun || successor.id == current.id
+        || successor.state.terminal() || successor.cancel_requested
+    {
+        return Err(RuntimeError::Conflict("the queued task is closing".into()));
+    }
+    super::policy_switch::close_run_candidate(tx, &successor.id, successor.revision + 1)?;
+    successor.state = RunState::Cancelled;
+    successor.cancel_requested = true;
+    successor.revision += 1;
+    put(tx, "runs", &successor.id, &successor)?;
+    input.run_id = Some(current.id.clone());
+    input.mode = InputMode::Interrupt;
+    input.revision += 1;
+    write_input(tx, &input)?;
+    event(tx, id, input.revision, "input.promoted", json!({"run_id":current.id,"previous_run_id":successor.id}))?;
+    Ok(Some(input))
+}
+
 pub(super) fn deliver(
     tx: &Transaction<'_>, run: &Run, input: &QueuedInputMetadata, message_time: &crate::message_time::MessageTime,
 ) -> Result<()> {

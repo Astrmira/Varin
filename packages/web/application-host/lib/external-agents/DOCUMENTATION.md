@@ -1,8 +1,8 @@
 # External Agents module
 
 This module connects external coding Agents, including Codex, Claude Code, Pi and ACP-compatible
-programs, to Varin conversations. The Host owns adapters, process connections and source preparation;
-Rust Catalog stores external conversation bindings, inputs and observations. [External Agents](../../../../../docs/external-agents.md)
+programs, to Varin conversations. The Host owns adapters, process connections and source preparation.
+The Rust Catalog stores harness bindings on Threads. Inputs, history, receipts, and resource retirement use the Thread lifecycle. [External Agents](../../../../../docs/external-agents.md)
 
 ## Key files
 
@@ -14,7 +14,7 @@ Rust Catalog stores external conversation bindings, inputs and observations. [Ex
 | Pi and ACP adapters | [pi.ts](pi.ts), [acp.ts](acp.ts), [acp-files.ts](acp-files.ts), [acp-interactions.ts](acp-interactions.ts) |
 | Session scanning and history | [native-sessions.ts](native-sessions.ts), [codex-history.ts](codex-history.ts), [claude-history.ts](claude-history.ts), [pi-history.ts](pi-history.ts), [acp-history.ts](acp-history.ts) |
 | Profiles and executable discovery | [profiles.ts](profiles.ts), [installed-executable.ts](installed-executable.ts), [executor-discovery.ts](executor-discovery.ts) |
-| Sources, attachments and code exchange | [source.ts](source.ts), [attachments.ts](attachments.ts), [code-exchange.ts](code-exchange.ts) |
+| Sources, attachments and code exchange | [thread-attachments.ts](../kernel/thread-attachments.ts), [attachments.ts](attachments.ts), [thread-code-exchange.ts](../kernel/thread-code-exchange.ts) |
 | Managed Host transport | [managed-transport.ts](managed-transport.ts), [managed-capture.ts](managed-capture.ts), [managed-code-exchange.ts](managed-code-exchange.ts) |
 
 ## Ownership and invariants
@@ -24,10 +24,9 @@ source files and native Agent authentication. The coordinator keeps conversation
 Executable detection and launch use the same resolver on the execution Host.
 
 Users can scan saved native sessions, preview and join them, and continue supported sessions in chat
-or a terminal. Native session history and images are projected into the shared conversation UI.
+or a terminal. Native session history and images are written into the Thread for the shared conversation UI.
 Missing source images retain their placeholders. Attachment captures keep a fixed version for delivery.
 The application-client derives tool presentation from the recorded protocol facts for display and export.
 
-The shared composer supports recipient selection, handoff and Bot workflows. External conversation
-notices use the conversation title. ACP file edits use the native file owner and participate in Recovery;
+The shared composer supports recipient selection, handoff and Bot workflows. Thread notices use the conversation title. ACP file edits use the native file owner and participate in Recovery;
 direct CLI or shell changes have the coverage described in [Recovery](../recovery/DOCUMENTATION.md).

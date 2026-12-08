@@ -57,24 +57,3 @@ it('drains the original presentation send on shutdown rather than treating abort
   let stopped = false; const stopping = owner.dispose().then(() => { stopped = true; }); await flush(); expect(stopped).toBe(false);
   release(); await stopping; expect(stopped).toBe(true);
 });
-it('routes committed external attention with fixed text and the original external target', async () => {
-  let onEvent: (event: { stream: string }) => void = () => {};
-  const events: Array<{ cursor: number; kind: string; data: unknown }> = [];
-  const push = vi.fn(async (_payload: unknown) => {});
-  const send = createThreadNotificationDelivery({ readSettings: async () => ({ notifyOnQuestion: false }),
-    desktop: () => false, broadcast: () => {}, webPush: push, mobilePush: push, apns: push });
-  const owner = createThreadNotificationRuntime({ runtime: {
-    status: async () => ({ eventCursor: 2 }), events: async (cursor: number) => events.filter(event => event.cursor > cursor),
-    onEvent: (fn: typeof onEvent) => { onEvent = fn; return () => {}; }, onReady: () => () => {}, onExit: () => () => {},
-  } as never, send, onError: error => { throw error; } });
-  await flush();
-  events.push({ cursor: 3, kind: 'external.changed', data: { conversationId: 'external:child' } },
-    { cursor: 4, kind: 'external.changed', data: { conversationId: 'external:child', notice: { kind: 'question', turnId: 'turn' } } },
-    { cursor: 5, kind: 'external.changed', data: { conversationId: 'external:child', notice: { kind: 'permission', turnId: 'turn', title: 'External code review', text: 'private tool arguments' } } });
-  onEvent({ stream: 'durable' });
-  await flush();
-  expect(push).toHaveBeenCalledTimes(3);
-  expect(push.mock.calls[0]?.[0]).toEqual({ externalConversationId: 'external:child', turnId: 'turn', kind: 'attention', title: 'External code review',
-    body: 'Your approval is needed.', tag: 'external:turn:5', data: { type: 'external_conversation', externalConversationId: 'external:child', url: '/?external=external%3Achild' } });
-  await owner.dispose();
-});

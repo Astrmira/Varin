@@ -265,9 +265,6 @@ fn reference(
                 .into(),
         });
     }
-    if let Some(id) = db.resolve_external_agent(value).map_err(error)? {
-        return Ok(OrganizationObject::External { id });
-    }
     let identity = db.agent_identity(value).map_err(error)?;
     Ok(OrganizationObject::Native {
         id: identity["threadId"]
@@ -290,13 +287,11 @@ fn agent_ref(db: &Catalog, reference: &ConversationRef) -> Result<String, Execut
             .as_str()
             .ok_or_else(|| error("Agent identity missing"))?
             .into()),
-        ConversationRef::External { id } => db.external_agent_reference(id).map_err(error),
     }
 }
 fn conversation(object: &OrganizationObject) -> Result<ConversationRef, ExecutionError> {
     match object {
         OrganizationObject::Native { id } => Ok(ConversationRef::Native { id: id.clone() }),
-        OrganizationObject::External { id } => Ok(ConversationRef::External { id: id.clone() }),
         _ => Err(error("This operation requires a conversation")),
     }
 }
@@ -452,11 +447,6 @@ impl Tools {
             return Err(error(reply.get("reason").and_then(Value::as_str).unwrap_or("Organization Host operation failed"))
                 .with_details(json!({"status":reply["status"],"effect":if matches!(reply["status"].as_str(),Some("unavailable"|"cancelled")|None){"unknown"}else{"none"}})));
         }
-        if action == "external_metadata" && reply["result"]["status"] != "succeeded" {
-            return Err(ExecutionError::new(reply["result"]["code"].as_str().unwrap_or("organization_metadata"),
-                reply["result"]["message"].as_str().unwrap_or("External conversation owner did not complete this operation"))
-                .with_details(json!({"status":reply["result"]["status"],"effect":if reply["result"]["status"]=="unknown" {"unknown"}else{"none"}})));
-        }
         Ok(reply["result"].clone())
     }
     fn list(
@@ -584,10 +574,6 @@ impl Tools {
                     OrganizationObject::Native { id } => {
                         agent_ref(db, &ConversationRef::Native { id: id.clone() })
                             .map(|reference| json!({"kind":"native","ref":reference}))
-                    }
-                    OrganizationObject::External { id } => {
-                        agent_ref(db, &ConversationRef::External { id: id.clone() })
-                            .map(|reference| json!({"kind":"external","ref":reference}))
                     }
                 })
                 .collect::<Result<Vec<_>, ExecutionError>>()?;
@@ -899,38 +885,7 @@ impl Tools {
                     "rename" | "pin" | "archive" | "restore" | "delete" => {
                         let target = conversation(&object)?;
                         let entry = metadata_entry(&observations, &target)?;
-                        if let ConversationRef::External { id } = target {
-                            // The original observation already binds the caller and target.
-                            // The Host metadata owner checks tombstone ownership before its
-                            // receipt lookup. A public-directory availability check here would
-                            // reject retrying a deletion that committed before ToolSettled.
-                            let original_ref = db.external_agent_reference(&id).map_err(error)?;
-                            let mut request = json!({"conversationId":id,"expectedRevision":entry.revision,"key":key});
-                            match action {
-                                "delete" => request["delete"] = json!(true),
-                                "rename" => {
-                                    request["title"] = json!(
-                                        input
-                                            .name
-                                            .ok_or_else(|| error("Conversation name required"))?
-                                    )
-                                }
-                                "pin" => {
-                                    request["pinned"] =
-                                        json!(input.pinned.ok_or_else(|| error("pinned required"))?)
-                                }
-                                "archive" => request["archived"] = json!(true),
-                                "restore" => request["archived"] = json!(false),
-                                _ => unreachable!(),
-                            }
-                            drop(db);
-                            let result =
-                                self.host(context, call, "external_metadata", request, cancel)?;
-                            return Ok(json!({"action":action,"ref":original_ref,"result":result}));
-                        }
-                        let ConversationRef::Native { id } = target else {
-                            unreachable!()
-                        };
+                        let ConversationRef::Native { id } = target;
                         // Resolve current principal/public scope before invoking the original metadata owner.
                         let owner = db.thread_principal(&id).map_err(error)?;
                         if owner.as_deref() != principal && !(owner.is_none() && db.thread_has_host_authority(&run.thread_id).map_err(error)?) {
@@ -1262,7 +1217,3 @@ mod observation_tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "organization_tools_review.rs"]
-mod review;

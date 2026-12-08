@@ -23,7 +23,7 @@ export function registerConversationOrganizationRoutes(app: Express, service: Co
       const result = await withRequestPrincipal(principalId, async () => {
         if (method === 'entry') {
           fields(body, ['conversation']); const ref = object(body.conversation); fields(ref, ['kind', 'id']); text(ref.id);
-          if (ref.kind !== 'native' && ref.kind !== 'external') throw new ConversationOrganizationError('invalid_request', 'Unknown conversation kind');
+          if (ref.kind !== 'native') throw new ConversationOrganizationError('invalid_request', 'Unknown conversation kind');
           return service.entry(principalId, { kind: ref.kind, id: String(ref.id) }, controller.signal);
         }
         if (method === 'read') {
@@ -37,7 +37,7 @@ export function registerConversationOrganizationRoutes(app: Express, service: Co
         for (const raw of body.items) {
           const item = object(raw); fields(item, ['conversation', 'expectedRevision', 'patch']);
           const ref = object(item.conversation); fields(ref, ['kind', 'id']); text(ref.id);
-          if (ref.kind !== 'native' && ref.kind !== 'external') throw new ConversationOrganizationError('invalid_request', 'Unknown conversation kind');
+          if (ref.kind !== 'native') throw new ConversationOrganizationError('invalid_request', 'Unknown conversation kind');
           const identity = JSON.stringify([ref.kind, ref.id]); if (seen.has(identity)) throw new ConversationOrganizationError('invalid_request', 'Duplicate selected conversation'); seen.add(identity);
           if (!Number.isSafeInteger(item.expectedRevision) || Number(item.expectedRevision) < 0) throw new ConversationOrganizationError('invalid_request', 'A valid revision is required');
           const patch = object(item.patch); fields(patch, ['title', 'pinned', 'archived', 'deleted']);

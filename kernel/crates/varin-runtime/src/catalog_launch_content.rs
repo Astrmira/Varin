@@ -1013,7 +1013,7 @@ impl Catalog {
             })
         }).transpose()?;
         Ok(LaunchChangePreparation {
-            child_selection: child.map(|child| child.launch),
+            child_selection: child.and_then(|child| child.launch),
             child_mcp,
             read: self
                 .capture_launch(run_id)?
@@ -1028,7 +1028,7 @@ impl Catalog {
         bindings: Vec<ExtensionToolBinding>,
     ) -> Result<LaunchChangePreparation> {
         Ok(LaunchChangePreparation {
-            child_selection: self.require_child_launch(run_id)?.map(|child| child.launch),
+            child_selection: self.require_child_launch(run_id)?.and_then(|child| child.launch),
             child_mcp: None,
             read: self
                 .capture_launch(run_id)?
@@ -1046,7 +1046,7 @@ impl Catalog {
         target: super::policy_switch::PolicyTarget,
     ) -> Result<LaunchChangePreparation> {
         Ok(LaunchChangePreparation {
-            child_selection: self.require_child_launch(run_id)?.map(|child| child.launch),
+            child_selection: self.require_child_launch(run_id)?.and_then(|child| child.launch),
             child_mcp: None,
             read: self
                 .capture_launch(run_id)?

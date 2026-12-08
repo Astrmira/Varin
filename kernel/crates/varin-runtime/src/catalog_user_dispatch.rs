@@ -283,9 +283,11 @@ impl UserChildDispatchSelection {
             input_ref: p.content.save(&serde_json::to_value(&p.command.input)?)?,
             title,
             configuration_ref: p.content.save(&launch.configuration)?,
-            launch: launch_content::LaunchSelectionMetadata::stage_child_intent(
+            tool_schema_generation: selection.tool_schema_generation,
+            launch: Some(launch_content::LaunchSelectionMetadata::stage_child_intent(
                 &p.content, selection,
-            )?,
+            )?),
+            harness: None,
             handoff: None,
             work_mode: launch.selected_profile.work_mode,
             selected_profile_ref: p

@@ -43,7 +43,7 @@ function Exchange({ api, value, onChanged }: { api: ThreadsAPI; value: ThreadQue
       {value.afterCurrent && <button disabled={busy} type="button" onClick={() => void act('send_now')}><Icon name="arrow-up" className="size-3" />{t('collaboration.queue.sendNow')}</button>}
       <button disabled={busy} type="button" onClick={() => void act('cancel')}>{t('collaboration.queue.withdraw')}</button>
     </div>}
-    {value.state === 'needs_attention' && <button type="button" className="mt-2 typography-micro text-primary" disabled={busy} onClick={() => void act('retry')}>{t('chat.family.retry')}</button>}
+    {value.state === 'needs_attention' && <button type="button" className="mt-2 typography-micro text-primary" disabled={busy} onClick={() => void act('retry')}>{t(value.inspectOriginal ? 'external.harnessReviewAction' : 'chat.family.retry')}</button>}
     {error && <p role="alert" className="mt-2 typography-micro text-destructive">{error}</p>}
   </Collapsible>;
 }

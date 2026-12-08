@@ -44,9 +44,10 @@ beforeEach(() => {
   container = window.document.getElementById('root')! as unknown as HTMLElement;
   root = createRoot(container);
   runtime.host = 1;
-  useThreadStore.setState({ selectedIdentity: null, selectedDraftKey: null });
+  useThreadStore.setState({ selectedIdentity: null, selectedDraftKey: 'default' });
   useThreadDraftStore.setState({ drafts: {} });
-  useExternalAgentStore.setState({ host: 1, selectedId: 'one', snapshots: {} });
+  useThreadDraftStore.getState().patch('default', { harnessId: 'acp', externalConversationId: 'one', externalConversationHost: 1 });
+  useExternalAgentStore.setState({ host: 1, snapshots: {} });
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.unstubAllGlobals(); });
 const receipt = (id: string, input: number, scope: 'turn' | 'conversation' = 'turn'): ExternalTurn => ({
@@ -99,7 +100,7 @@ it('rejects stale and wrong-Host snapshots, hides on navigation and preserves a 
   await publish(snapshot('one', 2, 900));
   await publish(snapshot('one', 4, 900), 0);
   expect(container.textContent).toContain('0.0%');
-  await act(async () => useExternalAgentStore.setState({ selectedId: 'two' }));
+  await act(async () => useThreadDraftStore.getState().patch('default', { externalConversationId: 'two' }));
   expect(container.querySelector('button')).toBeNull();
   await publish(snapshot('two', 1, 500));
   expect(container.textContent).toContain('50.0%');

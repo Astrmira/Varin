@@ -6,7 +6,6 @@ const file: Attachment = { ref: 'attachment:fixed', filename: 'data.csv', mimeTy
 const conversation = { id: 'external:one' };
 function fixture() {
   const owner: ExternalAttachmentOwner = {
-    prepareExternal: vi.fn(), uploadExternal: vi.fn(), releaseExternal: vi.fn(),
     externalPath: vi.fn(async () => ({ path: '/retained/data.csv', kernelEpoch: 'current' })),
     readExternal: vi.fn(async () => ({ attachment: file, stream: (async function* () { yield Buffer.from('data'); })() })),
   };

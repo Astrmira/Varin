@@ -1,14 +1,12 @@
 import { createHash } from 'node:crypto';
-import { ConversationOrganizationError, ExternalAgentError, freezeProjectSourceSelection, projectContainsPath, type ConversationOrganizationCommand, type ConversationOrganizationQuery, type ConversationOrganizationMetadataItem, type ConversationOrganizationMetadataResult, type ProjectEntry } from '@varin/application-client';
+import { ConversationOrganizationError, freezeProjectSourceSelection, type ConversationOrganizationCommand, type ConversationOrganizationQuery, type ConversationOrganizationMetadataItem, type ConversationOrganizationMetadataResult, type ProjectEntry } from '@varin/application-client';
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import type { ThreadAdapter } from '../kernel/thread-adapter.js';
-import type { ExternalAgentsService } from '../external-agents/service.js';
 import { KernelClientError, KernelRequestError } from '../kernel/kernel-error.js';
 
 export interface ConversationOrganizationDependencies {
   runtime: AgentRuntimeClient;
   threads: Pick<ThreadAdapter, 'update' | 'delete'>;
-  external: Pick<ExternalAgentsService, 'list' | 'inspect' | 'update'>;
   readSettings(): Promise<{ projects?: unknown }>;
 }
 /** No mirrored directory or receipt store: all navigation commits are Catalog commands. */
@@ -40,34 +38,14 @@ export class ConversationOrganizationService {
     if (current.initialized) return current;
     // Only a successfully read, structurally valid generation can initialize the Catalog.
     const projects = searchProjects ?? await this.projects();
-    const [threads, external] = await Promise.all([
-      this.deps.runtime.threadCatalog({ archived: 'include', principalId }, signal), this.deps.external.list(signal),
-    ]);
+    const threads = await this.deps.runtime.threadCatalog({ archived: 'include', principalId }, signal);
     const known = new Set(projects.map(project => project.id));
     const positions = threads.filter(thread => (thread.principal_id ?? null) === null || thread.principal_id === principalId).map(thread => {
       const ids = [...new Set(thread.observer_project_ids.filter((id): id is string => id !== null && known.has(id)))];
       return { conversation: { kind: 'native' as const, id: thread.thread_id }, projectId: ids.length === 1 ? ids[0]! : null };
     });
-    const externalPositions = external.filter(value => !value.deleted && (value.principalId ?? null) === principalId).map(value => {
-      const source = value.executionSource ?? value.nativeWorkspace;
-      const owner = source?.resource_owner ?? { kind: 'local' as const };
-      const workspace = source?.workspace_id ?? value.workspaceId;
-      const sameOwner = projects.filter(project => {
-        const candidate = project.source?.resourceOwner ?? { kind: 'local' as const };
-        return candidate.kind === owner.kind && (candidate.kind === 'local' ||
-          (owner.kind === 'managed_host' && candidate.hostId === owner.hostId &&
-            candidate.connectionId === owner.connectionId && candidate.endpointIdentity === owner.endpointIdentity));
-      });
-      // A typed source's logical workspace survives mount/cwd changes. Never infer
-      // its owner from a path, or fall back after a declared identity no longer matches.
-      const identified = workspace ? sameOwner.filter(project => project.source?.workspaceId === workspace ||
-        (project.versionedWorkspace?.state === 'ready' && project.versionedWorkspace.workspaceId === workspace)) : [];
-      const matches = source || identified.length ? identified : sameOwner.filter(project =>
-        (!workspace || !project.source) && projectContainsPath(project, value.cwd));
-      return { conversation: { kind: 'external' as const, id: value.id }, projectId: matches.length === 1 ? matches[0]!.id : null };
-    });
     signal?.throwIfAborted();
-    await this.deps.runtime.organizationInitialize(principalId, { key: 'visible-project-generation', projects: projects.map(({ id }) => ({ id })), positions: [...positions, ...externalPositions] }, signal);
+    await this.deps.runtime.organizationInitialize(principalId, { key: 'visible-project-generation', projects: projects.map(({ id }) => ({ id })), positions }, signal);
     return this.deps.runtime.organizationRead(principalId, ownerQuery, signal);
   }
   async creationDefaults(principalId: string | null, threadId: string, placement: import('@varin/application-client').ConversationOrganizationPlacement): Promise<import('@varin/application-client').ConversationCreationDefaults | null> {
@@ -137,24 +115,21 @@ export class ConversationOrganizationService {
       signal?.throwIfAborted();
       try {
         const ref = item.conversation;
-        const owner = ref.kind === 'native' ? (await this.deps.runtime.thread(ref.id, signal)).principal_id
-          : (await this.deps.external.inspect(ref.id, signal)).principalId;
+        const owner = (await this.deps.runtime.thread(ref.id, signal)).principal_id;
         if ((owner ?? null) !== principalId) {
-          const publicNative = ref.kind === 'native' && owner === null;
+          const publicNative = owner === null;
           if (!publicNative || !await this.deps.runtime.principalCanUseHostResources?.(principalId)) throw new ConversationOrganizationError('forbidden', 'Conversation changes require its original user or the Host owner for public work', 403);
         }
         const receiptKey = `organization:${createHash('sha256').update(JSON.stringify([key, ref.kind, ref.id])).digest('hex')}`;
         const { deleted: _deleted, ...metadataPatch } = item.patch;
-        const result = ref.kind === 'external'
-          ? await this.deps.external.update(ref.id, item.expectedRevision, item.patch, receiptKey)
-          : item.patch.deleted
+        const result = item.patch.deleted
             ? await this.deps.threads.delete({ runtime: 'agent', threadId: ref.id, key: receiptKey, expectedRevision: item.expectedRevision })
             : await this.deps.threads.update({ runtime: 'agent', threadId: ref.id, key: receiptKey, expectedRevision: item.expectedRevision, ...metadataPatch });
         results.push({ conversation: ref, status: 'succeeded', result });
       } catch (error) {
         const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : 'unknown_outcome';
         const message = error instanceof Error ? error.message : String(error);
-        const known = error instanceof ConversationOrganizationError || error instanceof ExternalAgentError || error instanceof KernelClientError && (!(error instanceof KernelRequestError) || error.settlement === 'response');
+        const known = error instanceof ConversationOrganizationError || error instanceof KernelClientError && (!(error instanceof KernelRequestError) || error.settlement === 'response');
         const status = /conflict/.test(code) || /^(?:operation error: )?conflict:/.test(message) ? 'conflict' : /busy|turn_active/.test(code) ? 'busy' : known ? 'failed' : 'unknown';
         results.push({ conversation: item.conversation, status, code, message });
       }

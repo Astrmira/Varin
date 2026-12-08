@@ -14,13 +14,12 @@ import {createThreadSourcePreparer} from './thread-sources.js';
 import {createThreadResourceScope,type ThreadResourceScopeOwners} from './thread-resource-scope.js';
 import {createSourceQueryService} from './source-query-service.js';
 import {createManagedCodeExchangeService} from './managed-code-exchange.js';
+import {createManagedChildSourceService} from './managed-source-collaboration.js';
 import {IntegrationCoordinator} from '../workspace/working-state/integration-coordinator.js';
 import {createManagedSourceService} from '../resource-nodes/managed-source-service.js';
 import {createManagedRemoteTargetRegistry} from '../resource-nodes/managed-remote-client.js';
 import {registerManagedRemoteRoutes} from '../resource-nodes/managed-remote-routes.js';
-import {createManagedExternalChildSourceOwner} from '../external-agents/managed-child-source.js';
 import {createManagedExternalProjectSourceOwner} from '../external-agents/managed-project-source.js';
-import {createExternalSourceOwner} from '../external-agents/source.js';
 import {ExternalAgentsService} from '../external-agents/service.js';
 import {createKernelProcessService} from './process-service.js';
 import type {KernelClient} from './kernel-client.js';
@@ -50,7 +49,7 @@ export async function remoteExternalReviewTarget(root:string, options: {coordina
       return {hostId:view.hostId,rootId:view.rootId,canonicalRoot:view.path};}};
   const resources=createThreadResourceScope(resourceOwners);
   const capture={documents,prepareResources:resources.prepareSourceCapture,inspectInventory:async()=>({kind:'directory' as const})};
-  const sourceOwner=createExternalSourceOwner({kernel,storage,capture});
+  const childSource=createManagedChildSourceService({storage,capture});
   const query=createSourceQueryService({kernel,storage,documents,validateLiveSource:live.validate,resourceOwners});
   const exchange=createManagedCodeExchangeService({kernel,storage,documents,recovery:native.engine,metadataReader:native.recovery,
     coordinator:new IntegrationCoordinator({workingStates})});
@@ -70,10 +69,10 @@ if(m.method==='turn/start'){reply({turn:{id:'target-turn'}});writeFileSync('exte
     prepareSource:createThreadSourcePreparer({documents,workingStates,liveSources:live,nativeWorkspaces,inspectInventory:capture.inspectInventory,
       prepareResources:resources.prepareSourceCapture,sourceTools:mode=>kernel.agentRuntimeRequest('runtime.source.tools',{mode})}),
     externalSettings:signal=>external.settings(signal),externalLaunch:(id,harness,session,signal)=>external.managedLaunch(id,harness,session,signal),
-    externalChildSource:createManagedExternalChildSourceOwner({kernel,hostId,sources:sourceOwner}),
     externalProjectSource:createManagedExternalProjectSourceOwner({kernel,storage,hostId}),
     serviceOperation:async(scope,operation,signal)=>{operations.push(operation.kind);
-      return ['code_capture','code_apply','external_code_apply','code_release'].includes(operation.kind)?exchange(scope,operation,signal):query(scope,operation,signal);}});
+      if (operation.kind.startsWith('child_')) return childSource(scope,operation,signal);
+      return ['code_capture','code_apply','external_code_inspect','code_release'].includes(operation.kind)?exchange(scope,operation,signal):query(scope,operation,signal);}});
   const app=express();registerCommonRequestMiddleware(app,{express});registerManagedRemoteRoutes(app,{service:{hostId,sources:()=>source,
     identity:async()=>({protocolVersion:1,hostId,capabilities:['sources'],machine:{machineId:'managed:'+hostId,kind:'managed-remote',state:'available'}})} as never,
     resolveAuthContext:async()=>({type:'client',clientId:'paired-parent',client:{capabilities:['filesystem:read','filesystem:write',...(options.allowDelete?['filesystem:delete']:[]),'terminal:use','process:control','logs:read']}} as never)});

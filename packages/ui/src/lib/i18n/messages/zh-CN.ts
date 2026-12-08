@@ -4906,6 +4906,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.children.filesPublished": "文件结果已发布",
   "chat.children.noChanges": "没有文件变更",
   "chat.children.filesUnavailable": "文件结果不可用",
+  "chat.children.baselineMissing": "缺少原工作区基线，无法取回文件或对比变更。",
   "chat.children.previousExecutions": "此前执行",
   "chat.script.run": "执行脚本",
   "chat.script.open": "准备脚本环境",

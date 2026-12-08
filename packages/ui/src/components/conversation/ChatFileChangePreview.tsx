@@ -155,7 +155,8 @@ export function ChatFileChangePreview(props: FilePreviewProps) {
   const inRail = React.useContext(WorkRail);
   const expand = useUIStore(state => state.showExpandedEditTools);
   const busy = phase === 'generating' || phase === 'applying';
-  const status = phase === 'failed' || phase === 'partial' ? 'error' : busy ? 'running' : 'success';
+  const status = phase === 'waiting' ? 'waiting'
+    : phase === 'failed' || phase === 'partial' ? 'error' : busy ? 'running' : 'success';
   const path = file.path.replace(/\\/g, '/');
   const name = path.split('/').at(-1) || t('chat.fileChange.pendingPath');
   const directory = path.slice(0, Math.max(0, path.length - name.length)).replace(/\/$/, '');

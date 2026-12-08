@@ -472,7 +472,12 @@ fn dispatch_read(
         }
         "runtime.launch.list" => {
             let _: KernelEmptyParams = serde_json::from_value(params)?;
-            Ok(launch_recovery(&*live_runtime(runtime)?, catalog.capture_pending_launches(true)?))
+            let mut launches = launch_recovery(&*live_runtime(runtime)?, catalog.capture_pending_launches(true)?);
+            if let Value::Array(entries) = &mut launches {
+                entries.extend(catalog.pending_harness_launches().map_err(domain)?.into_iter()
+                    .map(|run_id| json!({"kind":"harness","runId":run_id})));
+            }
+            Ok(launches)
         }
         "runtime.history.page" => {
             let p: HistoryPageParams = serde_json::from_value(params)?;

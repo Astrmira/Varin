@@ -12,6 +12,7 @@ fn recent_directory_orders_across_containers_and_keeps_manual_cursors_independen
     let db = raw(&fixture);
     for (id, updated, pinned, principal) in [
         ("pinned", 10, true, "alice"),
+        ("latest-external", 40, false, "alice"),
         ("latest-native", 30, false, "alice"),
         ("older-native", 20, false, "alice"),
         ("another-user", 100, true, "bob"),
@@ -21,7 +22,6 @@ fn recent_directory_orders_across_containers_and_keeps_manual_cursors_independen
         db.execute("INSERT INTO branches(id,thread_id) VALUES(?1,?2)", rusqlite::params![branch, id]).unwrap();
         db.execute("INSERT INTO thread_creations(thread_id,initial_branch_id,kind) VALUES(?1,?2,'conversation')", rusqlite::params![id, branch]).unwrap();
     }
-    db.execute("INSERT INTO external_conversations(id,body) VALUES('latest-external',?1)", [json!({"id":"latest-external","title":"External","principalId":"alice","revision":1,"updatedAt":40,"nativeHistoryBefore":null}).to_string()]).unwrap();
     db.execute("INSERT INTO organization_positions(scope,kind,id,container_id,sort_order,revision,is_explicit) VALUES(?1,'native','latest-native','first-category',0,1,1)", [serde_json::to_string(&Some("alice")).unwrap()]).unwrap();
     let query = OrganizationQuery { page_nodes: true, kind: Some("conversations".into()), sort: Some("recent".into()), limit: Some(2), ..Default::default() };
     let first = catalog.organization_snapshot(Some("alice"), query.clone()).unwrap();
@@ -66,7 +66,6 @@ fn siblings(c: &Catalog) -> Vec<OrganizationObject> {
                     c.position.order,
                     match c.conversation {
                         ConversationRef::Native { id } => OrganizationObject::Native { id },
-                        ConversationRef::External { id } => OrganizationObject::External { id },
                     },
                 )
             }),
@@ -157,9 +156,7 @@ fn move_command(
                                 OrganizationObject::Native { id } => {
                                     ConversationRef::Native { id: id.clone() }
                                 }
-                                OrganizationObject::External { id } => {
-                                    ConversationRef::External { id: id.clone() }
-                                }
+
                                 _ => unreachable!(),
                             },
                         )
@@ -925,62 +922,6 @@ fn real_nested_dispatch_inherits_until_an_explicit_move_without_rewriting_execut
         "thread:parent"
     );
 }
-fn external(c: &mut Catalog, value: serde_json::Value) -> serde_json::Value {
-    let command = serde_json::from_value(value).unwrap();
-    let prepared = c.prepare_external(command).load().unwrap();
-    c.execute_external(prepared).unwrap().load().unwrap()
-}
-#[test]
-fn external_product_position_is_typed_and_delete_receipt_survives_tombstone() {
-    let f = Fixture::new();
-    let mut c = f.open();
-    group(&mut c, "a", None);
-    c.create_thread_with_principal("same-id", "native-main", Some("alice"))
-        .unwrap();
-    external(
-        &mut c,
-        json!({"action":"create","id":"same-id","key":"external-create","configurationId":"codex","harness":"codex","title":"External","cwd":"/original","principalId":"alice","organization":{"containerId":"a"}}),
-    );
-    external(&mut c, json!({"action":"admit","id":"same-id","key":"first-message","input":{"text":"Project work"}}));
-    let snapshot = snap(&c);
-    assert_eq!(snapshot.conversations.len(), 2);
-    let entry = c
-        .organization_conversation(
-            Some("alice"),
-            &ConversationRef::External {
-                id: "same-id".into(),
-            },
-        )
-        .unwrap();
-    assert_eq!(entry.position.container_id.as_deref(), Some("a"));
-    let command = move_command(
-        &c,
-        "external-move",
-        vec![OrganizationObject::External {
-            id: "same-id".into(),
-        }],
-        None,
-    );
-    c.organization_command(Some("alice"), command).unwrap();
-    assert_eq!(
-        external(&mut c, json!({"action":"inspect","id":"same-id"}))["cwd"],
-        "/original"
-    );
-    let update = json!({"action":"update","id":"same-id","key":"delete","expectedRevision":entry.revision,"deleted":true});
-    let deleted = external(&mut c, update.clone());
-    assert_eq!(deleted["deleted"], true);
-    assert_eq!(external(&mut c, update.clone()), deleted);
-    assert_eq!(
-        external(&mut c, json!({"action":"update_receipt","command":update})),
-        deleted
-    );
-    assert_eq!(
-        external(&mut c, json!({"action":"inspect","id":"same-id"}))["principalId"],
-        "alice"
-    );
-    assert_eq!(snap(&c).conversations.len(), 1);
-}
-
 #[test]
 fn restoring_inherited_subtask_keeps_monotonic_revision_and_does_not_overwrite_later_moves() {
     let mut f = child_fixture::Fixture::new();
@@ -1269,30 +1210,6 @@ fn trusted_creation_source_descriptor_is_frozen_with_original_placement_and_iden
         Some(defaults)
     );
 }
-#[test]
-fn external_receipt_read_rejects_changed_intent_and_non_metadata_commands() {
-    let f = Fixture::new();
-    let mut c = f.open();
-    external(
-        &mut c,
-        json!({"action":"create","id":"external","key":"create","configurationId":"codex","harness":"codex","title":"External","cwd":"/original","principalId":"alice"}),
-    );
-    external(
-        &mut c,
-        json!({"action":"update","id":"external","key":"pin","expectedRevision":1,"pinned":true}),
-    );
-    for command in [
-        json!({"action":"update","id":"external","key":"pin","expectedRevision":1,"pinned":false}),
-        json!({"action":"update","id":"external","expectedRevision":1,"pinned":true}),
-        json!({"action":"inspect","id":"external"}),
-    ] {
-        let parsed =
-            serde_json::from_value(json!({"action":"update_receipt","command":command})).unwrap();
-        let prepared = c.prepare_external(parsed).load().unwrap();
-        assert!(c.execute_external(prepared).is_err());
-    }
-}
-
 #[test]
 fn navigation_default_project_is_frozen_without_rewriting_the_original_dispatch_call() {
     use varin_runtime::execution::ToolCall;
@@ -2179,13 +2096,11 @@ fn actual_external_dispatch_explicit_project_and_original_receipt_share_admissio
     let mut input=f.input.clone();input.preset=Some("external".into());input.tools=None;input.work_mode=Some(ChildWorkMode::Shared);
     let context=f.admit_policy_call(ToolCall{call_id:"external-project".into(),name:"dispatch".into(),schema_version:"1".into(),arguments:serde_json::to_value(&input).unwrap()});
     let selected=f.db.capture_child_dispatch_invocation(&context).unwrap().load().unwrap();let preset=selected.external_preset(&input).unwrap().unwrap();
-    let prepared=f.db.prepare_external_child(&context,&input,&selected,&preset,None).unwrap().load().unwrap();let child=f.db.accept_external_child(prepared).unwrap();
-    let command=serde_json::from_value(json!({"action":"create","id":child.conversation_id,"key":"external-conversation","configurationId":"codex","harness":"codex","title":"External worker","cwd":"/registered/project-B",
-        "parent":{"threadId":child.parent_thread_id,"branchId":child.parent_branch_id,"operationId":child.operation_id}})).unwrap();let prepared=f.db.prepare_external(command).load().unwrap();f.db.execute_external(prepared).unwrap().load().unwrap();
-    let reference=ConversationRef::External{id:child.conversation_id.clone()};
+    let prepared=f.db.prepare_harness_child(&context,&input,&selected,&preset,None).unwrap().load_harness().unwrap();let child=f.db.accept_child_references(prepared).unwrap();
+    let reference=ConversationRef::Native{id:child.child_thread_id.clone()};
     assert_eq!(f.db.organization_conversation(None,&reference).unwrap().position.container_id,Some(project.id.clone()));
     dissolve_public(&mut f.db,&project.id,"external-project-dissolved");
-    let prepared=f.db.prepare_external_child(&context,&input,&selected,&preset,None).unwrap().load().unwrap();let replay=f.db.accept_external_child(prepared).unwrap();
-    assert_eq!(replay.conversation_id,child.conversation_id);assert_eq!(replay.operation_id,child.operation_id);
+    let prepared=f.db.prepare_harness_child(&context,&input,&selected,&preset,None).unwrap().load_harness().unwrap();let replay=f.db.accept_child_references(prepared).unwrap();
+    assert_eq!(replay.child_thread_id,child.child_thread_id);assert_eq!(replay.operation_id,child.operation_id);
     assert_eq!(f.db.organization_conversation(None,&reference).unwrap().position.container_id,None);
 }

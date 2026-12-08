@@ -13,6 +13,7 @@ import { HostServiceBindingError, HostBindingRestoreError, type ApplicationExten
   type HostServiceBinding, type HostServiceOwnerIdentity } from '@varin/extension-host';
 import { waitWithSignal } from '../cancellation.js';
 import type { DriverArtifact, DriverBinding, DriverRunInput, DriverRunOutcome } from './protocol.generated.js';
+import type { HarnessRunExecutor, HarnessRunInput } from '../external-agents/thread-owner.js';
 import { withRunDriverInvocation } from './run-driver-invocation.js';
 
 export interface AgentDriverLease {
@@ -157,10 +158,14 @@ export class AgentDriverBridge {
   readonly #owners = new Map<string, DriverOwner>();
   // A new kernel epoch does not make an old trusted Host callback disappear.
   readonly #draining = new Map<string, Set<DriverOwner>>();
+  readonly #harnessCalls = new Map<string, DriverCall>();
+  #harnessExecutor?: HarnessRunExecutor;
   constructor(private readonly currentEpoch: () => string | null,
     private readonly send: (frame: PrivateDriverFrame) => Promise<void>,
     private readonly cancelRun: (runId: string) => Promise<unknown>,
     private readonly transportFailed: () => void) {}
+
+  setHarnessExecutor(execute: HarnessRunExecutor): void { this.#harnessExecutor = execute; }
 
   register(runId: string, lease: AgentDriverLease): DriverBinding {
     const epoch = this.currentEpoch();
@@ -187,6 +192,7 @@ export class AgentDriverBridge {
   /** Logical terminal admission can precede the actual original callback/RPC exit. */
   isInvoking(runId: string): boolean {
     return Boolean(this.#owners.get(runId)?.active.size)
+      || this.#harnessCalls.has(runId)
       || [...(this.#draining.get(runId) ?? [])].some(owner => owner.active.size > 0);
   }
   private retire(owner: DriverOwner): void {
@@ -201,7 +207,10 @@ export class AgentDriverBridge {
     } else owner.lease.release();
   }
   release(runId: string): void { const owner = this.#owners.get(runId); if (owner) this.retire(owner); }
-  close(): void { for (const owner of this.#owners.values()) this.retire(owner); }
+  close(): void {
+    for (const owner of this.#owners.values()) this.retire(owner);
+    for (const call of this.#harnessCalls.values()) call.abort.abort(new Error('Original Kernel session closed'));
+  }
 
   consume(value: unknown): boolean {
     if (!record(value) || !this.frameKinds.some(kind => value.kind === kind)) return false;
@@ -210,7 +219,7 @@ export class AgentDriverBridge {
     if (value.kind === 'agent-driver-release') { this.release(value.runId); return true; }
     if (typeof value.id !== 'string' || !value.id || typeof value.instanceId !== 'string' || !value.instanceId) return true;
     if (value.kind === 'agent-driver-cancel') {
-      const active = owner?.active.get(value.id);
+      const active = owner?.active.get(value.id) ?? this.#harnessCalls.get(value.runId);
       if (active?.instanceId === value.instanceId) active.abort.abort(new Error('Run cancellation requested'));
       return true;
     }
@@ -220,6 +229,23 @@ export class AgentDriverBridge {
       void this.send({ v: 1, kind: 'agent-driver-response', kernelEpoch, id, instanceId, ...result })
         .catch(() => { if (this.currentEpoch() === kernelEpoch) this.transportFailed(); });
     };
+    if (value.reference === 'varin:harness') {
+      const input = value.input;
+      const execute = this.#harnessExecutor;
+      const original = this.#harnessCalls.get(runId);
+      if (original?.instanceId === instanceId) return true;
+      if (!execute || original || owner || !record(input) || input.runId !== runId || input.epoch !== value.generation) {
+        respond({ ok: false, error: { code: 'harness_driver_unavailable', message: 'The original harness driver is unavailable' } });
+        return true;
+      }
+      const abort = new AbortController();
+      this.#harnessCalls.set(runId, { abort, instanceId });
+      void Promise.resolve().then(() => execute(input as unknown as HarnessRunInput, instanceId, abort.signal)).then(
+        outcome => respond({ ok: true, outcome }),
+        () => respond({ ok: false, error: { code: 'harness_driver_failed', message: 'The original harness callback ended without a result' } }),
+      ).finally(() => { this.#harnessCalls.delete(runId); });
+      return true;
+    }
     if (!owner || owner.epoch !== kernelEpoch || owner.retired || value.reference !== owner.lease.binding.reference) {
       respond({ ok: false, error: { code: 'run_driver_owner_unavailable', message: 'The original Run driver owner is unavailable' } }); return true;
     }

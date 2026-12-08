@@ -56,7 +56,7 @@ export function toolSubject(call: Pick<ChatToolCall, 'name' | 'arguments'>, data
     case 'todo': {
       const items = list(args.items).map(toolRecord);
       const step = items.find(item => item.status === 'in_progress') ?? items.find(item => item.status === 'pending') ?? items[0];
-      return toolText(step?.text) || action;
+      return toolText(step?.text) || toolText(args.explanation) || action;
     }
     case 'memory': return subjectJoin(['save', 'delete'].includes(toolText(args.action)) ? '' : action,
       toolText(args.query) || toolText(args.content) || toolText(toolRecord(data.item).content) || toolText(args.id), toolValueLabel(args.scope, t));

@@ -11,13 +11,11 @@ vi.mock('@/lib/agent-runtime/threadNavigation', () => ({ startThreadFromNavigati
 vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => ({ threads: {} }) }));
 vi.mock('@/hooks/useSelectedThreadWorkspace', () => ({ useSelectedThreadWorkspace: () => ({ directory: '/repo' }) }));
-vi.mock('@/stores/useExternalAgentStore', () => ({ useExternalAgentStore: (select: (state: { selectedId: null }) => unknown) => select({ selectedId: null }) }));
 const scene = vi.hoisted(() => ({ failure: false }));
 vi.mock('@/components/thread/ThreadConversation', () => ({ ThreadConversation: () => {
   if (scene.failure) throw new Error('Original conversation render failed');
   return <p>Conversation</p>;
 } }));
-vi.mock('@/components/thread/ExternalConversation', () => ({ ExternalConversationView: () => <p>External conversation</p> }));
 vi.mock('@/components/thread/ThreadDraftConversation', () => ({ ThreadDraftConversation: () => <p>Draft</p> }));
 vi.mock('@/components/ui/button', () => ({ Button: ({ children, ...props }: React.ComponentProps<'button'>) => <button {...props}>{children}</button> }));
 

@@ -1386,30 +1386,33 @@ fn overview_keeps_parallel_accepted_jobs_after_a_later_completed_read() {
 }
 
 #[test]
-fn external_directory_pages_use_real_owners_without_opening_item_bodies() {
+fn harness_directory_pages_use_thread_metadata_without_opening_item_bodies() {
     let mut f=Fixture::new_in_bot("directory-bot");
-    let external=|db:&mut Catalog,value:serde_json::Value| {
-        let command=serde_json::from_value(value).unwrap();
-        let prepared=db.prepare_external(command).load().unwrap();
-        db.execute_external(prepared).unwrap().load().unwrap()
-    };
     for id in ["external-one","external-two"] {
-        external(&mut f.db,json!({"action":"create","id":id,"key":id,"configurationId":"codex","harness":"codex","title":format!("External {id}"),"cwd":"/workspace"}));
-        let turn=external(&mut f.db,json!({"action":"admit","id":id,"key":format!("turn-{id}"),"input":{"text":"original input"}}));
-        external(&mut f.db,json!({"action":"item","id":id,"turnId":turn["id"],"itemId":"large-result","content":{"kind":"assistant","text":"body".repeat(10000)}}));
+        let input = serde_json::from_value(json!({
+            "threadId":id, "branchId":format!("{id}:main"), "title":format!("External {id}"),
+            "binding":{"configurationId":"codex","profileId":"codex","harness":"codex","cwd":"/workspace",
+                "session":{"namespace":"fixture","sessionId":id}},
+            "turns":[{"nativeId":format!("turn-{id}"),"state":"completed","configuration":{},"entries":[
+                {"kind":"assistant","item_id":"large-result","text":"body".repeat(10000)}
+            ]}]
+        })).unwrap();
+        let prepared = f.db.prepare_harness_import(input).load().unwrap();
+        f.db.import_harness_thread(prepared).unwrap();
     }
     let options=FamilyListQuery{scope:Some("all".into()),query:Some("External".into()),limit:Some(1),..Default::default()};
     let first=f.db.capture_family_read("thread:parent",None,None).unwrap().directory_page(false,options.clone(),&||false).unwrap();
     assert_eq!(first.members.len(),1);assert!(first.members[0].branches.is_empty());assert!(first.members[0].task.is_none());
     let raw=rusqlite::Connection::open(f.root.join("conversation.sqlite")).unwrap();
-    let bodies:Vec<String>=raw.prepare("SELECT body FROM external_items").unwrap().query_map([],|row|row.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
-    for body in bodies {let value:serde_json::Value=serde_json::from_str(&body).unwrap();let path=varin_runtime::content::object_path(&f.root.join("content"),value["content_object"].as_str().unwrap()).unwrap();std::fs::write(path,b"unavailable body").unwrap();}
+    let bodies:Vec<String>=raw.prepare("SELECT json_extract(body,'$.content.content_object') FROM history WHERE thread_id IN ('external-one','external-two')").unwrap().query_map([],|row|row.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
+    assert_eq!(bodies.len(), 2);
+    for object in bodies {let path=varin_runtime::content::object_path(&f.root.join("content"),&object).unwrap();std::fs::write(path,b"unavailable body").unwrap();}
     drop(raw);
     let second=f.db.capture_family_read("thread:parent",None,None).unwrap().directory_page(false,FamilyListQuery{cursor:first.next_cursor.clone(),..options},&||false).unwrap();
     assert_eq!(second.members.len(),1);assert_ne!(first.members[0].thread_id,second.members[0].thread_id);assert!(second.next_cursor.is_none());
     f.db.create_thread("unrelated-owner","unrelated-branch").unwrap();
     let accessible=f.db.capture_family_read("unrelated-owner",None,None).unwrap().directory_page(false,FamilyListQuery{scope:Some("all".into()),..Default::default()},&||false).unwrap();
-    assert_eq!(accessible.members.iter().filter(|member|member.backend=="external").count(),2);
+    assert_eq!(accessible.members.iter().filter(|member|matches!(member.thread_id.as_str(),"external-one"|"external-two")).count(),2);
     assert!(f.db.capture_family_read("unrelated-owner",None,None).unwrap().directory_page(false,FamilyListQuery{scope:Some("all".into()),relationship:Some("family".into()),..Default::default()},&||false).unwrap().members.is_empty());
     let root=f.root.clone();drop(f);std::fs::remove_dir_all(root).unwrap();
 }

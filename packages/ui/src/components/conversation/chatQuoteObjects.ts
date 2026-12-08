@@ -19,8 +19,8 @@ export function captureChatQuoteGroup(element: Element) {
   const root = element.closest<HTMLElement>('[data-chat-quote-group]');
   return root && groups.get(root)?.();
 }
-const objects = new WeakMap<HTMLElement, () => ContentReference>();
-export function useChatQuoteObject(capture: (() => ContentReference) | undefined) {
+const objects = new WeakMap<HTMLElement, () => ContentReference | undefined>();
+export function useChatQuoteObject(capture: (() => ContentReference | undefined) | undefined) {
   const previous = React.useRef<HTMLElement | null>(null);
   return React.useCallback((element: HTMLElement | null) => {
     if (previous.current) objects.delete(previous.current);

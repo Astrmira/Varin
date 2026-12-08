@@ -175,11 +175,6 @@ pub enum ExecutionTarget {
         thread_id: String,
         branch_id: String,
     },
-    External {
-        conversation_id: String,
-        turn_id: Option<String>,
-        operation_id: Option<String>,
-    },
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -196,7 +191,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
         CREATE TABLE model_reference_holders(reference_id INTEGER NOT NULL REFERENCES model_references(id) ON DELETE CASCADE,holder TEXT NOT NULL,PRIMARY KEY(reference_id,holder));
         CREATE INDEX model_reference_holder_lookup ON model_reference_holders(holder);
         CREATE TABLE model_agents(owner_kind TEXT NOT NULL,owner_id TEXT NOT NULL,agent_code TEXT NOT NULL UNIQUE,high_water INTEGER NOT NULL DEFAULT 0 CHECK(high_water>=0),PRIMARY KEY(owner_kind,owner_id));
-        CREATE TABLE model_executions(owner_kind TEXT NOT NULL,owner_id TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence>0),kind TEXT NOT NULL,identity TEXT NOT NULL,PRIMARY KEY(owner_kind,owner_id,sequence),UNIQUE(kind,identity));
+        CREATE TABLE model_executions(owner_kind TEXT NOT NULL,owner_id TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence>0),kind TEXT NOT NULL,identity TEXT NOT NULL,PRIMARY KEY(owner_kind,owner_id,sequence));
         CREATE TABLE model_bound_targets(operation_id TEXT NOT NULL,purpose TEXT NOT NULL,original TEXT NOT NULL,target TEXT NOT NULL,PRIMARY KEY(operation_id,purpose));
         CREATE TABLE model_execution_aliases(kind TEXT NOT NULL,identity TEXT NOT NULL,owner_kind TEXT NOT NULL,owner_id TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(kind,identity));")?;
     db.execute("INSERT INTO model_reference_space VALUES(1,?1)", [id()])?;
@@ -216,7 +211,7 @@ pub(super) fn initialize_conversation_scopes(db: &Connection) -> Result<()> {
 const HOLDER_CONVERSATIONS: &str = "
     SELECT h.reference_id,coalesce(
         t.id, json_extract(r.body,'$.thread_id'), json_extract(orun.body,'$.thread_id'),
-        entry.thread_id, queue.thread_id, json_extract(d.body,'$.child_thread_id'), e.conversation_id
+        entry.thread_id, queue.thread_id, json_extract(d.body,'$.child_thread_id')
     ) AS conversation_id
     FROM model_reference_holders h
     LEFT JOIN threads t ON t.id=h.holder
@@ -224,8 +219,7 @@ const HOLDER_CONVERSATIONS: &str = "
     LEFT JOIN operations o ON o.id=h.holder LEFT JOIN runs orun ON orun.id=o.run_id
     LEFT JOIN history entry ON entry.id=h.holder
     LEFT JOIN input_queue i ON i.id=h.holder LEFT JOIN branches queue ON queue.id=i.branch_id
-    LEFT JOIN delegated_executions d ON d.id=h.holder
-    LEFT JOIN external_turns e ON e.id=h.holder";
+    LEFT JOIN delegated_executions d ON d.id=h.holder";
 
 pub(super) fn upgrade_conversation_scopes(db: &Connection) -> Result<()> {
     initialize_conversation_scopes(db)?;
@@ -272,9 +266,8 @@ pub(super) fn publish_attachment_scope(db: &Connection, reference: &str, origina
         .execute(params![number,holder,conversation])?;
     Ok(())
 }
-pub(super) fn check_format(db: &Connection) -> Result<()> {
+pub(super) fn check_format(db: &Connection, legacy: bool) -> Result<()> {
     db.prepare("SELECT space_id FROM model_reference_space WHERE id=1")?;
-    db.prepare("SELECT kind,tool_status FROM external_items")?;
     db.prepare("SELECT id,kind,owner,target FROM model_references")?;
     db.prepare("SELECT reference_id,holder FROM model_reference_holders")?;
     db.prepare("SELECT owner_kind,owner_id,agent_code,high_water FROM model_agents")?;
@@ -288,19 +281,19 @@ pub(super) fn check_format(db: &Connection) -> Result<()> {
             OR typeof(kind)!='text' OR kind NOT IN ('msg','item','file','media','read','proc','env','page','obs','settings','material','followup','forward','job','report','container')
             OR typeof(owner)!='text' OR length(owner)=0 OR typeof(target)!='text'
             OR CASE WHEN json_valid(target) THEN json_type(target)!='object' ELSE 1 END)
-        OR EXISTS(SELECT 1 FROM model_agents WHERE typeof(owner_kind)!='text' OR owner_kind NOT IN ('thread','external')
+        OR EXISTS(SELECT 1 FROM model_agents WHERE typeof(owner_kind)!='text' OR owner_kind NOT IN ('thread','external','harness_alias')
             OR typeof(owner_id)!='text' OR length(owner_id)=0 OR typeof(agent_code)!='text' OR length(agent_code)=0 OR instr(agent_code,'/')>0
             OR typeof(high_water)!='integer' OR high_water<0)
         OR EXISTS(SELECT 1 FROM model_executions e LEFT JOIN model_agents a USING(owner_kind,owner_id)
             WHERE a.owner_id IS NULL OR typeof(e.sequence)!='integer' OR e.sequence>a.high_water OR e.sequence<=0
             OR typeof(e.kind)!='text' OR e.kind NOT IN ('delegated','native','external_child','external_turn')
             OR typeof(e.identity)!='text' OR length(e.identity)=0
-            OR (e.owner_kind='thread')!=(e.kind IN ('delegated','native')))
+            OR (e.owner_kind='external')!=(e.kind IN ('external_child','external_turn')))
         OR EXISTS(SELECT 1 FROM model_execution_aliases a LEFT JOIN model_executions e USING(owner_kind,owner_id,sequence)
             WHERE e.identity IS NULL OR typeof(a.sequence)!='integer'
             OR typeof(a.kind)!='text' OR a.kind NOT IN ('delegated','native','external_child','external_turn')
             OR typeof(a.identity)!='text' OR length(a.identity)=0
-            OR (a.owner_kind='thread')!=(a.kind IN ('delegated','native')))
+            OR (a.owner_kind='external')!=(a.kind IN ('external_child','external_turn')))
         OR EXISTS(SELECT 1 FROM model_reference_holders h LEFT JOIN model_references r ON r.id=h.reference_id
             WHERE r.id IS NULL OR typeof(h.reference_id)!='integer' OR typeof(h.holder)!='text' OR length(h.holder)=0)
         OR EXISTS(SELECT 1 FROM model_bound_targets WHERE typeof(operation_id)!='text' OR length(operation_id)=0
@@ -313,7 +306,11 @@ pub(super) fn check_format(db: &Connection) -> Result<()> {
         [],
         |row| row.get(0),
     )?;
-    if invalid {
+    let expired_layout: bool = !legacy && db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM model_agents WHERE owner_kind='external')",
+        [], |row| row.get(0),
+    )?;
+    if invalid || expired_layout {
         return Err(RuntimeError::Invalid(
             "invalid model reference index; data was preserved".into(),
         ));
@@ -386,51 +383,11 @@ pub(super) fn admit_delegated(
 pub(super) fn admit_native(db: &Connection, run: &Run) -> Result<()> {
     admit(db, "thread", &run.thread_id, "native", &run.id)
 }
+
 pub(super) fn bind_delegated_run(db: &Connection, execution: &str, run: &str) -> Result<()> {
     db.execute("INSERT OR IGNORE INTO model_execution_aliases SELECT 'native',?2,owner_kind,owner_id,sequence FROM model_execution_aliases WHERE kind='delegated' AND identity=?1",params![execution,run])?;
     Ok(())
 }
-pub(super) fn admit_external_agent(db: &Connection, conversation: &str) -> Result<()> {
-    agent(db, "external", conversation).map(|_| ())
-}
-pub(super) fn admit_external_child(
-    db: &Connection,
-    child: &external_children::ExternalChild,
-) -> Result<()> {
-    if child.message_kind == Some(MessageKind::Inform) {
-        return Ok(());
-    }
-    admit(
-        db,
-        "external",
-        &child.conversation_id,
-        "external_child",
-        &child.operation_id,
-    )?;
-    if let Some(turn) = &child.turn_id {
-        bind_external_turn(db, &child.operation_id, turn)?;
-    }
-    Ok(())
-}
-fn bind_external_turn(db: &Connection, operation: &str, turn: &str) -> Result<bool> {
-    Ok(db.execute("INSERT OR IGNORE INTO model_execution_aliases SELECT 'external_turn',?2,owner_kind,owner_id,sequence FROM model_execution_aliases WHERE kind='external_child' AND identity=?1",params![operation,turn])?>0)
-}
-pub(super) fn admit_external_turn(
-    db: &Connection,
-    conversation: &str,
-    turn: &str,
-    key: &str,
-) -> Result<()> {
-    if !bind_external_turn(db, key, turn)? {
-        admit(db, "external", conversation, "external_turn", turn)?;
-    }
-    Ok(())
-}
-// A published index is indivisible: a missing space row or table must never be
-// interpreted as permission to allocate a replacement namespace.
-
-
-
 fn parse(reference: &str) -> Result<(ReferenceKind, u64)> {
     let (prefix, number) = reference.split_once(':').ok_or_else(|| {
         RuntimeError::Invalid("Choose a reference returned by the requested tool".into())
@@ -476,26 +433,6 @@ fn resolve_execution(
                 run_id: identity,
                 thread_id: run.thread_id,
                 branch_id: run.branch_id,
-            }
-        }
-        "external_child" => {
-            let child: external_children::ExternalChild =
-                record(db, "external_children", &identity)?;
-            ExecutionTarget::External {
-                conversation_id: child.conversation_id,
-                turn_id: child.turn_id,
-                operation_id: Some(identity),
-            }
-        }
-        "external_turn" => {
-            let turn: Value = record(db, "external_turns", &identity)?;
-            ExecutionTarget::External {
-                conversation_id: turn["conversationId"]
-                    .as_str()
-                    .ok_or_else(|| RuntimeError::Invalid("external conversation missing".into()))?
-                    .into(),
-                turn_id: Some(identity),
-                operation_id: None,
             }
         }
         _ => {
@@ -790,16 +727,6 @@ impl Catalog {
     pub fn resolve_execution_reference(&self, reference: &str) -> Result<ExecutionReference> {
         resolve_execution_reference(&self.db, reference)
     }
-    pub fn external_agent_reference(&self, conversation: &str) -> Result<String> {
-        self.db
-            .query_row(
-                "SELECT agent_code FROM model_agents WHERE owner_kind='external' AND owner_id=?1",
-                [conversation],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| RuntimeError::NotFound("External Agent has no admitted work".into()))
-    }
 }
 /// References grant no resource authority. External-history snapshot refs retain only the
 /// observed immutable versions on behalf of their original holders. Retire holders with the original
@@ -814,9 +741,9 @@ pub(super) fn collect_unheld(
     if content.publication_active() {
         return Ok(0);
     }
-    db.execute("DELETE FROM model_reference_holders WHERE NOT EXISTS(SELECT 1 FROM operations WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM runs WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM history WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM input_queue WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM delegated_executions WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM external_turns WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM threads WHERE id=holder)",[])?;
+    db.execute("DELETE FROM model_reference_holders WHERE NOT EXISTS(SELECT 1 FROM operations WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM runs WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM history WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM input_queue WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM delegated_executions WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM threads WHERE id=holder)",[])?;
     db.execute("DELETE FROM model_bound_targets WHERE NOT EXISTS(SELECT 1 FROM operations WHERE id=operation_id) AND NOT EXISTS(SELECT 1 FROM runs WHERE id=operation_id)",[])?;
-    db.execute("DELETE FROM model_executions WHERE (kind='native' AND NOT EXISTS(SELECT 1 FROM runs WHERE id=identity)) OR (kind='delegated' AND NOT EXISTS(SELECT 1 FROM delegated_executions WHERE id=identity)) OR (kind='external_turn' AND NOT EXISTS(SELECT 1 FROM external_turns WHERE id=identity)) OR (kind='external_child' AND NOT EXISTS(SELECT 1 FROM external_children WHERE id=identity))",[])?;
+    db.execute("DELETE FROM model_executions WHERE (kind='native' AND NOT EXISTS(SELECT 1 FROM runs WHERE id=identity)) OR (kind='delegated' AND NOT EXISTS(SELECT 1 FROM delegated_executions WHERE id=identity))",[])?;
     db.execute("DELETE FROM model_execution_aliases WHERE NOT EXISTS(SELECT 1 FROM model_executions e WHERE e.owner_kind=model_execution_aliases.owner_kind AND e.owner_id=model_execution_aliases.owner_id AND e.sequence=model_execution_aliases.sequence)",[])?;
     Ok(db.execute("DELETE FROM model_references WHERE NOT EXISTS(SELECT 1 FROM model_reference_holders WHERE reference_id=model_references.id)",[])?)
 }

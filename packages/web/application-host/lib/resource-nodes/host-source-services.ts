@@ -85,7 +85,7 @@ export function createHostSourceServices(options: SourceServicesOptions) {
           case 'child_result_publish': case 'child_result_read': case 'child_release': case 'child_unaccepted_release':
             return child(scope, operation, signal);
           case 'integration': return integration(scope, operation, signal);
-          case 'code_capture': case 'code_apply': case 'external_code_apply': case 'code_release':
+          case 'code_capture': case 'code_apply': case 'external_code_inspect': case 'code_release':
             return codeExchange(scope, operation, signal);
           case 'user_integration': return userIntegration(scope, operation, signal);
           case 'schedule': return schedule(scope, operation, signal);

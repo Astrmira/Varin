@@ -25,7 +25,7 @@ it('round trips authenticated organization commands through the real kernel and 
   const runtime = new AgentRuntimeClient(kernel);
   const unused = async (): Promise<never> => { throw new Error('This metadata test must not prepare execution'); };
   const threads = new ThreadAdapter(runtime, { resolveModel: unused, rebindModel: unused }, unused, unused);
-  const service = new ConversationOrganizationService({ runtime, threads, external: { list: async () => [], inspect: unused, update: unused }, readSettings: async () => ({ projects: [] }) });
+  const service = new ConversationOrganizationService({ runtime, threads, readSettings: async () => ({ projects: [] }) });
   threads.bindOrganizationCreation((identity, placement) => service.creationDefaults('alice', identity.threadId, placement));
   const app = express(); registerCommonRequestMiddleware(app, { express });
   registerThreadRoutes(app, threads, (_req, _res, next) => withRequestPrincipal('alice', next));
@@ -51,7 +51,6 @@ it('round trips authenticated organization commands through the real kernel and 
     expect((await api.read({ pageNodes: true, rootOnly: true })).conversations.map(entry => entry.conversation.id)).toEqual(['thread:legacy-public']);
     expect(await api.entry({ kind: 'native', id: organized.threadId })).toEqual(organizedEntry);
     await expect(api.entry({ kind: 'native', id: 'thread:other-user' })).rejects.toMatchObject({ code: 'not_found' });
-    await expect(api.entry({ kind: 'external', id: organized.threadId })).rejects.toMatchObject({ code: 'not_found' });
     const metadata = await api.metadata({ key: 'archive', items: [{ conversation: {kind:'native',id:organized.threadId}, expectedRevision: organizedEntry.revision, patch: { archived: true } }] });
     expect(metadata.items[0]?.status).toBe('succeeded'); expect((await api.read()).conversations.map(entry => entry.conversation.id)).toEqual(['thread:legacy-public']);
     expect((await api.entry({ kind: 'native', id: organized.threadId })).archived).toBe(true);

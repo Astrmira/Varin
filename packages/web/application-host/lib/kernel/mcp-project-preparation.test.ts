@@ -26,7 +26,7 @@ it('discovers the target project on initial dispatch, restores it after restart 
   expect(prepare.mock.calls.at(-1)?.[0].projectDiscovery).toBeUndefined();
   expect(prepare.mock.calls.at(-1)?.[0].requiredBinding).toBe(binding);
   child.trigger = { kind: 'message_request' } as never;
-  child.launch.mcp_binding = binding;
+  child.launch!.mcp_binding = binding;
   saved = { ...saved, bound_epoch: null };
   await runtime.prepareMcp('run', null, '/target');
   expect(prepare.mock.calls.at(-1)?.[0].projectDiscovery).toBeUndefined();

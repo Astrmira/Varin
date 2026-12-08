@@ -72,9 +72,9 @@ pub(crate) fn schema_v10() -> ToolSchema {
                     {"type":"object","properties":{"kind":{"const":"batch"},"windowMs":{"type":"integer","minimum":0}},"required":["kind","windowMs"],"additionalProperties":false},
                     {"type":"object","properties":{"kind":{"const":"scheduled"},"calendarId":text,"runEmpty":{"type":"boolean"}},"required":["kind","calendarId","runEmpty"],"additionalProperties":false}
                 ]},"repeat":{"enum":["once","each"],"description":"Defaults to each for ongoing arrangements."},
-                "threadId":text,"branchId":text,"externalConversationId":{"anyOf":[text,{"type":"null"}],"description":"Omit to preserve an existing target. Set null explicitly to return to the native Thread target."},"firstContact":{"enum":["create_bot_session"]}
+                "threadId":text,"branchId":text,"firstContact":{"enum":["create_bot_session"]}
             },"required":["action","name","instruction","source"],"additionalProperties":false},
-            {"type":"object","properties":{"action":{"const":"route"},"followupId":text,"expectedRevision":{"type":"integer","minimum":1},"objectId":text,"threadId":text,"branchId":text,"externalConversationId":text},"required":["action","followupId","expectedRevision","objectId","threadId","branchId"],"additionalProperties":false},
+            {"type":"object","properties":{"action":{"const":"route"},"followupId":text,"expectedRevision":{"type":"integer","minimum":1},"objectId":text,"threadId":text,"branchId":text},"required":["action","followupId","expectedRevision","objectId","threadId","branchId"],"additionalProperties":false},
             {"type":"object","properties":{"action":{"const":"backlog"},"followupId":text,"expectedRevision":{"type":"integer","minimum":1},"control":{"enum":["process_now","discard"]}},"required":["action","followupId","expectedRevision","control"],"additionalProperties":false},
             {"type":"object","properties":{
                 "action":{"const":"register"},"trigger":trigger,
@@ -130,7 +130,7 @@ pub(crate) fn schema() -> ToolSchema {
                     },
                     ToolDocumentationOperation {
                         name: "arrange".into(),
-                        description: "Create or update a Bot-owned plugin event watch ({action:'arrange', followupId?, expectedRevision?, name, instruction, source:{extensionId, sourceId, connectionId, accountId, host?:{hostId, connectionId, endpointIdentity}}, filter?, timing?:{kind:'immediate'|'passive'}|{kind:'batch', windowMs}|{kind:'scheduled', calendarId, runEmpty}, repeat?:'once'|'each', threadId?, branchId?, externalConversationId?:string|null, firstContact?:'create_bot_session'}). Call action:'sources' first to discover valid source identities and exact filter fields. Updating preserves existing targets unless target fields are passed (null resets externalConversationId).".into(),
+                        description: "Create or update a Bot-owned plugin event watch ({action:'arrange', followupId?, expectedRevision?, name, instruction, source:{extensionId, sourceId, connectionId, accountId, host?:{hostId, connectionId, endpointIdentity}}, filter?, timing?:{kind:'immediate'|'passive'}|{kind:'batch', windowMs}|{kind:'scheduled', calendarId, runEmpty}, repeat?:'once'|'each', threadId?, branchId?, firstContact?:'create_bot_session'}). Call action:'sources' first to discover valid source identities and exact filter fields. Updating preserves existing targets unless target fields are passed.".into(),
                         paths: vec![],
                     },
                     ToolDocumentationOperation {
@@ -140,7 +140,7 @@ pub(crate) fn schema() -> ToolSchema {
                     },
                     ToolDocumentationOperation {
                         name: "route".into(),
-                        description: "Bind an external source object to an existing task ({action:'route', followupId, expectedRevision, objectId, threadId, branchId, externalConversationId?}).".into(),
+                        description: "Bind an external source object to an existing task ({action:'route', followupId, expectedRevision, objectId, threadId, branchId}).".into(),
                         paths: vec![],
                     },
                     ToolDocumentationOperation {
@@ -195,7 +195,6 @@ pub(crate) fn schema() -> ToolSchema {
                 "objectId":text,
                 "threadId":text,
                 "branchId":text,
-                "externalConversationId":{"anyOf":[text,{"type":"null"}]},
                 "firstContact":{"enum":["create_bot_session"]}
             },
             "required":["action"],

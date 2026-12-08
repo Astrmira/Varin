@@ -43,7 +43,7 @@ interface ThreadNavigationState {
   selectThread(identity: { threadId: string; branchId?: string }): Promise<ThreadIdentity>;
   openDraft(options?: Pick<ThreadDraft, 'workspacePath' | 'sourceSelection' | 'organization' | 'projectId' | 'botId' | 'botMemory'>): string;
   selectDraft(key: string): boolean;
-  materializeDraft(draftKey: string, options?: { waitForCatalog?: boolean; model?: ThreadModel }): Promise<ThreadIdentity>;
+  materializeDraft(draftKey: string, options?: { waitForCatalog?: boolean; model?: ThreadModel; harnessDraftId?: string }): Promise<ThreadIdentity>;
   updateThread(threadId: string, patch: Partial<ThreadMetadata>): Promise<void>;
   deleteThread(threadId: string): Promise<void>;
   deleteBranch(identity: ThreadIdentity): Promise<ThreadIdentity>;
@@ -265,7 +265,9 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
     const pending = (async () => {
       // The local draft ID is also the stable creation key after a lost response.
       let identity: ThreadIdentity;
-      if (draft.botId) {
+      if (options?.harnessDraftId) {
+        identity = { runtime: 'agent', threadId: options.harnessDraftId, branchId: options.harnessDraftId + ':main' };
+      } else if (draft.botId) {
         const bots = getRegisteredRuntimeAPIs()?.bots;
         if (!bots) throw new Error('Bot service is unavailable');
         const session = await bots.sessions.create(draft.botId, { key: draftKey, ...(draft.organization ? { organization: draft.organization } : {}),

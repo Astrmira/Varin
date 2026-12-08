@@ -58,7 +58,7 @@ pub enum RuntimeError {
 }
 type Result<T> = std::result::Result<T, RuntimeError>;
 const LEGACY_FAILED_RESULT: &str = "json_extract(body,'$.phase')='terminal' AND json_extract(body,'$.outcome')='failed' AND json_extract(body,'$.effect')='none' AND json_extract(body,'$.execution_owner.kind')='kernel' AND json_extract(body,'$.call_completion') IS NULL";
-pub(crate) const FORMAT: i64 = 107;
+pub(crate) const FORMAT: i64 = 109;
 fn sql_number(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(|_| RuntimeError::Invalid("integer exceeds catalog range".into()))
 }
@@ -96,7 +96,7 @@ fn optional_record<T: DeserializeOwned>(
 }
 
 fn put<T: Serialize>(db: &Connection, table: &str, key: &str, v: &T) -> Result<()> {
-    if matches!(table,"run_launches"|"delegated_executions"|"external_conversations"|"external_children") {
+    if matches!(table,"run_launches"|"delegated_executions") {
         source_retention::assert_record_available(db,table,&serde_json::to_value(v)?)?;
     }
     db.execute(
@@ -206,7 +206,7 @@ fn check_catalog_schema(db: &Connection, version: i64) -> Result<()> {
     branch_workspace::check_format(db)?;
     event_scope::check_format(db)?;
     organization::check_format(db)?;
-    model_references::check_format(db)?;
+    model_references::check_format(db, version < 109)?;
     principals::check_format(db)?;
     db.prepare("SELECT id,thread_id,parent,run_id,body FROM history")?;
     let missing_index: bool = db.query_row(
@@ -233,12 +233,21 @@ fn check_catalog_schema(db: &Connection, version: i64) -> Result<()> {
         db.prepare("SELECT thread_id,bot_id FROM bot_thread_bindings")?;
     }
     calendar::check_invocations_format(db)?;
-    external::check_format(db)?;
-    if version >= 104 { external::inputs::check_format(db)?; }
+    if version < 109 {
+        harness_migration::legacy::check_format(db)?;
+        if version >= 104 { harness_migration::legacy::check_input_format(db)?; }
+    } else {
+        harness_configuration::check_format(db)?;
+        let legacy_tables: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema
+            WHERE type='table' AND name GLOB 'external_*')", [], |row| row.get(0))?;
+        if legacy_tables {
+            return Err(RuntimeError::Invalid("Unrecognized harness catalog tables; data was preserved".into()));
+        }
+    }
     usage_ledger::check_format(db)?;
     context_observations::check_format(db)?;
     driver::check_format(db)?;
-    attachments::check_format(db)?;
+    attachments::check_format(db, version < 109)?;
     goals::check_format(db)?;
     mcp_interactions::check_format(db)?;
     bot::check_format(db)?;
@@ -286,6 +295,7 @@ fn initialize_metadata(
         context_jobs::initialize_new(&tx)?;
     }
     inbox::initialize(&tx)?;
+    harness_threads::initialize(&tx)?;
     bot_memory::initialize(&tx)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS resource_occupancy (operation_id TEXT PRIMARY KEY REFERENCES operations(id), claims TEXT NOT NULL)")?;
     inputs::initialize(&tx)?;
@@ -334,8 +344,7 @@ fn initialize_metadata(
         collaboration::initialize_new(&tx)?;
         followups::initialize_new(&tx)?;
         calendar::initialize_new(&tx)?;
-        external::initialize_new(&tx)?;
-        external::inputs::initialize(&tx)?;
+        harness_configuration::initialize(&tx)?;
         goals::initialize_new(&tx)?;
         mcp_interactions::initialize_new(&tx)?;
         bot::initialize_new(&tx)?;
@@ -350,8 +359,6 @@ fn initialize_metadata(
         threads::initialize_model_preferences(&tx)?;
     }
     collaboration::initialize_recovery_indexes(&tx)?;
-    external::initialize_activity_index(&tx)?;
-    external::native_history::initialize_deleted_index(&tx)?;
     titles::initialize(&tx)?;
     let epoch = tx.query_row(
         "UPDATE runtime_meta SET epoch=epoch+1 WHERE id=1 RETURNING epoch",
@@ -450,7 +457,6 @@ impl Catalog {
         };
         this.install_event_notifier()?;
         this.recover()?;
-        this.recover_external()?;
         this.recover_mcp_interactions()?;
         {
             let mut rows = this
@@ -650,7 +656,12 @@ impl Catalog {
         if let Some(default) = branch_default.as_ref().filter(|_| {
             inherit_source || matches!(origin, submissions::SubmissionOrigin::Ingress { .. })
         }) {
-            if launch.as_ref().is_none_or(|l| l.source != default.source) {
+            let source = if let Some(launch) = &launch {
+                Some(launch.source.clone())
+            } else {
+                harness_threads::binding(tx, &command.thread_id)?.map(|binding| binding.source)
+            };
+            if source.as_ref() != Some(&default.source) {
                 return Err(RuntimeError::Conflict("launch differs from the confirmed branch workspace".into()));
             }
         }
@@ -824,7 +835,8 @@ impl Catalog {
             params![command.key, encode(&input)?, encode(&receipt)?],
         )?;
         if let Some(operation_id) = child_operation {
-            collaboration::publish_submission(&tx, operation_id, &receipt)?;
+            collaboration::publish_submission(&tx, operation_id, &receipt,
+                prepared.harness_directory.as_deref(), prepared.harness_private_source.as_ref(), prepared.harness_prepared_launch.as_ref())?;
         }
         if let submissions::SubmissionOrigin::Ingress { input, .. } = origin {
             activation::delivered_submission(tx, input, &run, cursor)?;
@@ -1942,8 +1954,14 @@ mod tests;
 #[path = "catalog_execution.rs"]
 mod execution_persistence;
 
-#[path = "catalog_external.rs"]
-pub mod external;
+#[path = "catalog_harness_configuration.rs"]
+pub mod harness_configuration;
+#[path = "catalog_harness_child_admission.rs"]
+mod harness_child_admission;
+#[path = "catalog_harness_threads.rs"]
+pub mod harness_threads;
+#[path = "catalog_harness_migration.rs"]
+mod harness_migration;
 
 #[path = "catalog_principals.rs"]
 pub mod principals;
@@ -1952,10 +1970,6 @@ pub mod principals;
 pub mod inbox;
 #[path = "catalog_upgrade.rs"]
 mod upgrades;
-#[path = "catalog_external_children.rs"]
-pub mod external_children;
-#[path = "catalog_external_messages.rs"]
-pub mod external_messages;
 
 #[path = "catalog_inputs.rs"]
 pub mod inputs;

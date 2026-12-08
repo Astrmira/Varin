@@ -83,7 +83,8 @@ export interface ThreadFirstSend extends ContentReferenceInput {
   editorText: string;
   images: ImageAttachment[];
   files: DraftFileAttachment[];
-  model: ThreadModel;
+  model?: ThreadModel;
+  harness?: { draftId: string; options: NonNullable<import('@varin/application-client').ThreadSubmit['harnessOptions']> };
   agent?: ThreadAgentChoice;
   workspacePath?: string;
   sourceSelection?: DraftSourceSelection;

@@ -44,7 +44,8 @@ export function ChildFileResult({ result }: { result: ChildCodeResult }) {
     published: 'chat.children.filesPublished', no_changes: 'chat.children.noChanges',
     pending: 'chat.children.settling', settling: 'chat.children.settling', candidate: 'chat.children.settling', unavailable: 'chat.children.filesUnavailable',
   };
-  const key = label[result.kind];
+  const key = result.kind === 'unavailable' && result.code === 'original_workspace_baseline_missing'
+    ? 'chat.children.baselineMissing' : label[result.kind];
   return key ? <p className={cn('typography-meta', result.kind === 'unavailable' ? 'text-destructive' : 'text-muted-foreground')}
     title={result.kind === 'unavailable' ? result.code : undefined}>{t(key)}</p> : null;
 }

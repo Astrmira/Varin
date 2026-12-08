@@ -244,7 +244,7 @@ impl ControlCommands {
                 let p: QuestionAnswerParams = serde_json::from_value(params)?;
                 let answers = p.answers.into_iter().map(|answer| json!({
                     "questionId":answer.question_id,"selectedOptionIds":answer.selected_option_ids,
-                    "text":answer.text,"skipped":answer.skipped.unwrap_or(false)
+                    "text":answer.text,"skipped":answer.skipped.unwrap_or(false),"value":answer.value
                 })).collect::<Vec<_>>();
                 let operation = self.finish_question(&p.operation_id, Some(json!(answers)), cancelled)?;
                 let owner = runtime.catalog();

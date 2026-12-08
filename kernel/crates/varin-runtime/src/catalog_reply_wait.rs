@@ -218,20 +218,20 @@ pub(in crate::catalog) fn pending_cancelled(
         && wait.kind == REPLY_EVENT
         && op.run_id == run.id
         && op.epoch == run.epoch
-        && op.executor.as_deref() == Some(SEND_TOOL)
         && op.execution_owner == Some(ExecutorOwner::Kernel)
         && op.phase == OperationPhase::Waiting
         && op.handed_off
         && op.waiting_on.as_deref() == Some(&wait.id)
-        && matches!(&op.call_completion,Some(super::super::result_content::ToolCompletionMetadata::JobAccepted{operation_id,phase,effect:Effect::Confirmed,lifetime:Lifetime::Thread, ..}) if operation_id==id && phase=="awaiting_reply"))
+        && matches!(&op.call_completion,Some(super::super::result_content::ToolCompletionMetadata::JobAccepted{operation_id,phase,effect,lifetime:Lifetime::Thread, ..})
+            if operation_id==id && ((*effect==Effect::Confirmed && phase=="awaiting_reply")
+                || (*effect==Effect::None && phase=="awaiting_external_agent"))))
 }
 impl Catalog {
     pub fn cancel_reply_wait(&mut self, operation_id: &str) -> Result<Operation> {
         let tx = self.db.transaction()?;
         let mut op: Operation = record(&tx, "operations", operation_id)?;
         let id = format!("{PREFIX}{operation_id}");
-        if op.executor.as_deref() != Some(SEND_TOOL)
-            || op.execution_owner != Some(ExecutorOwner::Kernel)
+        if op.execution_owner != Some(ExecutorOwner::Kernel)
             || op.waiting_on.as_deref() != Some(&id)
         {
             return Err(RuntimeError::Invalid(
@@ -265,7 +265,7 @@ impl Catalog {
         let tx = self.db.transaction()?;
         let mut released = Vec::new();
         for mut op in observations::operations(&tx, None)? {
-            if op.executor.as_deref() != Some(SEND_TOOL) {
+            if !op.waiting_on.as_deref().is_some_and(|id| id.starts_with(PREFIX)) {
                 continue;
             }
             let run: Run = record(&tx, "runs", &op.run_id)?;
@@ -322,7 +322,7 @@ impl Catalog {
         self.close_finished_reply_waits()?;
         let mut out = Vec::new();
         for op in observations::operations(&self.db, None)? {
-            if op.executor.as_deref() != Some(SEND_TOOL) {
+            if !op.waiting_on.as_deref().is_some_and(|id| id.starts_with(PREFIX)) {
                 continue;
             }
             let mut wait: Wait = record(
@@ -353,7 +353,7 @@ impl Catalog {
             }
             let mut pending_message_ids = Vec::new();
             for other in observations::operations(&self.db, Some(&run.id))? {
-                if other.id == op.id || other.executor.as_deref() != Some(SEND_TOOL) {
+                if other.id == op.id || !other.waiting_on.as_deref().is_some_and(|id| id.starts_with(PREFIX)) {
                     continue;
                 }
                 let other: Wait = record(

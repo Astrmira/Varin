@@ -18,8 +18,6 @@ import { ThreadIntegrationPanel } from '../thread/ThreadIntegrationPanel';
 import { canCancelOperation } from '../thread/threadOperations';
 import { invocationOperationId, toolRecord, toolText } from './toolInvocation';
 import type { ToolViewProps } from './toolViewTypes';
-import { useExternalAgents, useExternalAgentStore } from '@/stores/useExternalAgentStore';
-import { ExternalDelegationMessage } from '../thread/ExternalDelegates';
 import { ChildNavigationContext } from './childNavigation';
 import { CollaborationAvatar } from '../thread/CollaborationAvatar';
 import { ConversationToolsContext } from '@/lib/conversationTools';
@@ -59,9 +57,6 @@ function DelegationMember({ call, execution, result, status, generating, output,
   const conversation = useOptionalConversationPresentation();
   const args = toolRecord(call.arguments), receipt = toolRecord(result?.details ?? execution?.result);
   const operationId = invocationOperationId(call, execution);
-  useExternalAgents();
-  const externalChildren = useExternalAgentStore(state => state.children);
-  const external = externalChildren.find(child => child.operationId === operationId);
   const original = execution?.child?.execution;
   const [expanded, setExpanded] = React.useState(false);
   const [loaded, setLoaded] = React.useState<{ id: string; execution?: DelegatedExecution }>();
@@ -91,7 +86,7 @@ function DelegationMember({ call, execution, result, status, generating, output,
   const [arrives] = React.useState(() => Boolean(generating) || (status === 'running' || status === 'stopping')
     || ['queued', 'preparing', 'starting', 'running'].includes(childState ?? ''));
   React.useEffect(() => {
-    if (external || !expanded || !operationId || !conversation?.api.collaboration || original || result?.notDispatched
+    if (!expanded || !operationId || !conversation?.api.collaboration || original || result?.notDispatched
       || generating || result?.status !== 'background' && !execution?.child) return;
     const controller = new AbortController(); setError(undefined);
     void conversation.api.collaboration.executions(conversation.identity, operationId, controller.signal).then(rows => {
@@ -99,7 +94,7 @@ function DelegationMember({ call, execution, result, status, generating, output,
         setLoaded({ id: owner, execution: rows.find(row => row.execution_id === operationId) });
     }, failure => { if (!controller.signal.aborted) setError(String(failure)); });
     return () => controller.abort();
-  }, [expanded, conversation?.api, conversation?.identity, operationId, original, owner, host, retry, result?.notDispatched, result?.status, generating, execution?.child, external]);
+  }, [expanded, conversation?.api, conversation?.identity, operationId, original, owner, host, retry, result?.notDispatched, result?.status, generating, execution?.child]);
   const childNavigation = React.useContext(ChildNavigationContext);
   const open = () => {
     if (!conversation || !threadId || !branchId) return;
@@ -113,7 +108,6 @@ function DelegationMember({ call, execution, result, status, generating, output,
     try { await conversation.api.cancelOperation(operationId); }
     catch (failure) { if (host === getRuntimeEndpointGeneration()) { setStopping(false); setError(String(failure)); } }
   };
-  if (external) return <ExternalDelegationMessage child={external} />;
   const memberState = childState ? <ChildState state={(stopping || exact?.cancel_requested || execution?.operation?.cancel_requested) && active ? 'stopping' : childState} />
     : <ToolStatus status={status} generating={generating} stopped={stopping && Boolean(active)} />;
   const activity = execution?.child?.activity?.reason;

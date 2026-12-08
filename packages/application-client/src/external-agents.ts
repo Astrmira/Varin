@@ -3,7 +3,6 @@ import type { Attachment, AttachmentSelection, TodoItem } from '@varin/protocol'
 import { runtimeFetch } from './transport/runtime-fetch.js';
 import { parseSseStream } from './transport/sse-stream.js';
 import {
-  getActiveHostSession,
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointWillChange,
 } from './transport/runtime-switch.js';
@@ -60,10 +59,11 @@ export interface ExternalAgentConfigOption {
   id: string;
   name: string;
   category?: string;
+  purpose?: 'permission';
   type?: 'select' | 'boolean';
   /** An adapter can expose choices before the Agent reports its effective default. */
   currentValue?: string | boolean | undefined;
-  options: Array<{ value: string; name: string; description?: string }>;
+  options: Array<{ value: string; name: string; description?: string; provider?: string }>;
 }
 export interface ExternalAgentSettings {
   revision: number;
@@ -134,6 +134,9 @@ export interface ExternalAgentModel {
   id: string;
   name: string;
   thinkingLevels?: string[] | undefined;
+  thinkingLabels?: Record<string, string>;
+  provider?: string;
+  configOptions?: ExternalAgentConfigOption[];
 }
 export interface ExternalAgentCapabilities {
   resume: boolean;
@@ -152,6 +155,7 @@ export interface ExternalAgentCapabilities {
   authentication?: ExternalAuthentication;
   resumeMethods?: Array<'load' | 'resume'>;
   modes?: Array<{ id: string; name: string }>;
+  modeKind?: 'work' | 'permission';
 }
 export interface ExternalConversation {
   terminalHandoff?: string;
@@ -361,6 +365,7 @@ export interface ExternalInteractionResponse {
   cancelled?: boolean;
   values?: Record<string, string | number | boolean | string[]>;
 }
+export type ExternalPermissionDecision = 'allow_once' | 'allow_always' | 'deny' | 'select';
 export interface ExternalInteractionField {
   id: string;
   label: string;
@@ -402,7 +407,7 @@ export interface ExternalInteraction {
   title: string;
   detail?: string;
   preview?: Pick<ExternalItem, 'tool' | 'blocks'>;
-  options: Array<{ id: string; label: string }>;
+  options: Array<{ id: string; label: string; decision?: ExternalPermissionDecision }>;
   questions?: Array<{
     id: string;
     question: string;
@@ -484,22 +489,12 @@ export interface ExternalAgentsAPI {
     resourceOwner?: import('@varin/protocol').SourceResourceOwner, unavailable?: (error: unknown) => void): Promise<void>;
   detect(id: string, signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner): Promise<ExternalAgentDetection>;
   inspectExecutor(id: string, signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner): Promise<ExternalExecutorInspection>;
-  list(signal?: AbortSignal): Promise<ExternalConversation[]>;
   nativeSessions(input: ExternalNativeHistorySelection & { cwd?: string; search?: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeSessionPage>;
   scanNativeSessions(input: ExternalNativeHistorySelection, signal?: AbortSignal): Promise<ExternalNativeSessionScan>;
   nativeHistory(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeHistoryPage>;
-  adoptNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; rejoinDeleted?: true }, signal?: AbortSignal): Promise<ExternalNativeAdoption>;
-  forkNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; checkpoint?: string }, signal?: AbortSignal): Promise<ExternalConversation>;
+  joinNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; rejoinDeleted?: true }, signal?: AbortSignal): Promise<Pick<ExternalNativeAdoption, 'id' | 'adoptionStatus'>>;
+  copyNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; checkpoint?: string }, signal?: AbortSignal): Promise<{ id: string }>;
   renameNativeSession(input: ExternalNativeHistorySelection & { reference: string; title: string }, signal?: AbortSignal): Promise<ExternalNativeSession>;
-  forkConversation(id: string, turnId: string, key: string, signal?: AbortSignal): Promise<ExternalConversation>;
-  compact(id: string, key: string, signal?: AbortSignal): Promise<ExternalTurn>;
-  sessionGoal(id: string, command: ExternalSessionGoalCommand, signal?: AbortSignal): Promise<ExternalSessionGoal | null>;
-  openNativeTerminal(id: string, key: string, mode: 'resume' | 'copy', signal?: AbortSignal): Promise<{ id: string; sessionId: string; cwd: string }>;
-  children(signal?: AbortSignal): Promise<ExternalDelegation[]>;
-  childPresentation(
-    operationId: string,
-    signal?: AbortSignal,
-  ): Promise<{ task: string; answer?: string; detail?: string }>;
   create(input: {
     key: string;
     configurationId: string;
@@ -509,32 +504,10 @@ export interface ExternalAgentsAPI {
     organization?: import('./conversation-organization.js').ConversationOrganizationPlacement;
   }): Promise<ExternalConversation>;
   read(id: string, before?: number, signal?: AbortSignal): Promise<ExternalConversationSnapshot>;
-  export(selection: import('./thread-workflows.js').ExternalExportSelection, destination: WritableStream<Uint8Array>, signal?: AbortSignal): Promise<void>;
-  markRead(id: string, throughCursor: number, signal?: AbortSignal): Promise<ExternalConversation>;
-  schedule(id: string, input: ExternalScheduleInput): Promise<import('@varin/protocol').Followup>;
-  send(id: string, key: string, input: ExternalInput, options?: ExternalSendOptions): Promise<ExternalTurn>;
-  queuedInput(id: string, turnId: string, signal?: AbortSignal): Promise<{ text: string; attachments: import('@varin/protocol').Attachment[] }>;
-  editQueuedInput(id: string, turnId: string, revision: number, text: string, attachments?: string[]): Promise<ExternalTurn>;
-  withdrawQueuedInput(id: string, turnId: string, revision: number): Promise<ExternalTurn>;
-  uploadAttachment(id: string, request: { key: string; filename: string; mimeType: string; data: Blob }, signal?: AbortSignal): Promise<Attachment>;
-  readAttachment(id: string, ref: string, signal?: AbortSignal): Promise<Blob>;
-  previewAttachment?(id: string, ref: string, signal?: AbortSignal): Promise<Blob | null>;
   connect(id: string, signal?: AbortSignal): Promise<ExternalAgentCapabilities>;
   authenticate(id: string, methodId: string): Promise<ExternalAgentCapabilities>;
-  continueConversation(id: string): Promise<void>;
   disconnect(id: string): Promise<void>;
   discardDraft(id: string): Promise<void>;
-  stop(id: string, turnId: string, force?: boolean): Promise<void>;
-  respond(
-    id: string,
-    requestId: string,
-    response: ExternalInteractionResponse,
-  ): Promise<void>;
-  update(
-    id: string,
-    expectedRevision: number,
-    patch: { title?: string; pinned?: boolean; archived?: boolean; deleted?: boolean },
-  ): Promise<ExternalConversation>;
   observe(id: string, listener: (event: ExternalObservation) => void, signal: AbortSignal): Promise<void>;
 }
 
@@ -573,22 +546,6 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
       throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
     return result as T;
   };
-  async function readAttachment(id: string, ref: string, signal?: AbortSignal, preview = false) {
-    if (generation !== getRuntimeEndpointGeneration()) throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
-    const route = preview ? 'preview' : 'read';
-    const response = await runtimeFetch(`/api/external-agents/attachments/${route}`, { query: { id, ref }, ...(signal ? { signal } : {}) });
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({}));
-      throw new ExternalAgentError(result.code ?? 'attachment_read', result.error ?? 'File is unavailable', response.status);
-    }
-    if (preview && response.headers.get('content-type') !== 'image/webp') {
-      await response.body?.cancel();
-      return null;
-    }
-    const blob = await response.blob();
-    if (generation !== getRuntimeEndpointGeneration()) throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
-    return blob;
-  }
   return {
     settings: (signal, resourceOwner, discover) => request('settings', {
       ...(resourceOwner ? { resourceOwner } : {}), ...(discover ? { discover } : {}),
@@ -618,78 +575,17 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
     },
     detect: (id, signal, resourceOwner) => request('detect', { id, ...(resourceOwner ? { resourceOwner } : {}) }, signal),
     inspectExecutor: (id, signal, resourceOwner) => request('inspect-executor', { id, ...(resourceOwner ? { resourceOwner } : {}) }, signal),
-    list: (signal) => request('list', {}, signal),
-    async export(selection, destination, signal) {
-      try {
-        if (generation !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed');
-        const owner = getActiveHostSession().controller.signal;
-        const operation = signal ? AbortSignal.any([signal, owner]) : owner;
-        const response = await runtimeFetch('/api/external-agents/export', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selection), signal: operation,
-        });
-        if (!response.ok) {
-          const result = await response.json().catch(() => ({}));
-          throw new ExternalAgentError(result.code ?? 'external_export_failed', result.error ?? 'Conversation export failed', response.status);
-        }
-        if (generation !== getRuntimeEndpointGeneration() || !response.body) throw new Error('The original export stream is unavailable');
-        await response.body.pipeTo(destination, { signal: operation });
-      } catch (error) { await destination.abort(error).catch(() => {}); throw error; }
-    },
-    markRead: (id, throughCursor, signal) => request('mark-read', { id, throughCursor }, signal),
-    schedule: (id, input) => request('schedule', { id, ...input }),
     nativeSessions: (input, signal) => request('native-sessions', input, signal),
     scanNativeSessions: (input, signal) => request('scan-native-sessions', input, signal),
     nativeHistory: (input, signal) => request('native-history', input, signal),
-    adoptNativeSession: (input, signal) => request('adopt-native-session', input, signal),
-    forkNativeSession: (input, signal) => request('fork-native-session', input, signal),
+    joinNativeSession: (input, signal) => request('join-session', input, signal),
+    copyNativeSession: (input, signal) => request('copy-session', input, signal),
     renameNativeSession: (input, signal) => request('rename-native-session', input, signal),
-    forkConversation: (id, turnId, key, signal) => request('fork-conversation', { id, turnId, key }, signal),
-    compact: (id, key, signal) => request('compact', { id, key }, signal),
-    sessionGoal: (id, command, signal) => request('session-goal', { id, command }, signal),
-    openNativeTerminal: (id, key, mode, signal) => request('open-native-terminal', { id, key, mode }, signal),
-    children: (signal) => request('children', {}, signal),
-    childPresentation: (operationId, signal) => request('child-presentation', { operationId }, signal),
     create: (input) => request('create', input),
     read: (id, before, signal) => request('read', { id, before }, signal),
-    queuedInput: (id, turnId, signal) => request('queued-input', { id, turnId }, signal),
-    editQueuedInput: (id, turnId, revision, text, attachments) => request('edit-queued-input', { id, turnId, revision, text, attachments }),
-    withdrawQueuedInput: (id, turnId, revision) => request('withdraw-queued-input', { id, turnId, revision }),
-    send: (id, key, input, options) =>
-      request('send', {
-        id,
-        key,
-        ...(options === undefined ? {} : { options }),
-        input: {
-          text: input.text,
-          ...(input.config === undefined ? {} : { config: input.config }),
-          ...(input.images === undefined ? {} : { images: input.images }),
-          ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
-          ...(input.attachmentImageReferences === undefined ? {} : { attachmentImageReferences: input.attachmentImageReferences }),
-          ...(input.model ? { model: input.model } : {}),
-          ...(input.thinking ? { thinking: input.thinking } : {}),
-          ...(input.mode ? { mode: input.mode } : {}),
-        },
-      }),
-    async uploadAttachment(id, input, signal) {
-      if (generation !== getRuntimeEndpointGeneration()) throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
-      const response = await runtimeFetch('/api/external-agents/attachments/upload', {
-        method: 'POST', query: { id, key: input.key, filename: input.filename, mimeType: input.mimeType, byteLength: String(input.data.size) },
-        headers: { 'Content-Type': 'application/octet-stream' }, body: input.data, ...(signal ? { signal } : {}),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new ExternalAgentError(result.code ?? 'attachment_upload', result.error ?? 'File upload failed', response.status);
-      if (generation !== getRuntimeEndpointGeneration()) throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
-      return result as Attachment;
-    },
-    async readAttachment(id, ref, signal) { return (await readAttachment(id, ref, signal))!; },
-    previewAttachment: (id, ref, signal) => readAttachment(id, ref, signal, true),
     connect: (id, signal) => request('connect', { id }, signal),
     authenticate: (id, methodId) => request('authenticate', { id, methodId }),
-    continueConversation: (id) => request('continue', { id }),
     disconnect: (id) => request('disconnect', { id }),
-    stop: (id, turnId, force) => request('stop', { id, turnId, ...(force ? { force } : {}) }),
-    respond: (id, requestId, response) => request('respond', { id, requestId, response }),
-    update: (id, expectedRevision, patch) => request('update', { id, expectedRevision, patch }),
     discardDraft: (id) => request('discard-draft', { id }),
     async observe(id, listener, signal) {
       const controller = new AbortController(),

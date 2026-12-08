@@ -1,6 +1,6 @@
 import {resourceThreadSource} from '../kernel/thread-context.js';
 import { createHash } from 'node:crypto';
-import type { ExternalCapturedFile, ExternalAttachmentOwner } from './attachments.js';
+import type { ExternalAttachmentOwner } from './attachments.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { ExternalAgentConfiguration, ExternalConversation } from '@varin/application-client';
 import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
@@ -91,10 +91,13 @@ async function openManagedProcess(coordinatorHostId: string, client: ManagedSour
   // Attach Harness listeners before subscribing so startup bytes cannot be lost.
   let closing:Promise<void>|undefined;
   const close=()=>{
-    closing??=(async()=>{await stop();await child.detach();})().catch(error=>{closing=undefined;throw error;});
+    closing??=(async()=>{
+      try { await child.detach(); }
+      finally { await stop(); }
+    })().catch(error=>{closing=undefined;throw error;});
     return closing;
   };
-  const attachmentOwner = (original:ExternalAttachmentOwner):ExternalAttachmentOwner => ({...original,
+  const attachmentOwner = <T extends Pick<ExternalAttachmentOwner, 'readExternal' | 'externalPath'>>(original:T):T => ({...original,
     async externalPath(c,ref,attachmentSignal) {
       const retained = await original.readExternal(c,ref,attachmentSignal);
       const digest=createHash('sha256');let length=0;
@@ -113,19 +116,11 @@ async function openManagedProcess(coordinatorHostId: string, client: ManagedSour
       return {path:view.path,kernelEpoch:binding.resourceEpoch};
     }
   });
-  const capture=async(key:string,path:string,captureSignal?:AbortSignal):Promise<ExternalCapturedFile>=>{
-    const request={...address,key,path};
-    const metadata=await client.externalCapture({...request,action:'capture'},captureSignal) as Pick<ExternalCapturedFile,'filename'|'mimeType'|'byteLength'|'contentHash'>;
-    const readPage:ExternalCapturedFile['readPage']=async(offset,length,view)=>client.externalCapture({...request,action:'read',offset,length,...view},captureSignal) as Promise<import('../kernel/protocol.generated.js').KernelObjectSlice>;
-    const chunks=(async function*(){let offset=0;while(offset<metadata.byteLength){const page=await readPage(offset,Math.min(256*1024,metadata.byteLength-offset));const bytes=Buffer.from(page.bytesBase64,'base64');
-      if(page.hash!==metadata.contentHash||page.byteLength!==metadata.byteLength||page.offset!==offset||page.nextOffset!==offset+bytes.length||!bytes.length)throw new Error('Original remote capture changed');offset=page.nextOffset;yield bytes;}})();
-    return {...metadata,chunks,readPage,release:async(committed)=>{await client.externalCapture({...request,action:'release',...(committed?{committed}: {})});}};
-  };
   const files: import('./acp-files.js').AcpFileAccess = (input, fileSignal) => {
     fileSignal?.throwIfAborted();
     return client.externalFile({ ...address, input }, input.action === 'read' ? fileSignal : undefined);
   };
-  return {child,start:()=>child.start(),close,launch,executionCwd:binding.physicalRoot.canonicalRoot,attachmentOwner,capture,files};
+  return {child,start:()=>child.start(),close,launch,executionCwd:binding.physicalRoot.canonicalRoot,attachmentOwner,files};
 }
 
 /** Also used after coordinator restart/deletion, when no live peer exists. */

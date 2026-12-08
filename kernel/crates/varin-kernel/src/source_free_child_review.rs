@@ -64,7 +64,7 @@ fn source_free_dispatch_executes_ordinary_effects_through_both_origins_and_file_
             .unwrap();
         let next = db.accept_child_continuation(next).unwrap();
         assert_eq!(next.source, Some(ChildSource::Absent));
-        assert!(next.source_basis.is_none() && next.launch.source.is_none());
+        assert!(next.source_basis.is_none() && next.launch.as_ref().unwrap().source.is_none());
         assert_eq!(next.code_result, ChildCodeResult::NotApplicable);
         assert_ne!(next.execution_id, original.execution_id);
         assert_eq!(db.child_task(&original.operation_id).unwrap(), original);

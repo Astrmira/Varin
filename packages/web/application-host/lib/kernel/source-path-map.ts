@@ -35,8 +35,10 @@ export async function sourcePathMap(runtime: Pick<AgentRuntimeClient, 'launch' |
         } else {
           runId = execution.trigger.previous_run_id;
           const launch = await runtime.launch(runId, signal);
-          if (!launch?.selection.source) throw new Error('Original continuation source is unavailable');
-          source = launch.selection.source;
+          const previous = launch ? null : (await runtime.childExecutionForRun(runId, signal))?.source;
+          const original = launch?.selection.source ?? (previous?.kind === 'ready' || previous?.kind === 'shared' ? previous.selection : undefined);
+          if (!original) throw new Error('Original continuation source is unavailable');
+          source = original;
         }
       } else return { source, runId: source.environment_run_id ?? runId, prefix:join(source.native_scope??'',prefix) };
     }

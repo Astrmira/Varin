@@ -61,6 +61,7 @@ fn record_sources(table: &str, value: &Value) -> Result<Vec<SourceSelection>> {
         "delegated_executions" => {
             for pointer in [
                 "/launch/source",
+                "/original_exchange_source",
                 "/source_basis/source",
                 "/source_basis/incoming/source",
                 "/source/selection",
@@ -73,18 +74,7 @@ fn record_sources(table: &str, value: &Value) -> Result<Vec<SourceSelection>> {
                 add(value.pointer(pointer))?;
             }
         }
-        "external_conversations" => { add(value.get("nativeWorkspace"))?; add(value.get("executionSource"))?; },
-        "external_children" => {
-            for pointer in [
-                "/source/nativeSource",
-                "/handoff/source",
-                "/handoff/refresh/source",
-                "/handoff/retention_pin/source",
-                "/handoff/root/pin/source",
-            ] {
-                add(value.pointer(pointer))?;
-            }
-        }
+        "thread_harness_bindings" => add(value.get("source"))?,
         _ => (),
     }
     Ok(found)
@@ -116,12 +106,8 @@ impl Catalog {
                 "SELECT d.body,b.thread_id FROM delegated_executions d JOIN operations o ON o.id=d.child_operation_id JOIN runs r ON r.id=o.run_id JOIN branches b ON b.id=r.branch_id",
             ),
             (
-                "external_conversations",
-                "SELECT body,'' FROM external_conversations WHERE coalesce(json_extract(body,'$.deleted'),0)=0 OR coalesce(json_extract(body,'$.cleanupPending'),0)=1",
-            ),
-            (
-                "external_children",
-                "SELECT x.body,'' FROM external_children x JOIN external_conversations c ON c.id=json_extract(x.body,'$.conversation_id') WHERE coalesce(json_extract(c.body,'$.deleted'),0)=0 OR coalesce(json_extract(c.body,'$.cleanupPending'),0)=1",
+                "thread_harness_bindings",
+                "SELECT body,thread_id FROM thread_harness_bindings",
             ),
         ];
         for (table, query) in queries {
@@ -149,7 +135,7 @@ impl Catalog {
         }
         Ok(references)
     }
-    fn source_retirement_threads(&self, drained: &[String]) -> Result<BTreeSet<String>> {
+    pub(super) fn source_retirement_threads(&self, drained: &[String]) -> Result<BTreeSet<String>> {
         let mut ready: BTreeSet<String> = drained.iter().cloned().collect();
         if ready.is_empty() {
             return Ok(ready);
@@ -375,31 +361,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
     #[test]
-    fn surviving_external_source_protects_a_deleted_threads_files_and_deferred_cleanup_survives_retirement()
+    fn surviving_harness_source_protects_a_deleted_threads_files_and_deferred_cleanup_survives_retirement()
      {
         let root = std::env::temp_dir().join(format!("varin-source-retention-{}", Uuid::new_v4()));
         let mut db = Catalog::open(&root).unwrap();
         db.create_thread("owner", "owner-main").unwrap();
         let selected = source();
         db.source_preparation("owner", &selected, false).unwrap();
-        db.db
-            .execute(
-                "INSERT INTO external_conversations(id,body) VALUES('external',?1)",
-                [json!({"nativeWorkspace":selected,"deleted":false}).to_string()],
-            )
-            .unwrap();
+        db.create_thread("other", "other-main").unwrap();
+        db.db.execute("INSERT INTO thread_harness_bindings(thread_id,branch_id,principal,body)
+            VALUES('other','other-main','',?1)", [json!({"source":selected}).to_string()]).unwrap();
         delete(&mut db);
         assert!(
             db.capture_source_retirements(&["owner".into()])
                 .unwrap()
                 .is_empty()
         );
-        db.db
-            .execute(
-                "UPDATE external_conversations SET body=?1 WHERE id='external'",
-                [json!({"deleted":true}).to_string()],
-            )
-            .unwrap();
+        db.db.execute("DELETE FROM thread_harness_bindings WHERE thread_id='other'", []).unwrap();
         let pending = db.capture_source_retirements(&["owner".into()]).unwrap();
         assert_eq!(pending.len(), 1);
         db.retire_deleted_threads(&[]).unwrap();

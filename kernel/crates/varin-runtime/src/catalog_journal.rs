@@ -37,6 +37,11 @@ impl Catalog {
                 SELECT r.id, r.rowid, 0, json_extract(l.body,'$.selection.source')
                 FROM runs r JOIN run_launches l ON l.id=r.id WHERE json_extract(r.body,'$.thread_id')=?1
                 UNION ALL
+                SELECT r.id, r.rowid, 0, json_extract(h.body,'$.source')
+                FROM runs r JOIN harness_run_sessions s ON s.run_id=r.id
+                JOIN thread_harness_bindings h ON h.thread_id=s.thread_id
+                WHERE h.thread_id=?1 AND h.branch_id=?2
+                UNION ALL
                 SELECT r.id, r.rowid, 1, json_extract(o.body,'$.resource_source')
                 FROM runs r JOIN operations o ON o.run_id=r.id WHERE json_extract(r.body,'$.thread_id')=?1
                   AND json_extract(o.body,'$.intent.contract.name') IN ('file_write','file_edit')
@@ -44,7 +49,7 @@ impl Catalog {
             ) SELECT run_id, source FROM locations WHERE source IS NOT NULL
               ORDER BY sequence DESC, priority, source",
         )?;
-        let rows=query.query_map([thread],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        let rows=query.query_map(params![thread,branch],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         let mut seen=std::collections::BTreeSet::new();
         let mut result=Vec::new();
         for (run,body) in rows {
@@ -243,6 +248,10 @@ impl RecoveryRangeRead {
     }
     pub fn load(self) -> Result<Vec<RecoveryRangeTurn>> {
         let db = self.reader.checkout()?;
+        let harness_source = db.query_row("SELECT body FROM thread_harness_bindings WHERE thread_id=?1",
+            [&self.thread], |row| row.get::<_, String>(0)).optional()?
+            .map(|body| serde_json::from_str::<super::harness_threads::HarnessBinding>(&body)).transpose()?
+            .and_then(|binding| binding.source);
         let mut entries = Vec::new();
         if let Some(run_id) = &self.run_id {
             let mut query = db.prepare("SELECT body FROM history WHERE run_id=?1 ORDER BY rowid")?;
@@ -281,7 +290,7 @@ impl RecoveryRangeRead {
             .collect::<std::collections::BTreeSet<_>>();
         for run_id in runs {
             let main_source = optional_record::<launch_content::LaunchMetadata>(&db, "run_launches", &run_id)?
-                .and_then(|launch| launch.selection.source);
+                .and_then(|launch| launch.selection.source).or_else(|| harness_source.clone());
             let mut ops = db.prepare("SELECT body FROM operations WHERE run_id=?1 AND json_extract(body,'$.effect') != 'none' AND json_extract(body,'$.intent.kind')='tool'")?;
             let mut rows = ops.query([&run_id])?;
             let mut model_ranges: std::collections::HashMap<String, crate::execution::HistoryRange> = std::collections::HashMap::new();
@@ -398,7 +407,7 @@ impl RecoveryRangeRead {
                     "run_launches",
                     &run.id,
                 )?
-                .and_then(|launch| launch.selection.source);
+                .and_then(|launch| launch.selection.source).or_else(|| harness_source.clone());
                 let execution_id = format!("{}:{}", run.id, item.id);
                 let uncovered = external.contains(&execution_id);
                 turn_start = result.len();

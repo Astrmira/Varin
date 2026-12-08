@@ -182,6 +182,7 @@ fn derivation(f: &Fixture, child: &ChildTask) -> (HostToolBinding, Vec<McpChildD
             .load()
             .unwrap()
             .launch
+            .unwrap()
             .mcp_binding
             .unwrap();
     let mut binding = original.clone();

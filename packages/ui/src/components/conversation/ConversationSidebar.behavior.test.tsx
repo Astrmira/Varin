@@ -5,7 +5,6 @@ import type { ThreadSummary } from '@varin/protocol';
 import { ConversationSidebar } from './ConversationSidebar';
 import { selectedComposerKey, threadHostKey, useThreadStore } from '@/stores/useThreadStore';
 import { useThreadDraftStore } from '@/stores/useThreadDraftStore';
-import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -316,7 +315,6 @@ it('opens calendar with the selected native conversation model and branch', asyn
   const identity = { runtime: 'agent' as const, threadId: 'parent', branchId: 'selected-branch' };
   const model = { providerId: 'channel', modelId: 'registered-model', thinkingLevel: 'xhigh' as const };
   await act(async () => {
-    useExternalAgentStore.setState({ selectedId: null });
     useThreadStore.setState({ hostKey: threadHostKey(), selectedIdentity: identity, selectedDraftKey: null });
     useThreadDraftStore.getState().patch(selectedComposerKey(useThreadStore.getState())!, { model });
   });
@@ -325,10 +323,9 @@ it('opens calendar with the selected native conversation model and branch', asyn
   expect(useUIStore.getState().scheduledTasksConversation).toEqual({ identity, model });
 });
 
-it('does not use a stale native selection while viewing an external conversation', async () => {
-  await act(async () => { useExternalAgentStore.setState({ selectedId: 'external-current' }); });
+it('opens the calendar without a Thread target while preparing a new draft', async () => {
+  await act(async () => useThreadStore.setState({ selectedIdentity: null, selectedDraftKey: 'new-harness' }));
   const button = [...container.querySelectorAll<HTMLButtonElement>('button')].find(value => value.textContent === 'tasksHub.title')!;
   await act(async () => button.click());
-  expect(useUIStore.getState().scheduledTasksConversation).toBeNull();
-  await act(async () => { useExternalAgentStore.setState({ selectedId: null }); });
+  expect(useUIStore.getState().scheduledTasksConversation?.identity).toBeUndefined();
 });

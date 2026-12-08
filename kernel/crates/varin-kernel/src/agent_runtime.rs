@@ -121,14 +121,6 @@ impl AgentControl {
         let catalog = catalog
             .lock()
             .map_err(|_| KernelError::Storage("Catalog owner failed".into()))?;
-        if let Some(child) = catalog.external_child(id).map_err(domain)? {
-            let handoff = child.handoff.ok_or_else(|| KernelError::Authorization("external delegate has no file source".into()))?;
-            if child.resources_released || child.conversation_id != p.child_thread_id
-                || format!("external-source:{id}") != p.child_branch_id || handoff.operation_id != p.handoff_operation_id {
-                return Err(KernelError::Authorization("source claim does not identify the original external delegate".into()));
-            }
-            return Ok(handoff);
-        }
         let child = catalog.child_task(id).map_err(domain)?;
         if child.resources_released {
             return Err(KernelError::Authorization(
@@ -930,13 +922,14 @@ pub(crate) fn spawn(
                             }
                         }
                         if method == "runtime.external.command" {
+                            let bridge = driver_bridge.clone();
                             let runtime = runtime.clone();
                             let response_id = id.clone();
                             let response_sender = responses.clone();
                             let done = finished.clone();
                             let cancelled = cancellation.clone();
                             thread::spawn(move || {
-                                let result = external_commands::execute(runtime, params, &cancelled);
+                                let result = external_commands::execute(runtime, &bridge, params, &cancelled);
                                 let response = match result {
                                     Ok(value) => response_ok(&response_id, value),
                                     Err(error) => response_error(&response_id, &error),
@@ -1784,12 +1777,24 @@ pub(crate) fn spawn(
                             } else {
                                 serde_json::from_value(params)?
                             };
-                            let run = runtime
-                                .catalog()
-                                .lock()
-                                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
-                                .run(&p.run_id)
-                                .map_err(domain)?;
+                            let (run, harness) = {
+                                let catalog = runtime.catalog();
+                                let catalog = catalog.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
+                                let run = catalog.run(&p.run_id).map_err(domain)?;
+                                let harness = catalog.harness_binding(&run.thread_id).map_err(domain)?.is_some();
+                                (run, harness)
+                            };
+                            if harness {
+                                if selected.is_some() || p.credential_scope.is_some() || p.tool_binding.is_some()
+                                    || p.mcp_binding.is_some() || p.extension_bindings.is_some()
+                                    || p.policy_binding.is_some() || p.driver_binding.is_some() {
+                                    return Err(KernelError::Protocol("Harness Runs use their Thread's executor binding".into()));
+                                }
+                                let bridge = driver_bridge.clone();
+                                let handle = runtime.start_harness(&run.id, move |context| bridge.run_harness(context))
+                                    .map_err(|error| KernelError::Operation(error.to_string()))?;
+                                return Ok(json!({"runId":handle.run_id,"epoch":handle.epoch}));
+                            }
                             let preparation = crate::run_assembly::RunPreparation::new(p, &run)?;
                             let assembly = crate::run_assembly::RunAssembly {
                                 runtime: runtime.clone(),
@@ -2664,9 +2669,14 @@ fn dispatch(catalog: &mut Catalog, method: &str, params: Value) -> Result<Value,
                     &catalog.request_cancel_run(&p.run_id).map_err(domain)?,
                 ))
             } else {
-                Ok(serde_json::to_value(
-                    catalog.run(&p.run_id).map_err(domain)?,
-                )?)
+                let run = catalog.run(&p.run_id).map_err(domain)?;
+                let harness = catalog.harness_binding(&run.thread_id).map_err(domain)?.is_some();
+                let mut view = serde_json::to_value(&run)?;
+                if harness {
+                    view["executor"] = json!("harness");
+                    view["executor_startable"] = json!(catalog.harness_run_can_prepare(&run).map_err(domain)?);
+                }
+                Ok(view)
             }
         }
         "runtime.observer.read" => {

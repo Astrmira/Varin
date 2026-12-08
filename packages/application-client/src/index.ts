@@ -60,6 +60,7 @@ export * from './content-reference.js';
 export * from './content-reference-input.js';
 export * from './external-agents.js';
 export * from './external-tool-observation.js';
+export * from './harness-history.js';
 export { PartialJson } from './partial-json.js';
 export * from './usage.js';
 

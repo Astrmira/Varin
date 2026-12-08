@@ -383,13 +383,14 @@ impl Catalog {
             })
             .collect::<Result<Vec<_>>>()?;
         check()?;
+        let harness_review = active_run.as_ref().map(|run| self.harness_review_required(run)).transpose()?.unwrap_or(false);
         Ok(
             json!({"identity":{"runtime":"agent","threadId":thread_id,"branchId":branch_id},
             "eventCursor":event_cursor,"thread":thread,"history":history,"historyPage":history_page,"historyPresentations":history_presentations,
             "inputs":inputs,"operations":operations,
             "context":{"checkpoint":checkpoint,"jobs":jobs},"followups":followups,"goals":goals,
             "children":children,"childExecutions":child_executions,"childDirectory":directory,"childActivity":child_activity,
-            "delegatedExecutions":delegated_executions,"activeRun":active_run,"modelActivity":model_activity,"runFailure":run_failure,
+            "delegatedExecutions":delegated_executions,"activeRun":active_run,"harnessReview":harness_review,"modelActivity":model_activity,"runFailure":run_failure,
             "launch":launch,"modelSelection":model_selection,"policySelection":policy_selection}),
         )
     }

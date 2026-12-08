@@ -35,6 +35,7 @@ type RecordPutInput = {
 };
 
 type KernelBlobClient = {
+  objectViewRelease?(input: { workspaceId: string; viewId: string }): Promise<unknown>;
   getOperation?(operationId: string): Promise<Record<string, unknown> | null>;
   getBlob(
     hash: string,

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { normalizePathIdentity } from '../workspace/path-safety.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { ChildSourceHandoff, DelegatedExecution, LaunchSource, UnacceptedChildSourcePin } from './protocol.generated.js';
 import { sourceToolSchemas, savedSourceLaunch } from './source-launch.js';
@@ -62,7 +63,7 @@ export async function withManagedChildSource<T>(
   }
   // This reader owns the original preparation basis, not the ready child's Run
   // source. The continuation launch template intentionally has no source.
-  const selection = savedSourceLaunch(child.parent_run_id, source, sourceToolSchemas({ ...child.launch, source }).map(tool => tool.name));
+  const selection = savedSourceLaunch(child.parent_run_id, source, child.launch ? sourceToolSchemas({ ...child.launch, source }).map(tool => tool.name) : []);
   const { runId: _run, ...preparedSource } = selection;
   const handoff = child.source && child.source.kind !== 'absent' ? child.source.handoff : null;
   if (child.trigger.kind === 'dispatch' && !handoff) throw new Error('Original child handoff is unavailable');
@@ -168,27 +169,37 @@ export function createManagedChildSourceService(options: {
       if (!isDeepStrictEqual(scope.source, source)) throw new Error('Child preparation differs from its admitted source');
       if (operation.execution.selected_profile.work_mode === 'isolated_write') await requireNativeWorkspaceBackend(options.storage.client.scoped(scope.grant), signal);
       const store = new KernelWorkingStateRootStore(await context(scope));
-      if (operation.execution.trigger.kind !== 'dispatch') {
-        const child = operation.execution, basis = child.source_basis;
-        if (basis?.kind === 'refreshed') {
-          return prepareRefreshedContinuationSourceStore(child, store, signal);
-        }
-        if (!basis || !basis.source.branch_id || basis.source.revision === null) throw new Error('Continuation source is unavailable');
-        const pin = await store.openBranchHandoffPin(basis.source.branch_id, `child-pin:${child.execution_id}`,
-          {root:basis.root,revision:basis.source.revision,writeRevision:basis.source.revision},signal);
-        return prepareContinuationSourceStore(child, store, signal, pin);
-      }
-      return prepareChildSourceStore(operation.execution, { store, capture: options.capture, capturePhysical,
-        physical: async root => {
-          if (!scope.physicalRoot || !isDeepStrictEqual(scope.physicalRoot, { ...root, hostId: scope.physicalRoot.hostId })) {
-            throw new Error('Child physical handoff differs from its admitted target');
+      const prepare = async (): Promise<ChildSourcePreparation> => {
+        if (operation.execution.trigger.kind !== 'dispatch') {
+          const child = operation.execution, basis = child.source_basis;
+          if (basis?.kind === 'refreshed') {
+            return prepareRefreshedContinuationSourceStore(child, store, signal);
           }
-          return new KernelWorkingStateRootStore(await options.storage.contextFromSourceGrant({
-            grant: scope.grant, owningWorkspaceId: source.workspace_id, executionWorkspaceId: source.execution_workspace_id,
-            rootId: root.rootId, canonicalRoot: root.canonicalRoot,
-          }));
-        },
-      }, signal);
+          if (!basis || !basis.source.branch_id || basis.source.revision === null) throw new Error('Continuation source is unavailable');
+          const pin = await store.openBranchHandoffPin(basis.source.branch_id, `child-pin:${child.execution_id}`,
+            {root:basis.root,revision:basis.source.revision,writeRevision:basis.source.revision},signal);
+          return prepareContinuationSourceStore(child, store, signal, pin);
+        }
+        return prepareChildSourceStore(operation.execution, { store, capture: options.capture, capturePhysical,
+          physical: async root => {
+            if (!scope.physicalRoot || scope.physicalRoot.rootId !== root.rootId
+              || normalizePathIdentity(scope.physicalRoot.canonicalRoot) !== normalizePathIdentity(root.canonicalRoot)) {
+              throw new Error('Child physical handoff differs from its admitted target');
+            }
+            return new KernelWorkingStateRootStore(await options.storage.contextFromSourceGrant({
+              grant: scope.grant, owningWorkspaceId: source.workspace_id, executionWorkspaceId: source.execution_workspace_id,
+              rootId: root.rootId, canonicalRoot: root.canonicalRoot,
+            }));
+          },
+        }, signal);
+      };
+      const prepared = await prepare();
+      if (operation.execution.launch === null && prepared.source.mode === 'native_workspace') {
+        const owner = options.storage.client.nativeWorkspaces;
+        if (!owner) throw new Error('Native workspace admission is unavailable');
+        await owner.open(prepared.source, signal);
+      }
+      return prepared;
     }
     if (operation.kind === 'child_result_read' || operation.kind === 'child_result_prepare' || operation.kind === 'child_result_publish') {
       const child = operation.execution;

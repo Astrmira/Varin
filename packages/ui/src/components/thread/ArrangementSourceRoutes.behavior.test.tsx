@@ -39,7 +39,7 @@ it('loads original mappings and saves exact object and selected ordinary task wi
   const choices = [...field('Linked conversation or task').querySelectorAll('option')].map(option => option.textContent);
   expect(choices).toContain('child-task'); expect(choices).not.toContain('other-bot');
   await edit('Exact source object ID', ' object:exact '); await edit('Linked conversation or task', JSON.stringify(['child-task', 'main'])); await click('Save object link');
-  expect(putSourceRoute).toHaveBeenCalledExactlyOnceWith({ ...identity, route: { followupId: 'watch', expectedRevision: 4, objectId: ' object:exact ', threadId: 'child-task', branchId: 'main', externalConversationId: null, userInput: false, senderId: null } });
+  expect(putSourceRoute).toHaveBeenCalledExactlyOnceWith({ ...identity, route: { followupId: 'watch', expectedRevision: 4, objectId: ' object:exact ', threadId: 'child-task', branchId: 'main', userInput: false, senderId: null } });
   expect(container.textContent).toContain('Object link saved.');
 });
 it('preserves draft and revision through refresh and retries an uncertain write only on explicit action', async () => {
@@ -94,19 +94,4 @@ it('removes only the explicitly selected object through the original management 
   sourceRoutes.mockResolvedValue([{ followupId: 'watch', expectedRevision: 4, objectId: 'object-a', threadId: 'task', branchId: 'main', userInput: false }]);
   await render(); expect(removeSourceRoute).not.toHaveBeenCalled(); await click('Remove link for object-a');
   expect(removeSourceRoute).toHaveBeenCalledExactlyOnceWith({ ...identity, followupId: 'watch', expectedRevision: 4, objectId: 'object-a' });
-});
-
-it('links an object to an external conversation while retaining the native anchor and clears it on explicit native reassignment', async () => {
-  state.external = [{ id: 'external-task', title: 'Codex task', configurationId: 'external-config', harness: 'codex', revision: 1 } as ExternalConversation];
-  await render(); await edit('Exact source object ID', 'issue-17'); await edit('Linked conversation or task', JSON.stringify(['external', 'external-task', null])); await click('Save object link');
-  expect(putSourceRoute.mock.calls[0]![0]).toMatchObject({ ...identity, route: { threadId: identity.threadId, branchId: identity.branchId, externalConversationId: 'external-task', objectId: 'issue-17' } });
-  await edit('Linked conversation or task', JSON.stringify(['task', 'main'])); await click('Save object link');
-  expect(putSourceRoute.mock.calls[1]![0].route).toMatchObject({ threadId: 'task', branchId: 'main', externalConversationId: null });
-});
-
-it('edits an existing external object route without replacing its original native anchor with the management entry', async () => {
-  state.external = [{ id: 'external-task', title: 'Codex task', configurationId: 'external-config', harness: 'codex', revision: 1 } as ExternalConversation];
-  sourceRoutes.mockResolvedValue([{ followupId: 'watch', expectedRevision: 4, objectId: 'existing-external', threadId: 'original-native-anchor', branchId: 'original-native-branch', externalConversationId: 'external-task', userInput: false }]);
-  await render(); await click('Edit link for existing-external'); await click('Save object link');
-  expect(putSourceRoute.mock.calls[0]![0]).toMatchObject({ ...identity, route: { threadId: 'original-native-anchor', branchId: 'original-native-branch', externalConversationId: 'external-task', objectId: 'existing-external' } });
 });

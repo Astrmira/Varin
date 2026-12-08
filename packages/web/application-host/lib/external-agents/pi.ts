@@ -50,6 +50,7 @@ export async function connectPi(
         return {
           id: `${text(model.provider)}/${text(model.id)}`,
           name: text(model.name) || text(model.id),
+          provider: text(model.provider),
           thinkingLevels: piThinkingLevels(model),
         };
       })

@@ -80,7 +80,6 @@ fn input(id: &str, timing: EventTiming) -> ArrangementInput {
         repeat: FollowupRepeat::Each,
         first_contact: None,
         source_run_id: None,
-        external_conversation_id: None,
     }
 }
 fn arrange(db: &mut Catalog, id: &str, timing: EventTiming) -> Followup {
@@ -646,7 +645,6 @@ fn object_routes_preserve_other_targets_and_only_trusted_sender_mapping_is_user_
         branch_id: "work-main".into(),
         sender_id: Some("me".into()),
         user_input: true,
-        external_conversation_id: None,
     };
     let routed = db.put_event_source_route(route.clone()).unwrap();
     assert_eq!(routed.revision, 2);
@@ -757,7 +755,6 @@ fn selected_target_repair_preserves_object_routes_and_rebuilds_revoked_sender_tr
         branch_id: "work-main".into(),
         sender_id: Some("me".into()),
         user_input: true,
-        external_conversation_id: None,
     })
     .unwrap();
     let mut trusted = incoming("trusted", None);
@@ -905,7 +902,6 @@ fn calendar_slot_freezes_every_routed_target_and_cancelled_owners_do_not_steal_f
         branch_id: "work-main".into(),
         sender_id: None,
         user_input: false,
-        external_conversation_id: None,
     })
     .unwrap();
     let mut other = incoming("other", None);
@@ -1087,7 +1083,6 @@ fn revoking_sender_trust_reprepares_bound_but_unconsumed_input_on_active_run() {
         branch_id: "work-main".into(),
         sender_id: Some("me".into()),
         user_input: true,
-        external_conversation_id: None,
     })
     .unwrap();
     let mut own = incoming("own", None);
@@ -1114,7 +1109,6 @@ fn revoking_sender_trust_reprepares_bound_but_unconsumed_input_on_active_run() {
         branch_id: "work-main".into(),
         sender_id: None,
         user_input: false,
-        external_conversation_id: None,
     })
     .unwrap();
     assert_eq!(deliver(&mut db), ids);
@@ -1222,7 +1216,6 @@ fn removed_object_route_stays_default_after_auth_claim_and_other_objects_still_c
         branch_id: "work-main".into(),
         sender_id: None,
         user_input: false,
-        external_conversation_id: None,
     })
     .unwrap();
     receive(&mut db, vec![incoming("one", None)], None, Some("a")).unwrap();
@@ -1274,7 +1267,6 @@ fn another_bots_ordinary_child_is_a_valid_same_user_target_but_its_entry_is_not(
         branch_id: child.parent_branch_id.clone(),
         sender_id: None,
         user_input: false,
-        external_conversation_id: None,
     };
     assert!(f.db.put_event_source_route(route.clone()).is_err());
     route.thread_id = child.child_thread_id.clone();
@@ -1415,33 +1407,6 @@ fn ordinary_target_tool_edits_its_existing_bot_arrangement_without_claiming_a_bo
     let current = edit(&mut db, args.clone());
     assert_eq!(current.thread_id, "ordinary");
     assert_eq!(current.branch_id, "ordinary-main");
-    for command in [
-        json!({"action":"configure","key":"config","expectedRevision":0,"value":{"agents":[{"id":"agent","name":"Agent","harness":"codex","enabled":true,"command":"codex","args":[]}],"defaultAgent":"agent"}}),
-        json!({"action":"create","key":"external-task","id":"external:task","configurationId":"agent","harness":"codex","title":"Existing work","cwd":"/workspace","principalId":null}),
-    ] {
-        let prepared = db
-            .prepare_external(serde_json::from_value(command).unwrap())
-            .load()
-            .unwrap();
-        db.execute_external(prepared).unwrap().load().unwrap();
-    }
-    let mut external = args.clone();
-    external["externalConversationId"] = json!("external:task");
-    assert_eq!(
-        edit(&mut db, external).external_conversation_id.as_deref(),
-        Some("external:task")
-    );
-    let preserved = edit(&mut db, args.clone());
-    assert_eq!(
-        preserved.external_conversation_id.as_deref(),
-        Some("external:task")
-    );
-    assert_eq!(preserved.thread_id, "ordinary");
-    let mut native = args;
-    native["externalConversationId"] = serde_json::Value::Null;
-    let restored = edit(&mut db, native);
-    assert_eq!(restored.external_conversation_id, None);
-    assert_eq!(restored.thread_id, "ordinary");
 }
 
 #[test]

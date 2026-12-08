@@ -24,6 +24,7 @@ export function canRespondToQuestion(operation: ThreadSnapshot['operations'][num
     || operation.phase !== 'waiting' || operation.cancel_requested || run.cancel_requested
     || ['completed', 'failed', 'cancelled'].includes(run.state)) return false;
   if (run.state === 'waiting' && run.waiting_on === operation.waiting_on) return true;
+  if ((operation.intent as { kind?: string } | null)?.kind === 'harness_question') return operation.handed_off;
   const acceptance = operation.call_completion;
   return launch?.run_id === run.id && launch.selection.driver.kind === 'extension'
     && operation.handed_off && acceptance?.kind === 'job_accepted'

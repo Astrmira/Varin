@@ -158,7 +158,6 @@ pub struct ArrangementInput {
     pub repeat: FollowupRepeat,
     pub first_contact: Option<FirstContactPolicy>,
     pub source_run_id: Option<String>,
-    pub external_conversation_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -268,9 +267,6 @@ pub(super) fn target_hold(db: &Connection, d: &Definition) -> Result<Option<Hold
             return Ok(Some(HoldReason::BotSuspended));
         }
     }
-    if let Some(conversation) = &d.external_conversation_id {
-        return super::external::target_hold(db, conversation);
-    }
     Ok(None)
 }
 fn validate_target(db: &Connection, input: &ArrangementInput) -> Result<()> {
@@ -311,14 +307,6 @@ fn validate_target(db: &Connection, input: &ArrangementInput) -> Result<()> {
         return Err(RuntimeError::Conflict(
             "arrangement Bot and target principal differ".into(),
         ));
-    }
-    if input.first_contact.is_some() && input.external_conversation_id.is_some() {
-        return Err(RuntimeError::Invalid(
-            "first contact sessions require a native Bot target".into(),
-        ));
-    }
-    if let Some(conversation) = &input.external_conversation_id {
-        super::external::validate_target(db, principal.as_deref(), conversation)?;
     }
     validate_identity(&EventSourceIdentity {
         principal_id: principal,
@@ -913,7 +901,6 @@ pub(super) fn observe_events(
                 thread_id: d.thread_id.clone(),
                 branch_id: d.branch_id.clone(),
                 user_input: false,
-                external_conversation_id: d.external_conversation_id.clone(),
             },
             vec![],
         ));
@@ -943,7 +930,6 @@ pub(super) fn observe_events(
             user_input: target.user_input,
             passive: !force && d.timing == EventTiming::Passive,
             cancelled: false,
-            external_delivery: None,
         };
         save_batch(tx, d, &v)?;
         d.wait.trigger_cursor = Some(v.trigger_cursor);
@@ -979,9 +965,6 @@ fn withdraw_unconsumed_batch(tx: &Transaction<'_>, v: &Occurrence) -> Result<boo
         tx.execute("DELETE FROM attachment_deliveries WHERE holder_kind='input' AND holder_id=?1", [id])?;
         tx.execute("DELETE FROM input_history_content WHERE input_id=?1", [id])?;
         tx.execute("DELETE FROM input_queue WHERE id=?1", [id])?;
-    }
-    if let Some(receipt) = &v.external_delivery {
-        if !super::external::cancel(tx, receipt)? { return Ok(false); }
     }
     Ok(true)
 }
@@ -1023,14 +1006,6 @@ fn refresh_uncommitted_batches(tx: &Transaction<'_>, d: &Definition) -> Result<(
     for raw in rows {
         let mut v: Occurrence = serde_json::from_str(&raw)?;
         if !withdraw_unconsumed_batch(tx, &v)? { continue; }
-        let mut replace = false;
-        if v.external_delivery.is_some() {
-            let mut old = v.clone();
-            old.cancelled = true;
-            put(tx, "followup_occurrences", &old.id, &old)?;
-            v.external_delivery = None;
-            replace = true;
-        }
         v.input_id = None;
         let TriggerEvidence::PluginEvents {
             event_ids,
@@ -1060,7 +1035,6 @@ fn refresh_uncommitted_batches(tx: &Transaction<'_>, d: &Definition) -> Result<(
                     thread_id: d.thread_id.clone(),
                     branch_id: d.branch_id.clone(),
                     user_input: false,
-                    external_conversation_id: d.external_conversation_id.clone(),
                 },
                 vec![],
             ));
@@ -1077,7 +1051,7 @@ fn refresh_uncommitted_batches(tx: &Transaction<'_>, d: &Definition) -> Result<(
                 received_at_ms,
                 calendar_occurrence_id: calendar_occurrence_id.clone(),
             };
-            if index == 0 && !replace {
+            if index == 0 {
                 put(tx, "followup_occurrences", &revised.id, &revised)?;
             } else {
                 let cursor = event(
@@ -1149,13 +1123,7 @@ pub(crate) fn collect_payloads(db: &Connection) -> Result<()> {
     db.execute("UPDATE followup_events SET content_ref=NULL WHERE content_ref IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM followup_event_matches m JOIN followups f ON f.id=m.followup_id LEFT JOIN followup_occurrences o ON o.id=m.occurrence_id LEFT JOIN input_queue q ON q.id=o.input_id
             WHERE m.event_id=followup_events.id AND m.discarded=0 AND json_extract(f.body,'$.state')!='cancelled'
-            AND (m.occurrence_id IS NULL OR (o.input_id IS NULL AND (json_extract(o.body,'$.external_delivery') IS NULL OR EXISTS(
-                SELECT 1 FROM external_turns x WHERE x.id=json_extract(o.body,'$.external_delivery.turn_id')
-                  AND json_extract(x.body,'$.status') IN ('queued','awaiting_input','preparing')
-                  AND NOT EXISTS(SELECT 1 FROM external_input_executions e JOIN external_turns consumer ON consumer.id=e.turn_id
-                    WHERE e.input_id=x.id AND e.role<>'primary'
-                    AND json_extract(consumer.body,'$.status') NOT IN ('queued','preparing'))
-            ))) OR (q.state='queued' AND json_extract(q.body,'$.origin.activation.state') NOT IN ('cancelled','failed'))))
+            AND (m.occurrence_id IS NULL OR o.input_id IS NULL OR (q.state='queued' AND json_extract(q.body,'$.origin.activation.state') NOT IN ('cancelled','failed'))))
         AND NOT EXISTS(SELECT 1 FROM followups f
             JOIN followup_event_sources s ON s.id=followup_events.source_id
             WHERE json_extract(f.body,'$.trigger.kind')='plugin_event' AND json_extract(f.body,'$.state')!='cancelled'
@@ -1209,7 +1177,6 @@ fn put_arrangement_tx(
             return Err(RuntimeError::Conflict("arrangement was cancelled".into()));
         }
         let same = old.first_contact == input.first_contact
-            && old.external_conversation_id == input.external_conversation_id
             && old.thread_id == input.thread_id
             && old.branch_id == input.branch_id
             && old.name.as_deref() == Some(&input.name)
@@ -1244,7 +1211,7 @@ fn put_arrangement_tx(
             source_run_id: input.source_run_id.clone(),
             principal_id: principals::thread(tx, &input.thread_id)?,
             first_contact: input.first_contact.clone(),
-            external_conversation_id: input.external_conversation_id.clone(),
+            delivery_target: None,
             owner: FollowupOwner::Bot {
                 bot_id: input.bot_id.clone(),
             },
@@ -1297,7 +1264,6 @@ fn put_arrangement_tx(
     d.timing = input.timing;
     d.repeat = input.repeat;
     d.first_contact = input.first_contact;
-    d.external_conversation_id = input.external_conversation_id;
     d.thread_id = input.thread_id;
     d.branch_id = input.branch_id;
     d.trigger = FollowupTrigger::PluginEvent {
@@ -1354,7 +1320,7 @@ fn backlog_tx(tx: &Transaction<'_>, input: EventBacklogInput) -> Result<Followup
             // Held batches have already left `pending`, even when no input can
             // yet be admitted (for example while the Bot sleeps). Retain this
             // explicit request on the original batch until admission is possible.
-            let held = tx.prepare("SELECT body FROM followup_occurrences WHERE followup_id=?1 AND input_id IS NULL AND json_extract(body,'$.external_delivery') IS NULL AND json_extract(body,'$.cancelled')=0")?
+            let held = tx.prepare("SELECT body FROM followup_occurrences WHERE followup_id=?1 AND input_id IS NULL AND json_extract(body,'$.cancelled')=0")?
                 .query_map([&d.id], |r| r.get::<_, String>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
             for raw in held {
                 let mut v: Occurrence = serde_json::from_str(&raw)?;
@@ -1380,13 +1346,6 @@ fn backlog_tx(tx: &Transaction<'_>, input: EventBacklogInput) -> Result<Followup
                     [&row.id],
                 )?;
             }
-            let rows=tx.prepare("SELECT body FROM followup_occurrences WHERE followup_id=?1 AND json_extract(body,'$.external_delivery') IS NOT NULL AND json_extract(body,'$.cancelled')=0")?.query_map([&d.id],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
-            for raw in rows {
-                let v: Occurrence = serde_json::from_str(&raw)?;
-                if let Some(receipt) = v.external_delivery {
-                    super::external::retry(tx, &receipt)?;
-                }
-            }
             observe_events(tx, &mut d, observations::wall_time_ms()?, true)?;
         }
         EventBacklogAction::Discard => {
@@ -1398,11 +1357,6 @@ fn backlog_tx(tx: &Transaction<'_>, input: EventBacklogInput) -> Result<Followup
             let unfinished=tx.prepare("SELECT o.body FROM followup_occurrences o LEFT JOIN input_queue q ON q.id=o.input_id WHERE o.followup_id=?1 AND (o.input_id IS NULL OR q.state='queued')")?.query_map([&d.id],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
             for raw in unfinished {
                 let mut occurrence: Occurrence = serde_json::from_str(&raw)?;
-                if let Some(receipt) = &occurrence.external_delivery {
-                    if !super::external::cancel(tx, receipt)? {
-                        continue;
-                    }
-                }
                 occurrence.cancelled = true;
                 put(tx, "followup_occurrences", &occurrence.id, &occurrence)?;
                 if let Some(input) = &occurrence.input_id {
@@ -1533,12 +1487,11 @@ impl Catalog {
                 repeat,
                 thread_id,
                 branch_id,
-                external_conversation_id,
                 first_contact,
             } => {
                 let key =
                     followup_id.unwrap_or_else(|| format!("followup:tool:{}", c.operation_id));
-                let (bot_id, default_thread, default_branch, default_external) = if let Some(old) =
+                let (bot_id, default_thread, default_branch) = if let Some(old) =
                     optional_record::<Definition>(&self.db, "followups", &key)?
                 {
                     if !tool_owns(&self.db, &old, &run.thread_id, &run.branch_id)? {
@@ -1555,13 +1508,12 @@ impl Catalog {
                         bot_id,
                         old.thread_id,
                         old.branch_id,
-                        old.external_conversation_id,
                     )
                 } else {
                     let bot_id = bot::thread_bot(&self.db, &run.thread_id)?.ok_or_else(|| {
                         RuntimeError::Conflict("long-term arrangement requires a Bot owner".into())
                     })?;
-                    (bot_id, run.thread_id.clone(), run.branch_id.clone(), None)
+                    (bot_id, run.thread_id.clone(), run.branch_id.clone())
                 };
                 let input = ArrangementInput {
                     key,
@@ -1577,15 +1529,6 @@ impl Catalog {
                     repeat,
                     first_contact,
                     source_run_id: Some(run.id),
-                    external_conversation_id: if call
-                        .arguments
-                        .get("externalConversationId")
-                        .is_some()
-                    {
-                        external_conversation_id
-                    } else {
-                        default_external
-                    },
                 };
                 validate_target(&self.db, &input)?;
                 (Some(input), None)
@@ -1596,7 +1539,6 @@ impl Catalog {
                 object_id,
                 thread_id,
                 branch_id,
-                external_conversation_id,
             } => {
                 let d: Definition = record(&self.db, "followups", &followup_id)?;
                 if !tool_owns(&self.db, &d, &run.thread_id, &run.branch_id)? {
@@ -1612,7 +1554,6 @@ impl Catalog {
                     branch_id,
                     sender_id: None,
                     user_input: false,
-                    external_conversation_id,
                 });
                 (None, None)
             }
@@ -1706,8 +1647,6 @@ pub(super) fn ingress_target_hold(
     actual.thread_id = row.thread_id.clone();
     actual.branch_id = row.branch_id.clone();
     // This is the native input queue. An explicit native object route must not
-    // inherit the definition's different external default at consumption time.
-    actual.external_conversation_id = None;
     target_hold(db, &actual)
 }
 
@@ -1722,16 +1661,6 @@ pub(in crate::catalog) fn calendar_batches_ended(db: &Connection, id: &str) -> R
         let o: Occurrence = serde_json::from_str(&raw)?;
         let d: Definition = serde_json::from_str(&definition)?;
         if o.cancelled {
-            continue;
-        }
-        if let Some(receipt) = &o.external_delivery {
-            let view = super::external::project(db, receipt)?;
-            if !matches!(
-                view.state.as_str(),
-                "completed" | "failed" | "cancelled" | "interrupted"
-            ) {
-                return Ok(false);
-            }
             continue;
         }
         let Some(input) = o.input_id else {
@@ -1762,7 +1691,7 @@ pub(in crate::catalog) fn calendar_batches_ended(db: &Connection, id: &str) -> R
     Ok(!outstanding)
 }
 pub(super) fn settle_calendar_slots(tx: &Transaction<'_>) -> Result<()> {
-    let ids=tx.prepare("SELECT id FROM calendar_occurrences WHERE json_extract(body,'$.arrangement_owned')=1 AND input_id IS NULL AND json_extract(body,'$.cancelled')=0 AND NOT EXISTS(SELECT 1 FROM followup_occurrences f WHERE json_extract(f.body,'$.evidence.calendar_occurrence_id')=calendar_occurrences.id AND json_extract(f.body,'$.external_delivery') IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM events WHERE subject=calendar_occurrences.id AND kind='calendar.event_empty')")?.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
+    let ids=tx.prepare("SELECT id FROM calendar_occurrences WHERE json_extract(body,'$.arrangement_owned')=1 AND input_id IS NULL AND json_extract(body,'$.cancelled')=0 AND NOT EXISTS(SELECT 1 FROM events WHERE subject=calendar_occurrences.id AND kind='calendar.event_empty')")?.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
     for id in ids {
         if calendar_batches_ended(tx, &id)? {
             event(tx, &id, 1, "calendar.event_empty", Value::Null)?;
@@ -1777,8 +1706,6 @@ pub struct EventDeliveryTarget {
     pub thread_id: String,
     pub branch_id: String,
     pub user_input: bool,
-    #[serde(default)]
-    pub external_conversation_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1790,7 +1717,6 @@ pub struct EventSourceRouteInput {
     pub branch_id: String,
     pub sender_id: Option<String>,
     pub user_input: bool,
-    pub external_conversation_id: Option<String>,
 }
 fn route_target(
     db: &Connection,
@@ -1823,17 +1749,17 @@ fn route_target(
         EventDeliveryTarget {
             thread_id: route.thread_id,
             branch_id: route.branch_id,
-            external_conversation_id: route.external_conversation_id,
             user_input: route.user_input
                 && route.sender_id.is_some()
                 && route.sender_id == event.sender_id,
         }
+    } else if let Some(target) = &d.delivery_target {
+        target.clone()
     } else {
         EventDeliveryTarget {
             thread_id: d.thread_id.clone(),
             branch_id: d.branch_id.clone(),
             user_input: false,
-            external_conversation_id: d.external_conversation_id.clone(),
         }
     })
 }
@@ -1948,7 +1874,6 @@ fn source_route_tx(tx: &Transaction<'_>, input: EventSourceRouteInput) -> Result
         timing: EventTiming::Immediate,
         repeat: d.repeat,
         source_run_id: None,
-        external_conversation_id: input.external_conversation_id.clone(),
         first_contact: None,
     };
     validate_target(tx, &check)?;
@@ -2016,11 +1941,6 @@ pub(in crate::catalog) fn cancel_calendar_batches(
     let rows=tx.prepare("SELECT body FROM followup_occurrences WHERE json_extract(body,'$.evidence.calendar_occurrence_id')=?1")?.query_map([calendar],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
     for raw in rows {
         let mut v: Occurrence = serde_json::from_str(&raw)?;
-        if let Some(receipt) = &v.external_delivery {
-            if !super::external::cancel(tx, receipt)? {
-                continue;
-            }
-        }
         if let Some(input) = &v.input_id {
             let mut row: QueuedInputMetadata = record(tx, "input_queue", input)?;
             if row.state == InputState::Delivered {
@@ -2030,17 +1950,6 @@ pub(in crate::catalog) fn cancel_calendar_batches(
         }
         v.cancelled = true;
         put(tx, "followup_occurrences", &v.id, &v)?;
-    }
-    Ok(())
-}
-
-pub(super) fn cancel_external_batches(tx: &Transaction<'_>, id: &str) -> Result<()> {
-    let rows=tx.prepare("SELECT body FROM followup_occurrences WHERE followup_id=?1 AND json_extract(body,'$.external_delivery') IS NOT NULL")?.query_map([id],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
-    for raw in rows {
-        let v: Occurrence = serde_json::from_str(&raw)?;
-        if let Some(receipt) = v.external_delivery {
-            super::external::cancel(tx, &receipt)?;
-        }
     }
     Ok(())
 }
@@ -2061,24 +1970,6 @@ pub(super) fn occurrence_file_dependencies(db: &Connection, v: &Occurrence) -> R
     }
     Ok(dependencies)
 }
-pub(super) fn pending_external_count(db: &Connection, id: &str) -> Result<u64> {
-    let rows=db.prepare("SELECT body FROM followup_occurrences WHERE followup_id=?1 AND json_extract(body,'$.external_delivery') IS NOT NULL AND json_extract(body,'$.cancelled')=0")?.query_map([id],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
-    let mut count = 0;
-    for raw in rows {
-        let v: Occurrence = serde_json::from_str(&raw)?;
-        if let Some(receipt) = v.external_delivery {
-            let view = super::external::project(db, &receipt)?;
-            if matches!(
-                view.state.as_str(),
-                "queued" | "awaiting_input" | "preparing"
-            ) {
-                count += 1;
-            }
-        }
-    }
-    Ok(count)
-}
-
 #[cfg(test)]
 mod retirement_tests {
     use super::*;
@@ -2115,7 +2006,6 @@ mod retirement_tests {
             timing: EventTiming::Immediate,
             repeat: FollowupRepeat::Each,
             source_run_id: None,
-            external_conversation_id: None,
             first_contact: None,
         };
         let prepared = db.prepare_arrangement(input).unwrap().load().unwrap();
@@ -2246,7 +2136,6 @@ fn ensure_first_contact(
         branch_id: branch.clone(),
         sender_id: None,
         user_input: false,
-        external_conversation_id: None,
     };
     tx.execute(
         "INSERT INTO followup_event_routes(id,followup_id,object_id,body) VALUES(?1,?2,?3,?4)",
@@ -2307,12 +2196,6 @@ pub(in crate::catalog) fn calendar_batch_projection(
                 if view
                     .delivery
                     .is_some_and(|delivery| delivery.state == InputState::Queued)
-                    || view.external_delivery.as_ref().is_some_and(|delivery| {
-                        matches!(
-                            delivery.state.as_str(),
-                            "queued" | "awaiting_input" | "preparing"
-                        )
-                    })
                 {
                     (4, calendar::OccurrenceState::Queued, None)
                 } else {

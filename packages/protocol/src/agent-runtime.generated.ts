@@ -189,7 +189,7 @@ export interface MaterialRetention {
   attachmentPreparations: Array<{threadId: string; runId: string; epoch: number; source: LaunchSource; operationId: string; attachments: Array<{ref: string; path: string}>}>;
   attachmentSources: Array<{threadId: string; runId: string; epoch: number; source: LaunchSource}>;
   sources: Array<{cleanupId: string; source: LaunchSource}>;
-  threads: Array<{threadId: string; rootThreadId: string; release: boolean}>;
+  threads: Array<{threadId: string; rootThreadId: string; materialOwner?: string; release: boolean}>;
   inheritances: Array<{parentThreadId: string; childThreadId: string; rootThreadId: string; snapshotIds: string[]}>;
   attachments: AttachmentDelivery[];
 }
@@ -301,7 +301,7 @@ export interface ModelPresentationParams {
   includeContext?: boolean;
 }
 
-export interface ModelPresentation { requestId: string; providerFamily: string; modelId: string; contextTokens?: number | null; completeInputTokens?: number | null; usage: InferenceUsage; context?: ModelContextComposition; mcpTools?: string[]; generation?: GenerationMetrics; }
+export interface ModelPresentation { requestId: string; providerFamily: string; modelId: string; modelDisplayName?: string; thinkingLevel?: string; contextTokens?: number | null; completeInputTokens?: number | null; usage: InferenceUsage; context?: ModelContextComposition; mcpTools?: string[]; generation?: GenerationMetrics; }
 
 export interface GenerationMetrics { startedAtMs:number; elapsedMs:number; firstOutputMs:number|null; lastOutputMs:number|null; outputTokens:number; measurement:'missing'|'estimated'|'actual'; recentTokens:number; recentMs:number; finished:boolean; }
 
@@ -825,7 +825,7 @@ export interface CodeExchangeQueue {
   targetThreadId: string;
   targetBranchId: string;
   afterRunId: string | null;
-  externalOperationId: string | null;
+  afterExecutionId: string | null;
   started: boolean;
 }
 
@@ -1875,6 +1875,7 @@ export interface ThreadReadPositionParams { threadId: string; key: string; throu
 export type ThreadKind = 'conversation' | 'bot_session' | 'bot_group' | 'child' | 'code_retrieval' | 'summary' | 'memory' | 'calendar' | 'unknown';
 
 export interface ThreadSummary {
+  harness?: { configurationId: string; harness: 'codex' | 'claude' | 'pi' | 'acp'; profileId: string; cwd: string; capabilities: unknown; hasSession?: boolean; terminalOpen?: boolean };
   model_preference?: ThreadModelPreference;
   kind: ThreadKind;
   principal_id?: string | null;
@@ -2557,7 +2558,6 @@ export interface EventTransportAccess {
 }
 
 export interface FollowupSourceRoute {
-  externalConversationId?: string | null;
   followupId: string;
   expectedRevision: number;
   objectId: string;
@@ -2659,18 +2659,9 @@ export interface PluginEventSource {
 }
 
 export interface FollowupEventDeliveryTarget {
-  externalConversationId?: string | null;
   threadId: string;
   branchId: string;
   userInput: boolean;
-}
-
-export interface FollowupExternalDelivery {
-  conversation_id: string;
-  turn_id: string;
-  state: string;
-  hold_reason: string | null;
-  consumed_by_turn_id: string | null;
 }
 
 export type FollowupFirstContactPolicy = 'create_bot_session';
@@ -2756,7 +2747,6 @@ export interface FollowupArrangementListParams {
 
 export interface FollowupArrangementPutParams {
   firstContact?: FollowupFirstContactPolicy | null;
-  externalConversationId?: string | null;
   key: string;
   expectedRevision?: number;
   botId: string;
@@ -2883,7 +2873,6 @@ export interface FollowupWait {
 }
 
 export interface FollowupOccurrence {
-  external_delivery?: FollowupExternalDelivery | null;
   target?: FollowupEventDeliveryTarget | null;
   accepted_cursor: number;
   id: string;
@@ -2900,7 +2889,7 @@ export type FollowupLifecycle = {state: 'active' | 'paused' | 'cancelled'} | {st
 export interface Followup {
   lifecycle: FollowupLifecycle;
   first_contact?: FollowupFirstContactPolicy | null;
-  external_conversation_id?: string | null;
+  delivery_target?: FollowupEventDeliveryTarget | null;
   repeat: FollowupRepeat;
   pending_occurrences: number;
   id: string;
@@ -2962,6 +2951,7 @@ export interface PermissionDecideParams {
   permissionId: string;
   decision: string;
   persistedRule?: unknown;
+  optionId?: string;
 }
 
 export interface QuestionAnswer {
@@ -2969,6 +2959,7 @@ export interface QuestionAnswer {
   selectedOptionIds: string[];
   text: string;
   skipped?: boolean;
+  value?: unknown;
 }
 
 export interface QuestionAnswerParams {
@@ -3080,6 +3071,8 @@ export interface RunFailure {
 }
 
 export interface Run {
+  executor?: 'harness';
+  executor_startable?: boolean;
   principal_id?: string | null;
   waiting_on: string | null;
   id: string;
@@ -3242,9 +3235,18 @@ export interface DelegationModelCatalog {
   selector: DelegationModelSelector | null;
 }
 
+export interface HarnessLaunch {
+  command: string;
+  args: string[];
+  configurationIdentity: string;
+}
+
 export interface ChildPrepareParams {
   executionId: string;
   source: LaunchSourceParams | null;
+  harnessDirectory?: string;
+  harnessPrivateSource?: LaunchSourceParams;
+  harnessPreparedLaunch?: HarnessLaunch;
   context: InitialContext;
   expectedContextCheckpoint: string | null;
   inputPreparation?: InputResourcePreparation;
@@ -3310,34 +3312,6 @@ export interface ChildPreset {
   model_source: 'inherit' | 'selected';
   inherit_base: ChildModelBinding | null;
   avatar?: string;
-}
-
-export interface ExternalChild {
-  project_source?: ChildSource | null;
-  operation_id: string;
-  dispatch_operation_id: string | null;
-  message_kind: 'inform' | 'request' | null;
-  parent_run_id: string;
-  parent_thread_id: string;
-  parent_branch_id: string;
-  conversation_id: string;
-  name: string;
-  avatar: string | null;
-  binding: NonNullable<ChildPreset['external']>;
-  work_mode: 'shared' | 'read_only' | 'isolated_write';
-  handoff: ChildSourceHandoff | null;
-  input_ref: unknown;
-  turn_id: string | null;
-  state: string;
-  cancel_requested: boolean;
-  report: unknown;
-  source: unknown;
-  resources_released: boolean;
-  receipt_published: boolean;
-  revision: number;
-  cursor: number;
-  accepted_at_ms: number;
-  finished_at_ms: number | null;
 }
 
 export type ProjectSourceSelection = {mode:'live_root'} | {mode:'native_workspace';workspaceId:string;executionWorkspaceId:string;branchId:string;adoptionOperationId:string;nativeScope?:string};
@@ -3464,7 +3438,7 @@ export interface ChildTask {
   project_id: string | null;
   input: ChildInput;
   configuration: unknown;
-  launch: LaunchSelection;
+  launch: LaunchSelection | null;
   state: string;
   revision: number;
   cursor: number;
@@ -3514,7 +3488,7 @@ export interface ChildExecutionReportReadParams {
   maxBytes?: number;
 }
 
-export type DelegatedExecutionTrigger = { kind: 'dispatch' } | { kind: 'user_continuation'; key: string; name?: string; source_agent?: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null } | { kind: 'computer_event'; event_id: string; input_id: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null } | { kind: 'message_request'; message_id: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null } | { kind: 'followup'; followup_id: string; occurrence_id: string; input_id: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null } | { kind: 'calendar'; definition_id: string; occurrence_id: string; input_id: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null };
+export type DelegatedExecutionTrigger = { kind: 'dispatch' } | { kind: 'user_continuation'; key: string; input_id?: string; name?: string; source_agent?: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null } | { kind: 'computer_event'; event_id: string; input_id: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null } | { kind: 'message_request'; message_id: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null } | { kind: 'followup'; followup_id: string; occurrence_id: string; input_id: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null } | { kind: 'calendar'; definition_id: string; occurrence_id: string; input_id: string; previous_execution_id: string; previous_run_id: string; previous_run_revision: number; expected_head: string | null };
 
 export type ChildSourceBasis = { kind: 'refreshed'; source: LaunchSource; root: string; provenance: ChildSourceProvenance; result: ChildWorkingResultRef | null; incoming: { run_id: string; source: LaunchSource } } | { kind: 'working_result'; source: LaunchSource; root: string; provenance: ChildSourceProvenance; result: ChildWorkingResultRef } | { kind: 'immutable_source'; source: LaunchSource; root: string; provenance: ChildSourceProvenance; pin: ChildSourcePin };
 
@@ -3538,7 +3512,7 @@ export interface DelegatedExecution {
   input: unknown;
   configuration: unknown;
   selected_profile: ChildSelectedProfile;
-  launch: LaunchSelection;
+  launch: LaunchSelection | null;
   policy_target: PolicyTarget;
   source_basis: ChildSourceBasis | null;
   source: ChildSource | null;

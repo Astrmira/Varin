@@ -4,10 +4,16 @@ import type { ChatToolExecutionState } from './types';
 import type { ChatToolCall, ChatToolResultMessage } from './types';
 export interface UiCardProjection { call: ChatToolCall; result?: ChatToolResultMessage; compact: boolean; ownerCallId?: string }
 
-export interface ConversationPresentation {
+export interface TimelinePresentation {
   readOnly?: boolean;
   api: ThreadsAPI;
   identity: ThreadIdentity;
+  quote(text: string): void;
+  assistant?: { name: string; icon: React.ReactNode };
+  runFailure?(runId: string): string | undefined;
+  toolReference?(callId: string, text: string): import('@varin/application-client').ContentReference | undefined;
+  quoteReference?(reference: import('@varin/application-client').ContentReference): Promise<void>;
+  readAttachment?(ref: string, signal: AbortSignal): Promise<Blob>;
   head: string | null;
   snapshot?: ThreadSnapshot;
   openSection?(section: 'plan' | 'recovery' | 'context' | 'threads'): void;
@@ -22,7 +28,6 @@ export interface ConversationPresentation {
   sourceEntry?(callId: string): string | undefined;
   findMaterial?(snapshotId: string): { title: string; finalUrl?: string } | undefined;
   liveGeneration?: import('@/lib/agent-runtime/thread-projection').ProgressActivity;
-  quote(text: string): void;
   revealQuestion?(operationId: string): void;
   openContext?(jobRunId?: string): void;
   openFile(callId: string, path: string, line?: number, office?: { objectId?: string; changed?: string[] }): Promise<void>;
@@ -31,15 +36,24 @@ export interface ConversationPresentation {
   followups?: readonly import('@varin/protocol').Followup[];
   renderExtras?(itemId: string, options?: { hideImages?: boolean }): React.ReactNode;
 }
+export type ConversationPresentation = TimelinePresentation;
 /** Presentation-only examples never activate extension renderers or file links. */
 export const ConversationPreviewContext = React.createContext(false);
-export const ConversationContext = React.createContext<ConversationPresentation | null>(null);
-/** Read-only renderers can be mounted in settings without an execution owner. */
-export function useOptionalConversationPresentation() {
+export const ConversationContext = React.createContext<TimelinePresentation | null>(null);
+export function useTimelinePresentation() {
   return React.useContext(ConversationContext);
 }
+/** Read-only renderers can be mounted in settings without an execution owner. */
+export function useOptionalConversationPresentation() {
+  return useTimelinePresentation();
+}
 export function useConversationPresentation() {
-  const value = React.useContext(ConversationContext);
+  const value = useOptionalConversationPresentation();
   if (!value) throw new Error('Conversation presentation is not mounted');
+  return value;
+}
+export function useRequiredTimelinePresentation() {
+  const value = useTimelinePresentation();
+  if (!value) throw new Error('Timeline presentation is not mounted');
   return value;
 }

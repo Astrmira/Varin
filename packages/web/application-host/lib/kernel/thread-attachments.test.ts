@@ -155,15 +155,15 @@ it('retains exact typed child-context references before original Thread deletion
   expect(await collected((await f.owner.read(child, attachment.ref)).stream)).toEqual(Buffer.from('context original'));
 });
 
-it('external process exit releases its views without revoking a forwarded original', async () => {
-  const f = fixture(), conversation = { id: 'external:child:original', parent: { threadId: root.threadId, branchId: root.branchId, operationId: 'dispatch' } };
-  const attachment = await f.upload(root, 'external', Buffer.from('external original'));
-  await f.owner.prepare(root, [{ ref: attachment.ref }], 'external-send', conversation.id);
-  await f.owner.externalPath(conversation, attachment.ref);
-  await f.owner.releaseExternal(conversation);
-  expect(f.client.objectViewRelease).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: threadMaterialScope(root.threadId) }));
-  expect(await collected((await f.owner.read(root, attachment.ref)).stream)).toEqual(Buffer.from('external original'));
-  await expect(f.owner.readExternal(conversation, attachment.ref)).rejects.toThrow('has not received');
+it('deleting a Thread releases its execution view while preserving an independently held attachment', async () => {
+  const f = fixture(), attachment = await f.upload(root, 'result', Buffer.from('original'));
+  await f.owner.prepare(root, [{ ref: attachment.ref }], 'forward', child.threadId);
+  const view = { ...f.records.get(attachment.ref)!, recordId: 'view', recordType: 'file.object-view',
+    threadId: child.threadId, payloadJson: JSON.stringify({ viewId: 'prepared-view' }) };
+  f.records.set(view.recordId, view);
+  await f.lifecycle.releaseThreadMaterials(threadMaterialScope(root.threadId), child.threadId);
+  expect(f.client.objectViewRelease).toHaveBeenCalledWith({ workspaceId: threadMaterialScope(root.threadId), viewId: 'prepared-view' });
+  expect(await collected((await f.owner.read(root, attachment.ref)).stream)).toEqual(Buffer.from('original'));
 });
 
 it('does not let an execution-path cache keep its original descriptor alive after final deletion', async () => {

@@ -1,8 +1,11 @@
 import { WorkCard, WorkPanel, WorkButton } from '@/components/conversation/WorkProcessParts';
 import { workCardId } from '@/components/conversation/workProcessPresentation';
 import { toolStepName } from '@/components/conversation/toolLabels';
+import { ChatFileChangePreview } from '@/components/conversation/ChatFileChangePreview';
+import { projectExternalFileChanges } from '@/components/conversation/fileChangePreview';
 import React from 'react';
 import type { Operation } from '@varin/protocol';
+import type { ExternalPermissionDecision } from '@varin/application-client';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { deliveryReview, savedDelivery } from './threadOperations';
@@ -32,7 +35,7 @@ function DeliveryPreview({ review }: { review: NonNullable<ReturnType<typeof del
 export function ThreadPermission({ operation, enabled, onDecide, onRevise, savedControls }: {
   operation: Operation;
   enabled: boolean;
-  onDecide: (permissionId: string, decision: 'allow_once' | 'allow_always' | 'deny') => Promise<Operation>;
+  onDecide: (permissionId: string, decision: ExternalPermissionDecision, optionId?: string) => Promise<Operation>;
   onRevise?(): void;
   savedControls?: React.ReactNode;
 }) {
@@ -57,11 +60,11 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
   if (rule && operation.phase === 'terminal' && permission.decision === 'deny') return null;
   const id = permission.id;
   const ready = enabled && operation.phase === 'waiting' && !operation.cancel_requested && permission.decision === null;
-  const choose = async (decision: 'allow_once' | 'allow_always' | 'deny') => {
+  const choose = async (decision: ExternalPermissionDecision, optionId?: string) => {
     if (!ready || busy.current) return;
     busy.current = true; setPending(true); setError(undefined);
     try {
-      const result = await onDecide(id, decision);
+      const result = await (optionId === undefined ? onDecide(id, decision) : onDecide(id, decision, optionId));
       const confirmed = record(record(result.result?.kind === 'control' ? result.result.value : undefined)?.permission);
       if (mounted.current && active.current === id && confirmed?.id === id) {
         setReceipt({ id, permission: confirmed });
@@ -73,15 +76,22 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
   };
   const tool = toolStepName(String(persistent?.tool ?? call.name), t), args = record(call.arguments);
   const onceOnly = scope.confirmation === 'always';
+  const files = operation.executor === 'harness.permission' && Array.isArray(scope.fileDiffs)
+    ? projectExternalFileChanges(scope.fileDiffs) : [];
   const targets = Array.isArray(persistent?.targets) ? persistent.targets.map(record).filter((target): target is Record<string, unknown> => target !== null) : [];
   const subject = [args?.path, args?.url, args?.recipient].find((value): value is string => typeof value === 'string' && value.length > 0);
   const account = record(permission.actor)?.account;
   const title = t(rule ? 'thread.delivery.proposal' : 'chat.permission.title');
+  const harnessOptions = operation.executor === 'harness.permission' && Array.isArray(scope.options)
+    ? scope.options as Array<{ id: string; label: string; decision: ExternalPermissionDecision }> : null;
   const actions = permission.decision === null ? <>
+    {harnessOptions ? harnessOptions.map(option => <WorkButton key={option.id}
+      {...(option.decision === 'allow_once' ? { variant: 'default' as const } : {})}
+      disabled={!ready || pending} onClick={() => void choose(option.decision, option.id)}>{option.label}</WorkButton>) : <>
       <WorkButton variant="default" disabled={!ready || pending} onClick={() => void choose('allow_once')}>{t(rule ? 'thread.delivery.save' : 'chat.permission.once')}</WorkButton>
       {!onceOnly && <WorkButton disabled={!ready || pending || persistent?.available !== true} onClick={() => void choose('allow_always')}>{t('chat.permission.always')}</WorkButton>}
       <WorkButton disabled={!ready || pending} onClick={() => void choose('deny')}>{t(rule ? 'thread.delivery.edit' : 'chat.permission.deny')}</WorkButton>
-      {pending && <Icon name="loader-4" className="size-3.5 animate-spin motion-reduce:animate-none" />}
+    </>}{pending && <Icon name="loader-4" className="size-3.5 animate-spin motion-reduce:animate-none" />}
     </> : undefined;
   return <WorkCard id={workCardId(operation.id)} icon="shield-check" title={title} label={title} tone={permission.decision === null ? 'warning' : undefined} actions={actions}>
     <div className="work-card-body">
@@ -94,10 +104,14 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
     </li>)}</ul>}
     {onceOnly && <div className="thread-permission-preview">
       <p>{String(scope.reason)}</p>
-      <dl>{Object.entries(args ?? { input: call.arguments }).map(([name, value]) => <div key={name}>
+      {files.length > 0 ? files.map((file, index) => <ChatFileChangePreview key={index} previewId={`${operation.id}:${index}`}
+        file={file} phase={permission.decision === null && operation.phase === 'waiting' ? 'waiting' : 'preview'} openInitially />)
+        : <dl>{Object.entries(args ?? { input: call.arguments }).map(([name, value]) => <div key={name}>
         <dt className="font-medium">{name}</dt>
         <dd className="whitespace-pre-wrap break-words">{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</dd>
-      </div>)}</dl>
+      </div>)}</dl>}
+      {harnessOptions && typeof scope.detail === 'string' && scope.detail !== args?.request &&
+        <pre className="whitespace-pre-wrap break-words">{scope.detail}</pre>}
     </div>}
     <WorkPanel raw={<div className="work-raw"><p>{String(scope.reason)}</p>
       <pre>{JSON.stringify({ arguments: call.arguments, scope, actor: permission.actor }, null, 2)}</pre></div>} />
@@ -106,7 +120,7 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
     {error && <p role="alert" className="typography-meta text-destructive break-words">{error.includes('permission_persisted_') ? t('chat.permission.savedUnconfirmed') : error}</p>}
     {permission.decision !== null ? <div className="thread-permission-receipt" role="status">
       <Icon name={permission.decision === 'deny' ? 'close' : 'check'} className="size-3.5" />
-      <span>{t(permission.decision === 'deny' ? rule ? 'thread.delivery.revise' : 'chat.permission.denied'
+      <span>{harnessOptions?.find(option => option.id === permission.option_id)?.label ?? t(permission.decision === 'deny' ? rule ? 'thread.delivery.revise' : 'chat.permission.denied'
         : rule ? operation.phase === 'terminal' ? 'thread.effectRule.error' : 'thread.delivery.saving'
           : permission.persisted_rule ? 'chat.permission.saved' : 'chat.permission.allowed')}</span>
       {Boolean(permission.persisted_rule) && <p>{t('chat.permission.revokeHint')}</p>}

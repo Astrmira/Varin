@@ -178,7 +178,7 @@ pub(super) fn prepare_child(
     };
     assert_eq!(child.source, ChildSource::Absent);
     assert_eq!(child.code_result, ChildCodeResult::NotApplicable);
-    assert!(child.launch.source.is_none());
+    assert!(child.launch.as_ref().unwrap().source.is_none());
     let child_view = runtime
         .catalog()
         .lock()
@@ -186,9 +186,10 @@ pub(super) fn prepare_child(
         .capture_child_read(child.clone())
         .load()
         .unwrap();
-    assert_eq!(child_view.launch.extension_bindings, vec![extension]);
+    let child_launch = child_view.launch.unwrap();
+    assert_eq!(child_launch.extension_bindings, vec![extension]);
     assert_eq!(
-        child_view.launch.mcp_binding.as_ref().unwrap().routes,
+        child_launch.mcp_binding.as_ref().unwrap().routes,
         expected_routes
     );
     let proposal = varin_runtime::catalog::context::ContextProposal {
@@ -219,7 +220,7 @@ pub(super) fn prepare_child(
     let receipt = admitted.receipt.as_ref().unwrap();
     let run_id = receipt.run_id.clone();
     host.send(json!({"kind":"fixture-consumer-child","runId":run_id,"threadId":child.child_thread_id,"source":null,
-        "mcpBinding":child_view.launch.mcp_binding,"extensionBinding":child_view.launch.extension_bindings[0]}));
+        "mcpBinding":child_launch.mcp_binding,"extensionBinding":child_launch.extension_bindings[0]}));
     let child_live = prepared(host, &runtime, &bridge, &outgoing);
     let live =
         live_mcp_binding(serde_json::from_value(child_live["live"].clone()).unwrap()).unwrap();

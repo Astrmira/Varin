@@ -19,12 +19,11 @@ import { projectIntegrationOperation, UnconfirmedIntegrationCommitError } from '
 import { mapSourcePath, sourcePathMap, type SourcePathMap } from './source-path-map.js';
 import path from 'node:path';
 import { normalizePathIdentity } from '../workspace/path-safety.js';
-import type { ExternalChild } from './protocol.generated.js';
 import type { CodeExchangeQueueOwner } from './code-exchange-queue.js';
 
 export { CODE_EXCHANGE_CAPABILITY };
 export type CodeSelection = string | { path: string; before: string; after: string };
-export type CodeParticipant = { member: FamilyMember; runId: string; branchId: string; launch: LaunchIntent; source: LaunchSource };
+export type CodeParticipant = { member: FamilyMember; runId: string; branchId: string; launch: LaunchIntent | null; source: LaunchSource };
 type Participant = CodeParticipant;
 export type ExchangeScope = IntegrationTargetScope & { store: WorkingStateRootStore };
 export interface CodeExchangeOwners extends IntegrationTargetOwners {
@@ -88,8 +87,10 @@ export async function sameSharedWritableSource(runtime: Pick<AgentRuntimeClient,
         current = { source: child.source.handoff.source, runId: child.source.handoff.source_run_id ?? child.parent_run_id };
       } else if (child.trigger.kind !== 'dispatch') {
         const previous = await runtime.launch(child.trigger.previous_run_id, signal);
-        if (!previous?.selection.source) throw new Error('Original shared source is unavailable');
-        current = { source: previous.selection.source, runId: child.trigger.previous_run_id };
+        const predecessor = previous ? null : (await runtime.childExecutionForRun(child.trigger.previous_run_id, signal))?.source;
+        const original = previous?.selection.source ?? (predecessor?.kind === 'shared' ? predecessor.selection : undefined);
+        if (!original) throw new Error('Original shared source is unavailable');
+        current = { source: original, runId: child.trigger.previous_run_id };
       } else return current;
     }
     throw new Error('Shared source handoff contains a cycle');
@@ -104,16 +105,19 @@ function baselineUnavailable(source: Participant, target: Participant): Error {
     + 'Dispatch with an independent copy or a fixed stage source to obtain one, or apply the changes directly.'), { code: 'baseline_unavailable' });
 }
 export async function codeBaseline(runtime:Pick<AgentRuntimeClient,'childExecutionForRun'>,source:CodeParticipant,target:CodeParticipant,signal:AbortSignal):Promise<{source:LaunchSource;participant:CodeParticipant}>{
-  if(source.source.mode!=='native_workspace')return {source:source.source.mode==='live_root'?target.source:source.launch.selection.source!,participant:source.source.mode==='live_root'?target:source};
-  for(const participant of [source,target]){
+  const first = source.source.mode === 'live_root' ? target : source;
+  const other = first === source ? target : source;
+  for(const participant of [first,other]){
     const child=await runtime.childExecutionForRun(participant.runId,signal);
     if(child?.source?.kind==='ready')return {source:child.source.pin.source,participant};
+    if (participant.source.mode === 'fixed_branch' || participant.source.mode === 'materialized')
+      return { source: participant.launch?.selection.source ?? participant.source, participant };
   }
   throw baselineUnavailable(source,target);
 }
 
 type ParticipantSelection = { threadId:string; runId:string; branchId:string; source:LaunchSource };
-type ExchangeSelection = { self:ParticipantSelection } & ({kind:'native';peer:ParticipantSelection}|{kind:'external';peer:ExternalChild});
+type ExchangeSelection = { kind: 'native'; self:ParticipantSelection; peer:ParticipantSelection };
 async function participant(runtime: AgentRuntimeClient, caller: string, selected: ParticipantSelection, signal: AbortSignal): Promise<Participant> {
   const page = await runtime.familyList({ callerThreadId: caller, includeSelf: true, scope: 'all', query: selected.threadId }, signal);
   const member = page.members.find(m => m.threadId === selected.threadId);
@@ -121,7 +125,7 @@ async function participant(runtime: AgentRuntimeClient, caller: string, selected
   const run = await runtime.run(selected.runId,signal);
   if (run.thread_id !== selected.threadId || run.branch_id !== selected.branchId) throw new Error('The original file source changed its invocation identity');
   const launch = await runtime.launch(selected.runId, signal);
-  if (!launch) throw new Error('The original Agent file source is unavailable');
+  if (!launch && !await runtime.harnessThreadBinding(selected.threadId, signal)) throw new Error('The original Agent file source is unavailable');
   // A moved current branch or later Run never replaces this accepted participant.
   return { member, runId:selected.runId, branchId:selected.branchId, launch, source:selected.source };
 }
@@ -129,7 +133,7 @@ async function participant(runtime: AgentRuntimeClient, caller: string, selected
 /** Resolve through the native owner once, then retain concrete sources before
  * any capture or integration. Recovery never selects a peer's newer Run first. */
 export async function resolveCodeExchangeParticipants(owners:Pick<CodeExchangeOwners,'kernel'|'runtime'>, authority:ToolInvocationAuthority,
-  method:string, input:{source?:string;target?:string}, signal:AbortSignal):Promise<{self:Participant;peer?:Participant;external?:ExternalChild}> {
+  method:string, input:{source?:string;target?:string}, signal:AbortSignal):Promise<{self:Participant;peer:Participant}> {
   const references=createHostModelReferences(owners.kernel), purpose='code-exchange.participants';
   let selected=await references.target(authority.operationId,purpose,authority.arguments,signal) as ExchangeSelection|null;
   if (!selected) {
@@ -141,10 +145,6 @@ export async function resolveCodeExchangeParticipants(owners:Pick<CodeExchangeOw
     if (!peerId) throw Object.assign(new Error(method==='submit'
       ? 'This is a root Agent with no parent to submit to. Set target to a related Agent from threads, or keep the work in this task.'
       : 'This Agent has no parent to update from. Set source to a related Agent from threads.'),{code:method==='submit'?'target_required':'source_required'});
-    const external=await owners.kernel.agentRuntimeRequest<ExternalChild|null,'runtime.external.command'>('runtime.external.command',
-      {command:{action:'child_target',runId:authority.runId,target:peerId}},signal);
-    if (external) selected={kind:'external',self:selfSelection,peer:external};
-    else {
       // This owner resolves both bare Agent and exact ABC/1 selectors, validates
       // family/Source access, and retains a published fixed result when appropriate.
       const original=await owners.kernel.agentRuntimeRequest<import('./protocol.generated.js').ModelAgentSource,'runtime.model_reference.agent_source'>(
@@ -152,11 +152,9 @@ export async function resolveCodeExchangeParticipants(owners:Pick<CodeExchangeOw
       const peer=await owners.runtime.run(original.run_id,signal);
       selected={kind:'native',self:selfSelection,peer:{threadId:peer.thread_id,branchId:peer.branch_id,runId:original.run_id,source:original.source}};
       await participant(owners.runtime,authority.threadId,selected.peer,signal);
-    }
     selected=await references.freeze(authority.operationId,purpose,authority.arguments,selected,signal) as ExchangeSelection;
   }
   const self=await participant(owners.runtime,authority.threadId,selected.self,signal);
-  if (selected.kind==='external') return {self,external:selected.peer};
   return {self,peer:await participant(owners.runtime,authority.threadId,selected.peer,signal)};
 }
 
@@ -164,7 +162,7 @@ export async function resolveCodeExchangeParticipants(owners:Pick<CodeExchangeOw
 export async function openExchangeScope(owners: IntegrationTargetOwners, caller: ToolInvocationAuthority,
   selected: Participant, signal: AbortSignal): Promise<ExchangeScope> {
   if(selected.source.mode==='fixed_branch')throw new Error('该 Agent 当前保存的是固定成果；续接后即可向它的工作目录交换改动。');
-  const launch = savedSourceLaunch(selected.runId, selected.source, sourceToolSchemas(selected.launch.selection).map(t => t.name));
+  const launch = savedSourceLaunch(selected.runId, selected.source, selected.launch ? sourceToolSchemas(selected.launch.selection).map(t => t.name) : []);
   const admitted = await admitRunSourceAuthority(owners.kernel, owners.runtime, launch,
     { signal, resolveLiveSource: owners.resolveLiveSource });
   try {
@@ -324,7 +322,6 @@ export async function acknowledgedCode(store: WorkingStateRootStore, sourceThrea
 
 export function createCodeExchangeOwner(owners: CodeExchangeOwners, transfers: {
   managed: typeof import('./managed-code-exchange.js').exchangeManagedCode;
-  external: typeof import('../external-agents/code-exchange.js').exchangeExternalCode;
 }): HostCapabilityHandler {
   return async (method, params, context) => {
     const selected = validators.get(method);
@@ -336,14 +333,7 @@ export function createCodeExchangeOwner(owners: CodeExchangeOwners, transfers: {
       let integration: IntegrationPlanInput & { operationId: string } | undefined;
       let dispatched = false;
       try {
-        const {self,peer,external}=await resolveCodeExchangeParticipants(owners,authority,method,input,context.signal);
-        if (external) return transfers.external(owners, authority, self, external, method === 'submit' ? 'send' : 'receive', input.files, context.signal,
-          input.afterCurrent ? { defer: result => {
-            if (!owners.queue) throw new Error('File exchange queue is unavailable');
-            return owners.queue.enqueue(authority, self.branchId, { kind: 'external', self, child: external,
-              direction: method === 'submit' ? 'send' : 'receive', result });
-          } } : {});
-        if (!peer) throw new Error('The original code exchange participant is unavailable');
+        const {self,peer}=await resolveCodeExchangeParticipants(owners,authority,method,input,context.signal);
         const [source, target] = method === 'submit' ? [self, peer] : [peer, self];
         if (source.member.threadId === target.member.threadId) throw new Error('Select another Agent');
         if (source.source.workspace_id !== target.source.workspace_id

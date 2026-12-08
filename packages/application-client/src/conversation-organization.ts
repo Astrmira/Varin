@@ -1,6 +1,6 @@
 /** Catalog-owned navigation. None of these references grants content or file access. */
-export type ConversationOrganizationRef = { kind: 'native' | 'external'; id: string };
-export type ConversationOrganizationObject = { kind: 'container' | 'native' | 'external'; id: string };
+export type ConversationOrganizationRef = { kind: 'native'; id: string };
+export type ConversationOrganizationObject = { kind: 'container' | 'native'; id: string };
 export interface ConversationOrganizationPlacement { containerId: string | null }
 /** Creation-time source intent. Later project/tree edits do not rewrite this original receipt. */
 export interface ConversationCreationDefaults {

@@ -61,6 +61,9 @@ impl Catalog {
         } else {
             context_jobs::require_regular_branch(&self.db, source)?;
             let source_view = self.plan_view(source, head)?;
+            if self.harness_binding(&source_view.thread_id)?.is_some() {
+                return Err(RuntimeError::Conflict("Copy this session through its original harness".into()));
+            }
             if let Some(capture) = &plan_capture {
                 if capture.source_thread_id != source_view.thread_id
                     || capture.source_branch_id != source

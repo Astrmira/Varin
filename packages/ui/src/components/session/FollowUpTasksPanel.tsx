@@ -61,8 +61,7 @@ function FollowUpTasksContent({ createOpen, onCreateOpenChange, focus, conversat
   };
   const choices = threads.filter(thread => !thread.deleted_at_ms);
   const selectedKnown = choices.some(thread => thread.thread_id === identity?.threadId);
-  const rows = [...new Map([...(snapshot?.followups ?? []), ...(!scoped && arrangements && arrangements.botId === botId ? arrangements.values : [])].map(item => [item.id, item])).values()]
-    .filter(item => !scoped || !item.external_conversation_id);
+  const rows = [...new Map([...(snapshot?.followups ?? []), ...(!scoped && arrangements && arrangements.botId === botId ? arrangements.values : [])].map(item => [item.id, item])).values()];
   const visibleArrangementIds = new Set(rows.filter(item => (!scoped && scope === 'bot' || item.thread_id === identity?.threadId && item.branch_id === identity?.branchId)
     && (!query.trim() || [item.name, item.id, item.trigger.kind === 'plugin_event' ? JSON.stringify(item.trigger.source) : item.trigger.kind].some(value => value?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))).map(item => item.id));
   return <section className="space-y-3">

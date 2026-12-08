@@ -1,5 +1,4 @@
 import { ThreadOverview } from './ThreadOverview';
-import { ExternalOverview } from './ExternalOverview';
 import { conversationOrganizationEn } from '@/lib/i18n/messages/conversation-organization';
 import { useConversationOrganizationStore } from '@/stores/useConversationOrganizationStore';
 import * as threadNavigation from '@/lib/agent-runtime/threadNavigation';
@@ -232,7 +231,7 @@ function fixture(active = false) {
     sources: { files: unused, draftFiles: unused, list: async () => ({ targets: [{ resourceOwner: { kind: 'local' }, label: 'This Host', capabilities: [] }], unavailable: [] }),
       resolve: async (_identity, request) => ({ resourceOwner: request.resourceOwner, path: request.path, workspaceId: (await getRegisteredRuntimeAPIs()!.documents.resolveWorkspace({ path: request.path })).workspaceId }) },
     recoverySource: unused, prepareNavigation: unused, navigate: unused, navigationReceipt: unused,
-    inspectTools: unused, inspectPolicy: unused, restartPolicy: unused, cancelPolicyUpdate: unused, selectModel: unused, decidePermission: unused, answerQuestion: unused, prepareSource: unused, fork: unused, compact: unused, publishContext: unused, cancelContext: unused, resumeContext: unused, historyPage: unused, run: unused, toolCalls: async () => [], operation: unused, cancelOperation: unused, retrievalTrace: unused, retrievalFileTarget: unused, resume: unused, retryPreparation: unused, events: async () => [],
+    inspectTools: unused, inspectPolicy: unused, restartPolicy: unused, cancelPolicyUpdate: unused, selectModel: unused, decidePermission: unused, answerQuestion: unused, prepareSource: unused, fork: unused, compact: unused, publishContext: unused, cancelContext: unused, resumeContext: unused, historyPage: unused, run: unused, toolCalls: async () => [], operation: unused, cancelOperation: unused, retrievalTrace: unused, retrievalFileTarget: unused, resume: unused, reconcileHarnessRun: unused, openHarnessTerminal: unused, refreshHarnessHistory: unused, retryPreparation: unused, events: async () => [],
     observe: async (_cursor, onEvent, { signal }) => new Promise<void>(resolve => { if (signal.aborted) { resolve(); return; } listeners.add(onEvent); signal.addEventListener('abort', () => { listeners.delete(onEvent); resolve(); }, { once: true }); }),
   };
   return { api, view, submit, enqueue, editInput, cancelInput, cancelRun, emit: (event: import('@varin/protocol').AgentRuntimeStreamEvent | Omit<import('@varin/protocol').RuntimeEvent, 'thread_id' | 'branch_id'> & Partial<Pick<import('@varin/protocol').RuntimeEvent, 'thread_id' | 'branch_id'>>) => { for (const listener of listeners) listener('stream' in event ? event : { thread_id: identity.threadId, branch_id: identity.branchId, ...event }); } };
@@ -4935,9 +4934,9 @@ it.each(['native', 'external', 'bot'] as const)('shows original provenance and s
   const originalSource = structuredClone(f.view.launch!.selection.source);
   const openOrigin = vi.spyOn(threadNavigation, 'openThreadFromNavigation').mockResolvedValue(identity);
   const model = { threads: f.api, work: [], workItems: [], sessions: [], openWork: vi.fn() } as unknown as BotPanelModel;
-  const render = (active: boolean) => kind === 'native'
+  if (kind === 'external') f.view.thread.harness = { configurationId: 'codex', harness: 'codex', profileId: 'codex', cwd: '/execution/original', capabilities: null };
+  const render = (active: boolean) => kind !== 'bot'
     ? <ThreadOverview api={f.api} identity={identity} sessionKey="details-test" snapshot={f.view} details={{}} pending={false} readOnly={false} workspacePath="/execution/original" hasComputer={false} onAttention={() => {}} refresh={async () => {}} act={async work => { await work(); }} openProcess={async () => {}} />
-    : kind === 'external' ? <ExternalOverview id="external-original" connected cwd="/execution/original" />
     : <BotPanelContext.Provider value={model}><BotWorkDetail identity={identity} active={active} /></BotPanelContext.Provider>;
   await act(async () => root.render(render(false)));
   expect(organization.read).not.toHaveBeenCalled(); expect(organization.entry).not.toHaveBeenCalled();
@@ -4964,9 +4963,10 @@ it.each(['native', 'external', 'bot'] as const)('shows original provenance and s
 });
 
 it('does not turn an unreadable detail path into Uncategorized and recovers without following sibling continuations', async () => {
-  const organization = organizationDetailsFixture();
+  const f = fixture(true), organization = organizationDetailsFixture();
+  pauseView(f.view);
   organization.read.mockImplementation(async query => { if (query?.containerId) throw new Error('Classification source unavailable'); return organization.page(false); });
-  await act(async () => root.render(<ExternalOverview id="external-original" connected cwd="/execution/original" />));
+  await act(async () => root.render(<ThreadOverview api={f.api} identity={identity} sessionKey="details-test" snapshot={f.view} details={{}} pending={false} readOnly={false} workspacePath="/execution/original" hasComputer={false} onAttention={() => {}} refresh={async () => {}} act={async work => { await work(); }} openProcess={async () => {}} />));
   await act(async () => container.querySelector<HTMLButtonElement>('[data-harness-overview-controls] button')!.click());
   expect(container.textContent).toContain('Classification is unavailable');
   expect(container.textContent).not.toContain('Uncategorized'); expect(container.textContent).not.toContain('release-id');
@@ -4979,10 +4979,11 @@ it('does not turn an unreadable detail path into Uncategorized and recovers with
 
 
 it('isolates a delayed detail path from the next Host and reports missing ancestor metadata without displaying IDs', async () => {
-  const organization = organizationDetailsFixture();
+  const f = fixture(true), organization = organizationDetailsFixture();
+  pauseView(f.view);
   let finish!: (page: ConversationOrganizationSnapshot) => void;
   organization.read.mockImplementation(query => query?.containerId ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(organization.page(false)));
-  const render = () => <ExternalOverview id="external-original" connected cwd="/execution/original" />;
+  const render = () => <ThreadOverview api={f.api} identity={identity} sessionKey="details-test" snapshot={f.view} details={{}} pending={false} readOnly={false} workspacePath="/execution/original" hasComputer={false} onAttention={() => {}} refresh={async () => {}} act={async work => { await work(); }} openProcess={async () => {}} />;
   await act(async () => root.render(render()));
   await act(async () => container.querySelector<HTMLButtonElement>('[data-harness-overview-controls] button')!.click());
   expect(container.textContent).not.toContain('Uncategorized');
@@ -4997,7 +4998,7 @@ it('isolates a delayed detail path from the next Host and reports missing ancest
   expect(container.textContent).not.toContain('Navigation Project / Release');
   expect(container.textContent).not.toContain('Uncategorized'); expect(container.textContent).not.toContain('release-id');
   expect(container.textContent).toContain('Classification is unavailable');
-  expect(container.textContent).toContain('Execution workspace: /execution/original');
+  expect(container.textContent).toContain('Execution workspace: original');
 });
 
 

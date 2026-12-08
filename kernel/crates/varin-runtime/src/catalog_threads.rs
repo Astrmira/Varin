@@ -98,7 +98,17 @@ pub(super) fn insert(tx: &Transaction<'_>, thread_id: &str, initial_branch: &str
     }
 }
 pub(super) fn resolve(db: &Connection, identity: &str) -> Result<String> {
-    db.query_row("SELECT id FROM threads WHERE id=?1 OR agent_code=?2 COLLATE NOCASE", params![identity,identity.to_uppercase()], |r| r.get(0))
+    if identity.contains('/') {
+        use super::model_references::ExecutionTarget;
+        return match super::model_references::resolve_execution_reference(db, identity)?.target {
+            ExecutionTarget::Native { thread_id, .. } | ExecutionTarget::Delegated { thread_id, .. } => Ok(thread_id),
+        };
+    }
+    db.query_row("SELECT id FROM threads WHERE id=?1 OR agent_code=?2 COLLATE NOCASE
+        UNION ALL
+        SELECT h.thread_id FROM model_agents a JOIN thread_harness_bindings h ON h.thread_id=a.owner_id
+        WHERE a.owner_kind='harness_alias' AND a.agent_code=?2 COLLATE NOCASE
+        LIMIT 1", params![identity,identity.to_uppercase()], |r| r.get(0))
         .optional()?.ok_or_else(|| RuntimeError::NotFound(identity.into()))
 }
 pub(super) fn branch(db: &Connection, thread_id: &str) -> Result<String> {
@@ -373,18 +383,18 @@ impl Catalog {
         let needle = query.query.as_deref().unwrap_or("").trim().to_lowercase();
         let scoped = query.principal_id.is_some();
         let principal = query.principal_id.as_ref().and_then(Option::as_deref);
-        let visibility = "(?2=0 OR t.principal_id IS NULL OR t.principal_id=?3) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval') AND (?1=1 OR t.archived=CASE WHEN ?1=2 THEN 1 ELSE 0 END) AND (?4='' OR instr(varin_lower(t.id),?4)>0 OR instr(varin_lower(t.title),?4)>0)";
+        let visibility = format!("(?2=0 OR t.principal_id IS NULL OR t.principal_id=?3) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval') AND (?1=1 OR t.archived=CASE WHEN ?1=2 THEN 1 ELSE 0 END) AND (?4='' OR instr(varin_lower(t.id),?4)>0 OR instr(varin_lower(t.title),?4)>0) AND {}", harness_threads::VISIBLE);
         if let Some(bot) = &query.bot_id {
             let filter = format!("{visibility} AND {VISIBLE_BOT_SESSION} AND c.owner_bot_id=?5 AND c.kind='bot_session'");
             inspect_selected(&self.db, &filter, params![archive, scoped, principal, needle, bot])
         } else {
-            inspect_selected(&self.db, visibility, params![archive, scoped, principal, needle])
+            inspect_selected(&self.db, &visibility, params![archive, scoped, principal, needle])
         }
     }
     /// Navigation batch: hidden, deleted and absent rows are omitted so clients remove stale entries.
     pub fn inspect_threads(&self, ids: &[String]) -> Result<Vec<Value>> {
         inspect_selected(&self.db,
-            "t.id IN (SELECT value FROM json_each(?1)) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval')",
+            &format!("t.id IN (SELECT value FROM json_each(?1)) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval') AND {}", harness_threads::VISIBLE),
             [serde_json::to_string(ids)?])
     }
 
@@ -549,7 +559,13 @@ fn inspect_selected<P: rusqlite::Params>(db: &Connection, filter: &str, paramete
             FROM branches b LEFT JOIN latest_runs latest ON latest.branch_id=b.id AND latest.position=1 WHERE b.thread_id=t.id AND b.deleted_at_ms IS NULL ORDER BY b.rowid)),
         (SELECT json_group_array(project_id) FROM (SELECT DISTINCT c.project_id FROM runs r JOIN branches b ON b.id=r.branch_id
             LEFT JOIN context_checkpoints c ON c.id=r.context_checkpoint_id WHERE b.thread_id=t.id ORDER BY c.project_id)),
-        (SELECT model FROM thread_model_preferences WHERE thread_id=t.id)
+        (SELECT model FROM thread_model_preferences WHERE thread_id=t.id),
+        (SELECT json_object('configurationId',json_extract(body,'$.configurationId'),
+            'harness',json_extract(body,'$.harness'),'profileId',json_extract(body,'$.profileId'),
+            'cwd',json_extract(body,'$.cwd'),'capabilities',json_extract(body,'$.capabilities'),
+            'hasSession',json(CASE json_type(body,'$.session') WHEN 'object' THEN 'true' ELSE 'false' END),
+            'terminalOpen',json(CASE WHEN json_extract(body,'$.terminalSessionId') IS NOT NULL THEN 'true' ELSE 'false' END))
+            FROM thread_harness_bindings WHERE thread_id=t.id)
         FROM selected t ORDER BY t.pinned DESC,t.updated_at_ms DESC,t.id"#);
     let mut query = db.prepare_cached(&sql)?;
     let rows = query.query_map(parameters, |r| Ok((
@@ -559,11 +575,12 @@ fn inspect_selected<P: rusqlite::Params>(db: &Connection, filter: &str, paramete
             "read_cursor":read_number(r,9)?,"unread":read_number(r,8)?>read_number(r,9)?,
             "principal_id":r.get::<_,Option<String>>(10)?,"agent_code":r.get::<_,String>(11)?,
             "title_mode":r.get::<_,String>(12)?,"parent_thread_id":r.get::<_,Option<String>>(13)?}),
-        r.get::<_,Option<String>>(14)?,r.get::<_,Option<String>>(15)?,r.get::<_,String>(16)?,r.get::<_,String>(17)?,r.get::<_,String>(18)?,r.get::<_,Option<String>>(19)?
+        r.get::<_,Option<String>>(14)?,r.get::<_,Option<String>>(15)?,r.get::<_,String>(16)?,r.get::<_,String>(17)?,r.get::<_,String>(18)?,r.get::<_,Option<String>>(19)?,r.get::<_,Option<String>>(20)?
     )))?;
     rows.map(|row| {
-        let (mut summary,avatar,bot,kind,branches,projects,model) = row?;
+        let (mut summary,avatar,bot,kind,branches,projects,model,harness) = row?;
         if let Some(model) = model { summary["model_preference"] = serde_json::from_str(&model)?; }
+        if let Some(harness) = harness { summary["harness"] = serde_json::from_str(&harness)?; }
         summary["kind"] = json!(kind);
         summary["bot_id"] = json!(bot);
         if let Some(avatar) = avatar { summary["avatar"] = json!(avatar); }

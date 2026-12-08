@@ -63,7 +63,6 @@ import { createTreeSitterStructureProvider } from '../structure/tree-sitter-prov
 import { ExternalAgentsService } from '../external-agents/service.js';
 import { createResourceOwner } from './resource-owner.js';
 import { externalSessionTool, inspectExecutors } from '../external-agents/executor-discovery.js';
-import { createExternalSourceOwner } from '../external-agents/source.js';
 import { createKernelProcessService } from './process-service.js';
 import { createExtensionTools, type ExtensionToolPreparer } from './extension-tool-owner.js';
 import { CODE_EXCHANGE_TOOL_DECLARATIONS, VARIN_BUILTIN_SCRIPT_EXTENSION_ID, VARIN_BUILTIN_WEB_EXTENSION_ID, WEB_CAPABILITY } from '@varin/extension-builtins';
@@ -77,7 +76,6 @@ import { createWebMaterialStore } from '../materials/web-materials.js';
 import { createWebFetch } from '../web-acquisition/web-fetch.js';
 import { createCodeExchangeOwner, CODE_EXCHANGE_CAPABILITY } from './code-exchange.js';
 import { exchangeManagedCode } from './managed-code-exchange.js';
-import { exchangeExternalCode } from '../external-agents/code-exchange.js';
 import { IntegrationCoordinator } from '../workspace/working-state/integration-coordinator.js';
 import { createWorkspaceRecoveryEngine } from '../recovery/journal-engine.js';
 import { KernelFileResourceBackend } from './file-resource-backend.js';
@@ -321,7 +319,7 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
     const errors: unknown[] = [];
     if (options.external && extensions && recovery && metadata) extensions.capabilities.register(CODE_EXCHANGE_CAPABILITY, createCodeExchangeOwner({ kernel, runtime, storage,
       recovery, metadataReader: metadata, documents, resolveLiveSource: liveSources.validate, coordinator: new IntegrationCoordinator({ workingStates }), onCleanupError: (_id, error) => errors.push(error) },
-    { managed: exchangeManagedCode, external: exchangeExternalCode }));
+    { managed: exchangeManagedCode }));
     const models = { resolveModel: async (selection: typeof model) => {
       if (selection.providerId !== model.providerId || ![model.modelId, retrievalModel.modelId].includes(selection.modelId)) throw new Error('Unknown fixture model');
       const selected = selection.modelId === retrievalModel.modelId ? retrievalConfiguration : configuration;
@@ -341,29 +339,36 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
       resolveWorkspace: async cwd => { const { workspaceId } = await documents.resolveWorkspace({ path: cwd }); return { workspaceId, root: cwd }; } }) : undefined;
     if (external) {
       const executable = path.join(root, 'external-fixture.mjs');
-      await fs.writeFile(executable, `import {createInterface} from 'node:readline';import {writeFileSync} from 'node:fs';
+      await fs.writeFile(executable, `import {createInterface} from 'node:readline';import {existsSync,writeFileSync} from 'node:fs';
 if(process.argv.includes('--version')){process.stdout.write('fixture 1\\n');process.exit(0);}
 const send=v=>process.stdout.write(JSON.stringify(v)+'\\n');
 const savedId='external-saved-session', saved={id:savedId,cwd:${JSON.stringify(workspace)},name:'Prior CLI work',status:{type:'idle'}};
-let sessionId='external-native-session';
-createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);const reply=result=>send({jsonrpc:'2.0',id:m.id,result});
+let sessionId='external-native-session',turns=0;
+createInterface({input:process.stdin}).on('line',async line=>{const m=JSON.parse(line);const reply=result=>send({jsonrpc:'2.0',id:m.id,result});
 if(m.method==='initialize')reply({});
 if(m.method==='thread/start'||m.method==='thread/resume'){sessionId=m.params?.threadId??sessionId;reply({thread:{id:sessionId}});}
 if(m.method==='thread/list')reply({data:[saved]});
 if(m.method==='thread/read'&&m.params.threadId===savedId)reply({thread:saved});
 if(m.method==='thread/turns/list')reply({data:m.params.threadId===savedId?[{id:'saved-turn',status:'completed',items:[{id:'saved-answer',type:'agentMessage',text:'PREVIOUS_CLI_REPORT'}]}]:[]});
 if(['model/list','collaborationMode/list','permissionProfile/list'].includes(m.method))reply({data:[]});
-if(m.method==='turn/start'){reply({turn:{id:'external-native-turn'}});writeFileSync('external-result.txt','External harness wrote this');
-send({method:'item/completed',params:{threadId:sessionId,turnId:'external-native-turn',item:{id:'external-answer',type:'agentMessage',text:'EXTERNAL_HARNESS_RESULT'}}});
-send({method:'turn/completed',params:{threadId:sessionId,turn:{id:'external-native-turn',status:'completed'}}});}});`);
+if(m.method==='turn/start'){const turnId='external-native-turn-'+process.pid+'-'+(++turns);reply({turn:{id:turnId}});writeFileSync('external-result.txt','External harness wrote this');
+if(JSON.stringify(m.params).includes('WAIT_FOR_USER_QUEUE')) {
+  while(!existsSync('release-user-queue')) await new Promise(resolve=>setTimeout(resolve,20));
+}
+const answer=JSON.stringify(m.params).includes('HARNESS_NATIVE_CONTINUATION')?'HARNESS_NATIVE_CONTINUATION_RESULT':'EXTERNAL_HARNESS_RESULT';
+send({method:'item/completed',params:{threadId:sessionId,turnId,item:{id:'external-answer',type:'agentMessage',text:answer}}});
+send({method:'turn/completed',params:{threadId:sessionId,turn:{id:turnId,status:'completed'}}});}});`);
       const configuration = await external.settings();
       await external.configure({ defaultAgent: null, agents: [{ id: 'fixture', name: 'External fixture', harness: 'codex', enabled: true, command: process.execPath, args: [executable] }] }, configuration.revision, 'external-fixture');
+      const noAttachments = async () => { throw new Error('This fixture has no harness attachments'); };
+      kernel.setHarnessExecutor((input, instanceId, signal) => external.executeThreadRun(input, instanceId, signal, {
+        read: noAttachments, path: noAttachments,
+      }));
       kernel.setResourceOwner(createResourceOwner({runtime,resources,organization:async(request,run,signal)=>{
         if(request.action==='executors')return {result:await inspectExecutors(external,request.input,signal)};
         if(request.action==='external_sessions')return {result:await externalSessionTool(external,request.input,run.principal_id??null,request.operationId,signal)};
         throw new Error('Unsupported fixture organization query');
       }}));
-      external.startChildren(createExternalSourceOwner({ kernel, storage, ...(managedRegistry?{managed:{coordinatorHostId:runtime.coordinatorHostId,source:runtime.managedSource.bind(runtime)}}:{}), capture: { documents, prepareResources: resources.prepareSourceCapture, inspectInventory: async () => ({ kind: 'directory' }) } }));
     }
     const profiles = createAgentProfilesAPI({ settings, contextAgentDefinition: signal => runtime.contextAgentDefinition(signal), capabilities: signal => runtime.childCapabilities(signal) });
     const projects = options.registeredProject ? [{ id: projectId, path: options.registeredProject, name: 'Selected project', resource_owner: { kind: 'local' as const } }] : [];
@@ -421,7 +426,12 @@ send({method:'turn/completed',params:{threadId:sessionId,turn:{id:'external-nati
     const workLocation = createConversationWorkLocation({ agentRuntime: runtime, sourceDirectory: workDirectory,
       servicePath: workspace, botWorkingDirectory: async () => workspace, readWorkspaceSettings: async () => ({ projects: [] }),
       prepare: adapter.prepareSource.bind(adapter) });
-    const collaboration = options.collaboration === false ? undefined : new ThreadCollaboration({ kernel, storageAdapter: storage, resolveLiveSource: liveSources.validate, sourceCaptureOwners: { documents, prepareResources: resources.prepareSourceCapture, inspectInventory: async () => { throw new Error("Read-only dispatch must not capture the directory"); } }, runtime, prepareProjectSource, workLocation, prepareModel: delegationModels.prepare, prepareContext, continueRun: (runId, signal) => adapter.continueLaunch(runId, { signal }), recoverLaunches: signal => adapter.recover(signal), onError: (_operation, error) => { errors.push(error); } });
+    const collaboration = options.collaboration === false ? undefined : new ThreadCollaboration({ kernel, storageAdapter: storage, resolveLiveSource: liveSources.validate, sourceCaptureOwners: { documents, prepareResources: resources.prepareSourceCapture, inspectInventory: async () => {
+      if (options.external) return { kind: 'directory' };
+      throw new Error('Read-only dispatch must not capture the directory');
+    } }, runtime, prepareProjectSource, workLocation, prepareModel: delegationModels.prepare, prepareContext, continueRun: (runId, signal) => adapter.continueLaunch(runId, { signal }), recoverLaunches: signal => adapter.recover(signal), onError: (_operation, error) => { errors.push(error); },
+      ...(external ? { prepareHarnessDirectory: (child, signal) => external.prepareDelegatedDirectory(child, signal),
+        closeHarnessWorkspace: (threadId, signal) => external.closeDelegatedWorkspace(threadId, signal) } : {}) });
     const app = express();
     registerCommonRequestMiddleware(app, { express });
     registerThreadRoutes(app, adapter, (request, response, next) => {
@@ -546,7 +556,7 @@ async function deliveredCompletionReport(h: FixtureHost, parent: ThreadIdentity,
 async function acceptedJob(h: FixtureHost, receipt: Record<string, unknown> | undefined) {
   expect(receipt?.kind, JSON.stringify(receipt)).toBe('job_accepted');
   const executionRef = String(receipt!.operation_id);
-  const candidates = [...await h.runtime.children(), ...(await h.external?.children() ?? [])];
+  const candidates = await h.runtime.children();
   for (const child of candidates) {
     const completion = (await h.runtime.operation(child.operation_id)).call_completion;
     if (completion?.kind !== 'job_accepted') continue;
@@ -706,7 +716,7 @@ function waitArguments(body: Record<string, unknown>) {
 }
 
 it('finds, reads and continues saved external work through the model tools', async () => {
-  let reference = '', conversationId = '';
+  let reference = '', conversationId = '', conversationBranch = '';
   const f = await fixture(({ body, response }, index) => {
     assertPairing(body);
     const step = index - 1;
@@ -729,7 +739,7 @@ it('finds, reads and continues saved external work through the model tools', asy
       return complete(response, [read('adopt', 'native-adopt')]);
     }
     if (step === 3) {
-      conversationId = String((completion!.content as { conversationId: string }).conversationId);
+      ({ conversationId, branchId: conversationBranch } = completion!.content as { conversationId: string; branchId: string });
       return complete(response, [tool('read_thread', { threadId: conversationId, query: { kind: 'overview' } }, 'adopted-overview')]);
     }
     if (step === 4) return complete(response, [tool('send', { targetThreadId: conversationId, kind: 'request', text: 'Continue the saved work' }, 'adopted-request')]);
@@ -742,12 +752,102 @@ it('finds, reads and continues saved external work through the model tools', asy
     workspaceId, content: { mode: 'saved-files' }, captureScopes: [], mode: 'live_root' });
   const receipt = await h.api.submit({ ...identity, key: 'discover', expectedHead: null, text: 'Find my earlier work', model, source: prepared.source });
   await expect.poll(async () => (await h.runtime.run(receipt.run_id)).state, { timeout: 35_000 }).toBe('completed');
-  await expect.poll(async () => (await h.external!.read(conversationId)).items.map(item => item.text), { timeout: 10_000 }).toContain('EXTERNAL_HARNESS_RESULT');
-  expect((await h.external!.inspect(conversationId)).sessionId).toBe('external-saved-session');
+  await expect.poll(async () => JSON.stringify((await h.api.snapshot({ runtime: 'agent', threadId: conversationId, branchId: conversationBranch })).history),
+    { timeout: 10_000 }).toContain('EXTERNAL_HARNESS_RESULT');
+  expect((await h.runtime.harnessThreadBinding(conversationId))?.session?.sessionId).toBe('external-saved-session');
 });
 
-it.each(['shared', 'isolated_write'] as const)('external harness dispatch uses its real %s source, returns its report and resumes the parent without a synthetic child Run', async workMode => {
-  let operationId = '', executionRef = ''; let step = 0; let preset = '';
+it('dispatches a harness-bound child Thread and delivers its real Run report to wait_child', async () => {
+  let childOperation = '';
+  let step = 0;
+  let preset = '';
+  const f = await fixture(async ({ response, body }) => {
+    switch (++step) {
+      case 1:
+        complete(response, [tool('dispatch', { preset, task: 'Write a result from the delegated workspace', workMode: 'shared' }, 'harness-child')]);
+        break;
+      case 2: {
+        const accepted = await acceptedDispatch(h, body);
+        childOperation = accepted.operationId;
+        complete(response, [tool('wait_child', { target: accepted.executionRef }, 'wait-harness-child')]);
+        break;
+      }
+      case 3:
+        expect(JSON.stringify(body.input)).toContain('EXTERNAL_HARNESS_RESULT');
+        complete(response, [tool('send', { targetThreadId: (await h.runtime.child(childOperation)).child_thread_id,
+          kind: 'request', text: 'HARNESS_NATIVE_CONTINUATION', wait: {} }, 'continue-harness-child')]);
+        break;
+      default:
+        expect(JSON.stringify(body.input)).toContain('HARNESS_NATIVE_CONTINUATION_RESULT');
+        complete(response, [answer('Delegated work received', 'harness-parent-result')]);
+    }
+  });
+  const h = await f.openHost({ external: true });
+  const profiles = await h.profiles.read({ runtime: 'agent' });
+  const saved = await h.profiles.save({ runtime: 'agent', expectedRevision: profiles.revision, config: { kind: 'custom', key: '', agent: {
+    name: 'External fixture', description: '', instructions: '', enabled: true, workFocus: [], external: { configurationId: 'fixture' },
+  } }, tools: [] });
+  const selected = saved.snapshot.profiles.find(profile => profile.id === saved.profileId)!;
+  if (selected.config.kind !== 'custom') throw new Error('Missing harness fixture preset');
+  preset = `custom:${selected.config.key}`;
+  const identity = await h.api.create('native-harness-parent');
+  const workspaceId = (await h.documents.resolveWorkspace({ path: f.workspace })).workspaceId;
+  const workspace = await h.api.prepareSource({ ...identity, key: 'native-harness-source', resourceOwner: { kind: 'local' },
+    workspaceId, content: { mode: 'saved-files' }, captureScopes: [], mode: 'live_root' });
+  const parent = await h.api.submit({ ...identity, key: 'native-harness-input', expectedHead: null, text: 'Delegate and wait', model, source: workspace.source });
+  await expect.poll(async () => (await h.runtime.run(parent.run_id)).state, { timeout: 25_000 }).toBe('completed');
+  const child = await h.runtime.child(childOperation);
+  expect(child.launch).toBeNull();
+  expect(child.receipt?.run_id).toBeTruthy();
+  expect(child.report?.outcome).toBe('succeeded');
+  const executions = await h.runtime.childExecutions(childOperation);
+  expect(executions).toHaveLength(2);
+  expect(executions.map(execution => execution.report?.outcome)).toEqual(['succeeded', 'succeeded']);
+  expect((await h.runtime.harnessThreadBinding(child.child_thread_id))?.session?.sessionId).toBe('external-native-session');
+  expect(await fs.readFile(path.join(f.workspace, 'external-result.txt'), 'utf8')).toBe('External harness wrote this');
+});
+
+it('queues user input during a harness child Run and launches it as a native continuation', async () => {
+  let preset = '';
+  const f = await fixture(({ response }, index) => complete(response, index === 1
+    ? [tool('dispatch', { preset, task: 'WAIT_FOR_USER_QUEUE', workMode: 'shared' }, 'harness-queued-child')]
+    : [answer('Child is working', 'harness-queue-parent-result')]));
+  const h = await f.openHost({ external: true });
+  const profiles = await h.profiles.read({ runtime: 'agent' });
+  const saved = await h.profiles.save({ runtime: 'agent', expectedRevision: profiles.revision, config: { kind: 'custom', key: '', agent: {
+    name: 'Queued harness', description: '', instructions: '', enabled: true, workFocus: [], external: { configurationId: 'fixture' },
+  } }, tools: [] });
+  const selected = saved.snapshot.profiles.find(profile => profile.id === saved.profileId)!;
+  if (selected.config.kind !== 'custom') throw new Error('Missing harness fixture preset');
+  preset = `custom:${selected.config.key}`;
+  const identity = await h.api.create('harness-queue-parent');
+  const workspaceId = (await h.documents.resolveWorkspace({ path: f.workspace })).workspaceId;
+  const workspace = await h.api.prepareSource({ ...identity, key: 'harness-queue-source', resourceOwner: { kind: 'local' },
+    workspaceId, content: { mode: 'saved-files' }, captureScopes: [], mode: 'live_root' });
+  await h.api.submit({ ...identity, key: 'harness-queue-input', expectedHead: null, text: 'Delegate', model, source: workspace.source });
+  try {
+    await expect.poll(async () => fs.readFile(path.join(f.workspace, 'external-result.txt'), 'utf8').catch(() => ''), { timeout: 15_000 })
+      .toBe('External harness wrote this');
+    const [child] = await h.runtime.children();
+    if (!child) throw new Error('No delegated harness Thread');
+    const childIdentity = { runtime: 'agent' as const, threadId: child.child_thread_id, branchId: child.child_branch_id };
+    const queued = await h.api.enqueue({ ...childIdentity, key: 'manual-harness-queue', mode: 'next_run', text: 'HARNESS_NATIVE_CONTINUATION' });
+    expect((await h.runtime.input(queued.input_id)).state).toBe('queued');
+    expect(await h.runtime.childExecutions(child.operation_id)).toHaveLength(1);
+    await fs.writeFile(path.join(f.workspace, 'release-user-queue'), '');
+    await expect.poll(async () => (await h.runtime.childExecutions(child.operation_id)).map(execution => execution.report?.outcome), { timeout: 15_000 })
+      .toEqual(['succeeded', 'succeeded']);
+    const [first, second] = await h.runtime.childExecutions(child.operation_id);
+    if (!first || !second) throw new Error('Missing original or continued execution');
+    expect(second.trigger).toMatchObject({ kind: 'user_continuation', input_id: queued.input_id, previous_run_id: first.receipt?.run_id });
+    expect(await h.runtime.input(queued.input_id)).toMatchObject({ state: 'delivered', run_id: second.receipt?.run_id });
+  } finally {
+    await fs.writeFile(path.join(f.workspace, 'release-user-queue'), '');
+  }
+});
+
+it.each(['shared', 'isolated_write'] as const)('external harness dispatch uses its real %s source and reports through native child Runs', async workMode => {
+  let operationId = '', executionRef = '', childThread = ''; let step = 0; let preset = '';
   let discoveryRequested=false, executorRef='';
   let phase = 'fixture', providerPhase = 'not_started', detection = 'not_started';
   let verified = false;
@@ -770,17 +870,16 @@ it.each(['shared', 'isolated_write'] as const)('external harness dispatch uses i
     const [run, children, launch] = await Promise.all([
       bounded(observed.host.kernel.agentRuntimeRequest<import('./protocol.generated.js').Run, 'runtime.run.inspect'>(
         'runtime.run.inspect', { runId: observed.runId }, signal)),
-      operationId ? bounded(observed.host.kernel.agentRuntimeRequest<import('./protocol.generated.js').ExternalChild[], 'runtime.external.command'>(
-        'runtime.external.command', { command: { action: 'child_list', activeOnly: false } }, signal)) : undefined,
+      operationId ? bounded(observed.host.runtime.child(operationId, signal)) : undefined,
       bounded(observed.host.runtime.launch(observed.runId, signal)),
     ]);
-    const child = children?.find(value => value.operation_id === operationId);
+    const child = children;
     const preparationFailure = launch?.preparation_failure;
     console.error('External dispatch Run', { observed: Boolean(run), state: run?.state, waiting: Boolean(run?.waiting_on),
       launchObserved: Boolean(launch), startable: launch?.startable, requiresRebind: launch?.requires_rebind, paused: Boolean(launch?.pause),
       preparationFailure: preparationFailure && diagnosticToken(preparationFailure) !== 'invalid' ? preparationFailure : Boolean(preparationFailure),
-      childObserved: Boolean(child), childState: child ? diagnosticToken(child.state) : undefined, hasTurn: Boolean(child?.turn_id),
-      hasReport: Boolean(child?.report), resourcesReleased: child?.resources_released, receiptPublished: child?.receipt_published });
+      childObserved: Boolean(child), childState: child ? diagnosticToken(child.state) : undefined, hasRun: Boolean(child?.receipt),
+      hasReport: Boolean(child?.report), resourcesReleased: child?.resources_released });
   })();
   const watchdog = setTimeout(() => { void diagnose(); }, 40_000);
   watchdog.unref();
@@ -814,13 +913,14 @@ it.each(['shared', 'isolated_write'] as const)('external harness dispatch uses i
     }
     providerPhase = ['dispatch', 'accept-dispatch', 'passive-send', 'request-reply', 'update', 'submit-code', 'final-answer'][step] ?? 'final-report';
     if (++step === 1) complete(response, [tool('dispatch', { ...(workMode === 'shared' ? {executor:executorRef} : {preset}), task: 'Write a result and report', workMode }, 'external-dispatch')]);
-    else if (step === 2) { ({ operationId, executionRef } = await acceptedDispatch(h, body)); providerPhase = 'wait-child'; complete(response, [tool('wait_child', { target: executionRef }, 'external-wait')]); }
-    else if (step === 3) { expect(JSON.stringify(body.input)).toContain('EXTERNAL_HARNESS_RESULT'); complete(response, [tool('send', { targetThreadId: executionRef, kind: 'inform', text: 'PASSIVE_EXTERNAL_NOTE' }, 'external-inform')]); }
-    else if (step === 4) { expect(JSON.stringify(result(body, 'send'))).toContain('next_input'); complete(response, [tool('send', { targetThreadId: executionRef, kind: 'request', text: 'CONTINUE_EXTERNAL_TASK', wait: {} }, 'external-request')]); }
+    else if (step === 2) { ({ operationId, executionRef } = await acceptedDispatch(h, body)); childThread = (await h.runtime.child(operationId)).child_thread_id; providerPhase = 'wait-child'; complete(response, [tool('wait_child', { target: executionRef }, 'external-wait')]); }
+    else if (step === 3) { expect(JSON.stringify(body.input)).toContain('EXTERNAL_HARNESS_RESULT'); complete(response, [tool('send', { targetThreadId: childThread, kind: 'inform', text: 'PASSIVE_EXTERNAL_NOTE' }, 'external-inform')]); }
+    else if (step === 4) { expect(result(body, 'send')).toMatchObject({ outcome: 'succeeded' }); expect(await h.runtime.childExecutions(operationId)).toHaveLength(1); complete(response, [tool('send', { targetThreadId: childThread, kind: 'request', text: 'CONTINUE_EXTERNAL_TASK', wait: {} }, 'external-request')]); }
     else if (step === 5) complete(response, [tool('update', { source: executionRef, files: ['external-result.txt'] }, 'external-update')]);
     else if (step === 6) {
       expect(result(body, 'update'), JSON.stringify(result(body, 'update'))).toMatchObject({ outcome: 'succeeded' });
       expect(JSON.stringify(result(body, 'update'))).toContain(workMode === 'shared' ? 'shared_source' : 'applied');
+      if (workMode === 'isolated_write') { complete(response, [answer('Delegation received', 'external-parent-answer')]); parentReply.release(); return; }
       return fs.writeFile(path.join(f.workspace, 'parent-result.txt'), 'Parent result for external peer').then(() => complete(response, [tool('submit_code', { target: executionRef, files: ['parent-result.txt'] }, 'external-submit')]));
     }
     else if (step === 7) { expect(result(body, 'submit_code'), JSON.stringify(result(body, 'submit_code'))).toMatchObject({ outcome: 'succeeded' }); expect(JSON.stringify(result(body, 'submit_code'))).toContain(workMode === 'shared' ? 'shared_source' : 'applied'); complete(response, [answer('Delegation received', 'external-parent-answer')]); parentReply.release(); }
@@ -873,24 +973,23 @@ it.each(['shared', 'isolated_write'] as const)('external harness dispatch uses i
   phase = 'durable-completion';
   await expect.poll(async () => (await h.runtime.run(parent.run_id)).state).toBe('completed').catch(async error => { await diagnose(); throw error; });
   phase = 'result-assertions';
-  const child = (await h.external!.children()).find(child => child.operation_id === operationId)!;
+  const child = await h.runtime.child(operationId);
   expect(child.state).toBe('completed'); expect(child.resources_released).toBe(true);
-  expect(await h.runtime.childExecutions()).toHaveLength(0);
-  const view = await h.external!.read(child.conversation_id);
-  expect(view.turns).toHaveLength(2);
-  const followup = (await h.external!.children()).find(value => value.message_kind === 'request')!;
-  expect(followup.report).toBeTruthy(); expect(followup.turn_id).not.toBe(child.turn_id);
-  const conversation = view.conversation;
-  expect(conversation.sessionId).toBe('external-native-session');
+  const executions = await h.runtime.childExecutions(operationId);
+  expect(executions).toHaveLength(2);
+  const followup = executions.find(value => value.trigger.kind === 'message_request')!;
+  expect(followup.report).toBeTruthy(); expect(followup.receipt?.run_id).not.toBe(child.receipt?.run_id);
+  const conversation = (await h.runtime.harnessThreadBinding(child.child_thread_id))!;
+  expect(conversation.session?.sessionId).toBe('external-native-session');
   expect(await fs.readFile(path.join(conversation.cwd, 'external-result.txt'), 'utf8')).toBe('External harness wrote this');
   if (workMode === 'shared') expect(await fs.realpath(conversation.cwd)).toBe(await fs.realpath(f.workspace));
   else { expect(conversation.cwd).not.toBe(f.workspace); expect(await fs.readFile(path.join(f.workspace, 'external-result.txt'), 'utf8')).toBe('External harness wrote this'); }
-  expect(await fs.readFile(path.join(conversation.cwd, 'parent-result.txt'), 'utf8')).toBe('Parent result for external peer');
+  if (workMode === 'shared') expect(await fs.readFile(path.join(conversation.cwd, 'parent-result.txt'), 'utf8')).toBe('Parent result for external peer');
   if (workMode === 'isolated_write') {
     const db = new DatabaseSync(path.join(f.root, 'agent-runtime', 'conversation.sqlite'), { readOnly: true });
     try {
       const operations = db.prepare("SELECT body FROM operations WHERE json_extract(body,'$.executor') IN ('update','submit_code')").all() as Array<{ body: string }>;
-      expect(operations).toHaveLength(2);
+      expect(operations).toHaveLength(1);
       for (const row of operations) {
         const op = JSON.parse(row.body) as import('./protocol.generated.js').Operation;
         expect(op.outcome).toBe('succeeded');
@@ -901,10 +1000,11 @@ it.each(['shared', 'isolated_write'] as const)('external harness dispatch uses i
   }
   expect(h.errors).toEqual([]);
   phase = 'delete-conversation';
-  await h.external!.update(conversation.id, conversation.revision, { deleted: true });
-  expect((await h.external!.list()).some(c => c.id === conversation.id)).toBe(false);
-  if (workMode === 'isolated_write') await expect(fs.access(conversation.cwd)).rejects.toThrow();
-  else expect(await fs.readFile(path.join(f.workspace, 'external-result.txt'), 'utf8')).toBe('External harness wrote this');
+  const target = { runtime: 'agent' as const, threadId: child.child_thread_id, branchId: child.child_branch_id };
+  const snapshot = await h.api.snapshot(target);
+  await h.api.delete({ runtime: target.runtime, threadId: target.threadId, key: 'delete-native-child', expectedRevision: snapshot.thread.revision });
+  expect((await h.api.list()).some(entry => entry.thread_id === target.threadId)).toBe(false);
+  expect(await fs.readFile(path.join(f.workspace, 'external-result.txt'), 'utf8')).toBe('External harness wrote this');
   verified = true;
   clearTimeout(watchdog);
 });
@@ -1323,7 +1423,7 @@ it.each(['local','managed'] as const)('runs an on-demand code investigation on t
   });
   expect(childSteps).toBe(2);
   expect((await h.runtime.launch(receipt.run_id))?.selection.source).toBe(null);
-  expect((await h.runtime.children())[0]?.launch.source).toMatchObject({resource_owner:resourceOwner,live_root:{canonicalRoot:await fs.realpath(sourcePath)}});
+  expect((await h.runtime.children())[0]?.launch?.source).toMatchObject({resource_owner:resourceOwner,live_root:{canonicalRoot:await fs.realpath(sourcePath)}});
 });
 
 it.each(['quick','formal','isolated'] as const)('%s retrieval uses native search, structural reading and a fixed-source terminal without IDE services',async(mode)=>{
@@ -1621,11 +1721,11 @@ it.each([
   const child = await h.runtime.child(operationId);
   const parentTools = (await h.runtime.launch(receipt.run_id))!.selection.tools;
   expect(parentTools.find(tool => tool.name === 'file_read')?.version).toBe('3');
-  expect(child.launch.tools.find(tool => tool.name === 'file_read')?.version).toBe('2');
-  expect(child.launch.tools.some(tool => tool.name === 'work_locations')).toBe(false);
+  expect(child.launch?.tools.find(tool => tool.name === 'file_read')?.version).toBe('2');
+  expect(child.launch?.tools.some(tool => tool.name === 'work_locations')).toBe(false);
   expect(child.report?.outcome).toBe('succeeded');
   expect(child.selected_profile.work_mode).toBe('shared');
-  expect(child.launch.model).toBe(binding === 'distinct' ? retrievalModel.modelId : model.modelId);
+  expect(child.launch?.model).toBe(binding === 'distinct' ? retrievalModel.modelId : model.modelId);
   await expect.poll(async () => (await h.runtime.child(operationId)).resources_released).toBe(true);
   expect(h.errors).toEqual([]);
 }, 45_000);
@@ -1727,7 +1827,7 @@ it('a rebound parent keeps its own frozen retrieval model while another Run shar
   } finally { if (heldResponse) complete(heldResponse, [answer('Released', 'held-done')]); }
   const child = await h.runtime.child(operationId);
   expect(child.report?.outcome).toBe('succeeded');
-  expect(child.launch.model).toBe(retrievalModel.modelId);
+  expect(child.launch?.model).toBe(retrievalModel.modelId);
   expect((await h.api.snapshot(identity)).history.some(item => JSON.stringify(item).includes('REBOUND_ANSWER'))).toBe(true);
   expect(h.errors).toEqual([]);
 }, 45_000);
@@ -3173,7 +3273,7 @@ it.for(['user_continuation', 'message_request'] as const)('%s continues a comple
   const finished = await reopened.runtime.childExecution(accepted.execution_id);
   if (!finished.receipt || finished.code_result.kind !== 'published' || !finished.report || finished.source?.kind !== 'ready') throw new Error('Continuation did not fix its result');
   expect(finished.receipt.run_id).not.toBe(original.receipt.run_id);
-  expect(finished.launch.source).toBeNull();
+  expect(finished.launch?.source).toBeNull();
   expect((await reopened.runtime.launch(finished.receipt.run_id))!.selection.source).toEqual(finished.source.selection);
   expect(finished.source).toMatchObject({ kind: 'ready', handoff: null, pin: { root: original.code_result.result.root } });
   expect(finished.source.provenance).toEqual(accepted.source_basis!.provenance);
@@ -3326,18 +3426,21 @@ it.each(['shared','isolated_write'] as const)('a real parent model dispatches a 
         ({operationId,executionRef}=await acceptedDispatch(h,body));
         return complete(response,[tool('wait_child',{target:executionRef},'remote-external-wait')]);
       case 3: {
-        const original=(await h.external!.children()).find(row=>row.operation_id===operationId);
-        const evidence={child:original,conversation:original?await h.external!.inspect(original.conversation_id):null,errors:h.errors};
+        const original=await h.runtime.child(operationId);
+        const evidence={child:original,conversation:await h.runtime.harnessThreadBinding(original.child_thread_id),errors:h.errors};
         expect(JSON.stringify(body.input),JSON.stringify(evidence)).toContain('TARGET_EXTERNAL_RESULT');
         const reports=(Array.isArray(body.input)?body.input:[]).flatMap(row=>Array.isArray(row.content)?row.content:[]).flatMap(part=>{
           try{return [JSON.parse(typeof part.text==='string'?part.text:'null')];}catch{return [];}
         }).filter(value=>value?.kind==='child_report');
-        expect(reports.at(-1),JSON.stringify(evidence)).toMatchObject({status:'completed'});
+        expect(reports.at(-1),JSON.stringify(evidence)).toMatchObject({status:'succeeded'});
         return complete(response,[tool('update',{source:executionRef,files:['external-result.txt']},'remote-external-update')]);
       }
       case 4:
         expect(result(body,'update'),JSON.stringify(result(body,'update'))).toMatchObject({outcome:'succeeded'});
         expect(await fs.readFile(path.join(target.directory,'external-result.txt'),'utf8')).toBe('Original target external bytes');
+        if (workMode === 'isolated_write') {
+          complete(response,[answer('Remote source exchange completed','remote-external-final')]);replied.release();return;
+        }
         await fs.writeFile(path.join(target.directory,'parent-result.txt'),'Original parent transfer');
         return complete(response,[tool('submit_code',{target:executionRef,files:['parent-result.txt']},'remote-external-submit')]);
       case 5:
@@ -3361,53 +3464,35 @@ it.each(['shared','isolated_write'] as const)('a real parent model dispatches a 
     mode:'live_root',content:{mode:'saved-files'},captureScopes:[]});
   const parent=await h.api.submit({...identity,key:'target-parent-input',expectedHead:null,text:'Delegate and exchange files on the target Host',model,source:prepared.source});
   await combinedFixtureTerminal(h.runtime,parent.run_id).catch(async error=>{
-    console.error('Remote external integration evidence',{parent:await h.runtime.run(parent.run_id),launch:await h.runtime.launch(parent.run_id),children:await h.external!.children(),errors:h.errors});throw error;
+    console.error('Remote external integration evidence',{parent:await h.runtime.run(parent.run_id),launch:await h.runtime.launch(parent.run_id),children:await h.runtime.childExecutions(),errors:h.errors});throw error;
   });
   await replied.promise;
-  const child=(await h.external!.children()).find(row=>row.operation_id===operationId)!;
-  expect(child.handoff?.resource_authority).toBeTruthy();
-  expect(child.handoff?.source.resource_owner).toEqual(resourceOwner);
+  const child=await h.runtime.child(operationId);
+  const handoff=child.source.kind === 'absent' || child.source.kind === 'project' ? null : child.source.handoff;
+  expect(handoff?.resource_authority).toBeTruthy();
+  expect(handoff?.source.resource_owner).toEqual(resourceOwner);
   expect(child.parent_run_id).toBe(parent.run_id);
-  const preparedBinding=(child.source as {executionBinding:{launch:{command:string;args:string[]};configurationIdentity:string}}).executionBinding;
-  expect(preparedBinding.launch.args).toEqual([target.script]);
-  expect(preparedBinding.launch).not.toEqual(child.binding.launch);
-  expect(preparedBinding.configurationIdentity).toBeTruthy();
-  expect(await h.runtime.childExecutions()).toEqual([]);
-  const conversation=await h.external!.inspect(child.conversation_id);
-  expect(conversation.executionSource?.resource_owner).toEqual(resourceOwner);
+  const conversation=(await h.runtime.harnessThreadBinding(child.child_thread_id))!;
+  expect(conversation.preparedLaunch?.args).toEqual([target.script]);
+  expect(conversation.preparedLaunch?.configurationIdentity).toBeTruthy();
+  expect(await h.runtime.childExecutions(operationId)).toHaveLength(1);
+  expect(conversation.source?.resource_owner).toEqual(resourceOwner);
   const [executionDirectory,originalDirectory]=await Promise.all([fs.realpath(conversation.cwd),fs.realpath(target.directory)]);
   if(workMode==='isolated_write')expect(executionDirectory).not.toBe(originalDirectory);
   else expect(executionDirectory).toBe(originalDirectory);
-  expect(await fs.readFile(path.join(conversation.cwd,'parent-result.txt'),'utf8')).toBe('Original parent transfer');
+  if (workMode === 'shared') expect(await fs.readFile(path.join(conversation.cwd,'parent-result.txt'),'utf8')).toBe('Original parent transfer');
   expect(await fs.stat(path.join(f.workspace,'external-result.txt')).catch(()=>null)).toBeNull();
-  expect(target.operations.filter(kind=>kind==='code_capture')).toHaveLength(workMode==='isolated_write'?2:0);
-  expect(target.operations.filter(kind=>kind==='external_code_apply')).toHaveLength(workMode==='isolated_write'?2:0);
-  await h.external!.disconnect(child.conversation_id);
+  expect(target.operations.filter(kind=>kind==='code_capture')).toHaveLength(workMode==='isolated_write'?1:0);
+  expect(target.operations).not.toContain('external_code_apply');
 },90_000);
 
-it('a real remote external failure reaches the parent model with its original status and detail even without an assistant report',async()=>{
+it('a disconnected remote harness child waits for its original session instead of replaying the task',async()=>{
   let step=0,preset='',operationId='',executionRef='';
   const f=await fixture(async({body,response})=>{
     assertPairing(body);
     if(++step===1)return complete(response,[tool('dispatch',{preset,task:'Exercise the target failure receipt',workMode:'shared'},'remote-failure-dispatch')]);
     if(step===2){({operationId,executionRef}=await acceptedDispatch(h,body));return complete(response,[tool('wait_child',{target:executionRef},'remote-failure-wait')]);}
-    if(step!==3)throw new Error(`Unexpected remote failure step ${step}`);
-    const original=(await h.external!.children()).find(row=>row.operation_id===operationId)!;
-    expect(original.report,JSON.stringify(original)).toMatchObject({status:'interrupted',items:[]});
-    const originalReport=original.report as Record<string,unknown>;
-    const detail = String(originalReport.detail ?? '');
-    expect(detail).not.toBe('');
-    const reports = (body.input as Array<{ content?: Array<{ text?: string }> }>).flatMap(({ content }) => {
-      if (!Array.isArray(content)) return [];
-      const metadata = content[0]?.text;
-      if (!metadata?.startsWith('{')) return [];
-      const report = JSON.parse(metadata);
-      return report.kind === 'child_report' ? [{ report, content }] : [];
-    });
-    expect(reports).toHaveLength(1);
-    expect(reports[0]!.report).toMatchObject({ status: originalReport.status, read: { arguments: { target: executionRef } } });
-    expect(reports[0]!.report.detail === detail || reports[0]!.content.some(part => part.text?.includes(detail))).toBe(true);
-    return complete(response,[answer('The original target failure is visible','remote-failure-final')]);
+    throw new Error(`Parent received a result from an unconfirmed remote execution at step ${step}`);
   });
   const target=await remoteExternalReviewTarget(f.root);cleanup.push(()=>target.close());
   const script=await fs.readFile(target.script,'utf8');
@@ -3424,54 +3509,18 @@ it('a real remote external failure reaches the parent model with its original st
   const prepared=await h.api.prepareSource({...identity,key:'remote-failure-parent-source',resourceOwner,workspaceId:workspace,
     mode:'live_root',content:{mode:'saved-files'},captureScopes:[]});
   const parent=await h.api.submit({...identity,key:'remote-failure-parent-input',expectedHead:null,text:'Observe the original target failure',model,source:prepared.source});
-  await expect.poll(async () => (await h.runtime.run(parent.run_id)).state, { timeout: 20_000 }).toBe('completed').catch(async error=>{
-    const child = (await h.external!.children()).find(row => row.operation_id === operationId);
-    const evidence = { step, parent: (await h.runtime.run(parent.run_id)).state, child: child?.state, reportPublished: child?.receipt_published, errors: h.errors.map(String) };
-    throw new Error(JSON.stringify(evidence), { cause: error });
-  });
-  expect(step).toBe(3);expect((await h.runtime.run(parent.run_id)).state).toBe('completed');
+  await expect.poll(async () => {
+    if (!operationId) return;
+    const runId = (await h.runtime.child(operationId)).receipt?.run_id;
+    if (runId) return (await h.runtime.run(runId)).state;
+  }, { timeout: 20_000 }).toBe('waiting');
+  const child = await h.runtime.child(operationId);
+  const snapshot = await h.api.snapshot({ runtime: 'agent', threadId: child.child_thread_id, branchId: child.child_branch_id });
+  expect(snapshot.thread.harness).toMatchObject({ harness: 'codex' });
+  expect(snapshot.harnessReview).toBe(true);
+  await h.collaboration!.recover();
+  expect(await h.runtime.childExecutions(operationId)).toHaveLength(1);
+  expect((await h.runtime.run(parent.run_id)).state).not.toBe('completed');
+  expect((await h.runtime.child(operationId)).report).toBeNull();
+  expect(step).toBe(2);
 },45_000);
-
-it('an ordinary independent requester discovers, reads and reuses a manual external session without adopting it', async () => {
-  let step = 0, conversationId = '';
-  const f = await fixture(async ({ body, response }) => {
-    assertPairing(body);
-    if (++step === 1) return complete(response, [tool('threads', { backend: 'external', query: 'Existing manual Codex' }, 'find-manual-external')]);
-    if (step === 2) {
-      expect(JSON.stringify(result(body, 'threads'))).toContain('Existing manual Codex');
-      return complete(response, [tool('read_thread', { threadId: conversationId, query: { kind: 'recent', limit: 10 } }, 'read-manual-external')]);
-    }
-    if (step === 3) {
-      expect(JSON.stringify(result(body, 'read_thread'))).toContain('ORIGINAL_MANUAL_USER_TASK');
-      expect(JSON.stringify(result(body, 'read_thread'))).toContain('EXTERNAL_HARNESS_RESULT');
-      return complete(response, [tool('send', { targetThreadId: conversationId, kind: 'request', text: 'CONTINUE_THE_ORIGINAL_SESSION', afterCurrent: true, wait: {} }, 'reuse-manual-external')]);
-    }
-    expect(step).toBe(4);
-    expect(JSON.stringify(body.input)).toContain('EXTERNAL_HARNESS_RESULT');
-    return complete(response, [answer('Existing external result received', 'manual-reuse-final')]);
-  });
-  const h = await f.openHost({ external: true });
-  const original = await h.external!.create({ key: 'manual-external-before-request', configurationId: 'fixture', cwd: f.workspace, title: 'Existing manual Codex' });
-  conversationId = original.id;
-  const first = await h.external!.send(original.id, 'original-user-turn', { text: 'ORIGINAL_MANUAL_USER_TASK' });
-  await expect.poll(async () => (await h.external!.read(original.id)).turns.find(turn => turn.id === first.id)?.status).toBe('completed');
-  const initial = (await h.external!.read(original.id)).conversation;
-  expect(initial.parent).toBeUndefined();
-  const identity = await h.api.create('independent-external-requester');
-  const parent = await h.api.submit({ ...identity, key: 'independent-request', expectedHead: null, text: 'Find and continue the existing external work', model });
-  await combinedFixtureTerminal(h.runtime, parent.run_id);
-  expect((await h.runtime.run(parent.run_id)).state).toBe('completed');
-  expect(step).toBe(4);
-  const final = await h.external!.read(original.id);
-  expect(final.turns).toHaveLength(2);
-  expect(final.conversation.sessionId).toBe(initial.sessionId);
-  expect(final.conversation.cwd).toBe(initial.cwd);
-  expect(final.conversation.parent).toBeUndefined();
-  const requests = await h.external!.children();
-  expect(requests).toHaveLength(1);
-  expect(requests[0]).toMatchObject({ message_kind: 'request', parent_run_id: parent.run_id, parent_thread_id: identity.threadId,
-    parent_branch_id: identity.branchId, conversation_id: original.id, dispatch_operation_id: null, resources_released: true });
-  expect(requests[0]!.report).toMatchObject({ status: 'completed', turnId: requests[0]!.turn_id, executionTurnId: requests[0]!.turn_id });
-  expect(await h.runtime.childExecutions()).toHaveLength(0);
-  expect(h.errors).toEqual([]);
-}, 45_000);

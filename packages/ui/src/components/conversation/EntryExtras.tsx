@@ -1,5 +1,5 @@
-import { useOptionalConversationPresentation } from './ConversationContext';
+import { useTimelinePresentation } from './ConversationContext';
 export function EntryExtras({ itemId, hideImages }: { itemId?: string; hideImages?: boolean }) {
-  const context = useOptionalConversationPresentation();
+  const context = useTimelinePresentation();
   return itemId ? context?.renderExtras?.(itemId, { hideImages }) : null;
 }

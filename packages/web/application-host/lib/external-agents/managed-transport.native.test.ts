@@ -11,6 +11,7 @@ import {createManagedRemoteTargetRegistry} from '../resource-nodes/managed-remot
 import {decodeManagedTerminalRef} from '@varin/application-client';
 import {createIsolatedTerminalSessionApi} from '../terminal/isolated-session-api.test-helper.js';
 import {createManagedTerminalOwner,managedTerminalSessionId} from '../terminal/managed-owner.js';
+import { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import {ExternalAgentsService} from './service.js';
 const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
@@ -20,7 +21,7 @@ it('executes the original external Harness on the target Host, streams, resumes 
   const coordinator=await a.get(),target=await b.get();
   const directory=path.join(target.root,'remote-project');await mkdir(directory);
   const script=path.join(target.root,'remote-program.mjs');
-  await writeFile(script,`import{createInterface}from'node:readline';import{appendFileSync,readFileSync}from'node:fs';
+  await writeFile(script,`import{createInterface}from'node:readline';import{appendFileSync,readFileSync}from'node:fs';import{randomUUID}from'node:crypto';
 if(process.argv.includes('--version')){console.log('remote fixture 1');process.exit(0)}
 if(process.argv[2]==='resume'){
   appendFileSync('terminal-sessions',process.argv[3]+'\\n');
@@ -35,7 +36,7 @@ if(m.method==='collaborationMode/list'||m.method==='permissionProfile/list')repl
 if(m.method==='thread/start'||m.method==='thread/resume'){appendFileSync('sessions',m.method+'\\n');reply(m.id,{thread:{id:'target-native-session'}})}
 if(m.method==='thread/read')reply(m.id,{thread:{id:'target-native-session',cwd:${JSON.stringify(await realpath(directory))},name:'Remote session',status:{type:'idle'}}});
 if(m.method==='thread/turns/list')reply(m.id,{data:[]});
-if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))appendFileSync('delivered',readFileSync(m.params.input[0].text.slice(5)));const id='turn-'+(++n);reply(m.id,{turn:{id}});send({method:'turn/started',params:{threadId:'target-native-session',turn:{id}}});send({method:'item/agentMessage/delta',params:{threadId:'target-native-session',turnId:id,itemId:'answer'+n,delta:'REMOTE:'+m.params.input[0].text}});send({method:'turn/completed',params:{threadId:'target-native-session',turn:{id,status:'completed'}}})}
+if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))appendFileSync('delivered',readFileSync(m.params.input[0].text.slice(5)));const id=randomUUID();n++;reply(m.id,{turn:{id}});send({method:'turn/started',params:{threadId:'target-native-session',turn:{id}}});send({method:'item/agentMessage/delta',params:{threadId:'target-native-session',turnId:id,itemId:'answer'+n,delta:'REMOTE:'+m.params.input[0].text}});send({method:'turn/completed',params:{threadId:'target-native-session',turn:{id,status:'completed'}}})}
 });}`);
   const make=(native:typeof target,managed?:ConstructorParameters<typeof ExternalAgentsService>[0]['managed'])=>new ExternalAgentsService({kernel:native.client,spawn:native.service.spawn,
     directory:native.root,...(managed?{managed}:{}),resolveWorkspace:async cwd=>{const found=await native.documents.resolveWorkspace({path:cwd});return{workspaceId:found.workspaceId,root:(await native.documents.inspectWorkspace(found.workspaceId)).root};}});
@@ -61,22 +62,35 @@ if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))append
   let service=make(coordinator,managed);cleanups.push(()=>service.close());
   expect((await service.settings(undefined,resourceOwner)).agents.some(a=>a.id==='remote-only')).toBe(true);
   expect((await service.settings()).agents.some(a=>a.id==='remote-only')).toBe(false);
-  const conversation=await service.create({key:'remote',configurationId:'remote-only',source:{resourceOwner,path:directory}},'principal');
-  const first=await service.send(conversation.id,'first',{text:'hello'});
-  await vi.waitFor(async()=>expect((await service.read(conversation.id)).turns.find(t=>t.id===first.id)?.status).toBe('completed'),{timeout:15000});
-  expect((await service.read(conversation.id)).conversation.sessionId).toBe('target-native-session');
+  const conversation=await service.createThreadDraft({key:'remote',configurationId:'remote-only',source:{resourceOwner,path:directory}},'principal');
+  const runtime = new AgentRuntimeClient(coordinator.client);
+  const identity = { threadId: conversation.id, branchId: conversation.id + ':main' };
+  const unavailable = async () => { throw new Error('No coordinator attachments expected'); };
+  coordinator.client.setHarnessExecutor((input, instance, signal) => service.executeThreadRun(input, instance, signal, { read: unavailable, path: unavailable }));
+  const send = async (key: string, text: string) => {
+    const queued = await runtime.enqueue({ ...identity, key, mode: 'next_run', input: { text } });
+    await runtime.startHarnessRun(queued.run_id);
+    await expect.poll(async () => (await runtime.run(queued.run_id)).state, { timeout: 15000 }).toBe('completed');
+    return queued.run_id;
+  };
+  const first = await send('first','hello');
+  expect((await runtime.harnessThreadBinding(conversation.id))?.session?.sessionId).toBe('target-native-session');
   // Capture stays immutable on the target even after the mutable source changes.
   const remote=await registry.source(resourceOwner);
-  const saved=await service.inspect(conversation.id) as typeof conversation & {transport:{id:string;authorityId:string;resourceEpoch:string}};
-  const address={coordinatorHostId:'coordinator',authorityId:saved.transport.authorityId,resourceEpoch:saved.transport.resourceEpoch};
-  await remote.externalFile({ ...address, processId: saved.transport.id,
-    input: { action: 'write', path: 'journalled.txt', content: 'target write', recoveryTurnId: first.id } });
+  const transport = (await runtime.harnessThreadBinding(conversation.id))!.transport!;
+  const address={coordinatorHostId:'coordinator',authorityId:transport.authorityId!,resourceEpoch:transport.resourceEpoch!};
+  const firstRun = await runtime.run(first);
+  const firstInput = (await runtime.threadView({ ...identity, historyLimit: 20 })).history.find(item => item.source === 'user');
+  expect(firstInput).toBeDefined();
+  const recoveryAnchor = { ...identity, runId: first, entryId: firstInput!.id, executionId: `${first}:${firstInput!.id}`, epoch: firstRun.epoch };
+  await remote.externalFile({ ...address, processId: transport.id,
+    input: { action: 'write', path: 'journalled.txt', content: 'target write', recoveryAnchor } });
   const journal = target.client.scoped(await target.client.issueGrant({grantId:'external-target-journal-check',
     owningWorkspace:conversation.executionSource!.workspace_id,executionWorkspace:conversation.executionSource!.execution_workspace_id,
     capabilities:['recovery','recovery.maintenance'],pathScopes:['']}));
   expect(await journal.recoveryChangeList({workspaceId:conversation.executionSource!.workspace_id,
-    conversation:{kind:'external',conversationId:conversation.id}})).toMatchObject({
-      turns:[{executionId:first.id,status:'ready'}],changes:[{path:'journalled.txt',before:{kind:'missing'},after:{kind:'regular-file'}}],
+    conversation:{kind:'thread',...identity}})).toMatchObject({
+      turns:[{executionId:recoveryAnchor.executionId,status:'ready'}],changes:[{path:'journalled.txt',before:{kind:'missing'},after:{kind:'regular-file'}}],
     });
   await writeFile(path.join(directory,'original.txt'),'original remote bytes');
   const capture={...address,key:'capture-original',path:'original.txt'};
@@ -97,34 +111,32 @@ if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))append
   // A recovery/maintenance caller cannot reclaim an immutable attachment merely
   // because it lives outside the still-running Harness cwd.
   const retentionGrant=await target.client.issueGrant({grantId:'external-view-retention-check',threadId:conversation.id,
-    externalTransportId:saved.transport.id,operationId:saved.transport.id,
+    externalTransportId:transport.id,operationId:transport.id,
     owningWorkspace:conversation.executionSource!.workspace_id,executionWorkspace:conversation.executionSource!.execution_workspace_id,
     capabilities:['storage.read','storage.write','storage.maintenance'],pathScopes:[]});
   try { await expect(target.client.scoped(retentionGrant).objectViewRelease({workspaceId:conversation.executionSource!.workspace_id,viewId:view.viewId})).rejects.toThrow(/retained by its external process/); }
   finally { await target.client.retireGrant(retentionGrant.grantId); }
 
-  const delivery=await service.send(conversation.id,'delivery',{text:`read:${view.path}`});
-  await vi.waitFor(async()=>expect((await service.read(conversation.id)).turns.find(t=>t.id===delivery.id)?.status).toBe('completed'),{timeout:15000});
+  await send('delivery',`read:${view.path}`);
   expect(await readFile(path.join(directory,'delivered'),'utf8')).toBe(bytes.toString());
-  await service.disconnect(conversation.id);
-  await service.connect(conversation.id);
-  const second=await service.send(conversation.id,'second',{text:'again'});
-  await vi.waitFor(async()=>expect((await service.read(conversation.id)).turns.find(t=>t.id===second.id)?.status).toBe('completed'),{timeout:15000});
+  await service.closeDelegatedWorkspace(conversation.id, new AbortController().signal);
+  await send('second','again');
   const executionRoot=await realpath(directory);
   expect((await readFile(path.join(directory,'executions'),'utf8')).trim().split('\n').map(v=>JSON.parse(v))).toEqual([{cwd:executionRoot,program:script},{cwd:executionRoot,program:script}]);
   expect(await readFile(path.join(directory,'sessions'),'utf8')).toBe('thread/start\nthread/resume\n');
-  const handoff=await service.openNativeTerminal(conversation.id,'terminal','resume','principal');
+  const handoff=await service.openThreadTerminal({ runtime: 'agent', ...identity },'terminal','resume','principal');
   const terminalRef=decodeManagedTerminalRef(handoff.sessionId)!;
   expect(terminalRef.resourceOwner).toEqual(resourceOwner);
   await vi.waitFor(async()=>expect(await readFile(path.join(directory,'terminal-sessions'),'utf8')).toBe('target-native-session\n'),{timeout:5000});
   await service.close();
   service=make(coordinator,managed);
-  await expect(service.connect(conversation.id)).rejects.toMatchObject({code:'session_in_terminal'});
+  await expect(runtime.enqueue({ ...identity, key: 'terminal-busy', mode: 'next_run', input: { text: 'busy' } })).rejects.toThrow('Exit the original Agent terminal');
+  await service.refreshThreadHistory({ runtime: 'agent', ...identity }, 'principal');
   await remote.terminal({coordinatorHostId:'coordinator',sessionId:managedTerminalSessionId('principal',terminalRef.sessionId),
     command:{action:'write',inputId:'exit-native-cli',data:'exit\r'}});
-  await vi.waitFor(async()=>expect((await service.inspect(conversation.id)).terminalHandoff).toBeUndefined(),{timeout:5000});
-  await service.connect(conversation.id);
-  const current=(await service.read(conversation.id)).conversation;await service.update(conversation.id,current.revision,{deleted:true},'delete');
-  const stored=await service.inspect(conversation.id) as typeof conversation & {transport:{state:string}};expect(stored.transport.state).toBe('closed');
-  expect((await targetService.list())).toEqual([]);
+  await vi.waitFor(async()=>expect((await runtime.harnessThreadBinding(conversation.id))?.terminalSessionId).toBeUndefined(),{timeout:5000});
+  await send('last', 'after terminal');
+  await runtime.deleteThread({ threadId: conversation.id, key: 'delete', expectedRevision: (await runtime.thread(conversation.id)).revision });
+  await service.releaseDeletedThread(conversation.id);
+  expect((await runtime.harnessThreadBinding(conversation.id))?.transport).toBeUndefined();
 },60000);

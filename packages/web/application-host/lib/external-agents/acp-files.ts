@@ -1,12 +1,13 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import type { RecoveryAnchor } from '../kernel/protocol.generated.js';
 import type { KernelScopedClient } from "../kernel/kernel-client.js";
 import { normalizePathIdentity, stripWindowsNamespacePrefix } from "../workspace/path-safety.js";
 
 export type AcpFileRequest =
   | { action: "read"; path: string; line?: number; limit?: number }
-  | { action: "write"; path: string; content: string; recoveryTurnId?: string };
+  | { action: "write"; path: string; content: string; recoveryAnchor?: RecoveryAnchor };
 export type AcpFileAccess = (
   input: AcpFileRequest,
   signal?: AbortSignal,
@@ -17,7 +18,7 @@ export interface AcpFileContext {
   rootId: string;
   canonicalRoot: string;
   executionDirectoryAlias?: { path: string; canonicalPath: string };
-  conversationId?: string;
+  sourceMode?: "live_root" | "materialized";
 }
 
 const localPath = (value: string) =>
@@ -109,8 +110,7 @@ export function createAcpFileAccess(
     if (input.action !== "write" || typeof input.content !== "string")
       throw new Error("ACP text content is required");
     const original = observed.get(identity);
-    const journal = context.conversationId && input.recoveryTurnId
-      ? { conversationId: context.conversationId, turnId: input.recoveryTurnId } : undefined;
+    const journal = input.recoveryAnchor;
     const captured = journal || original === undefined ? await capture(undefined, Boolean(journal)) : undefined;
     try {
       const expected = original ?? captured!.stateJson;
@@ -127,7 +127,7 @@ export function createAcpFileAccess(
           operationId: `acp-write:${randomUUID()}`,
           expectedJson: expected,
           ownerId: stored.ownerId,
-          ...(journal ? { externalJournalBinding: { ...journal, ...(captured?.ownerId ? { beforeOwnerId: captured.ownerId } : {}) } } : {}),
+          ...(journal ? { journalBinding: { anchor: journal, sourceMode: context.sourceMode ?? "live_root", tool: "acp_write", ...(captured?.ownerId ? { beforeOwnerId: captured.ownerId } : {}) } } : {}),
           targetJson: JSON.stringify({
             kind: "regular-file",
             objectHash: stored.hash,

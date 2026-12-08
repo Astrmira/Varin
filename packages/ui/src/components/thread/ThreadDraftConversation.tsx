@@ -1,6 +1,6 @@
-import { prepareExternalDraft } from '@/lib/agent-runtime/prepareExternalDraft';
+import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import { captureDraftReceipt, submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
-import { freezeDraftContentReferences, insertDraftMarker, acknowledgeDraftMarkers, draftAttachmentImageReferences } from '@/lib/agent-editor/contentReferences';
+import { freezeDraftContentReferences, insertDraftMarker, draftAttachmentImageReferences } from '@/lib/agent-editor/contentReferences';
 import { DraftContentReferences } from './DraftContentReferences';
 import { draftImageReferences } from '@/lib/images/references';
 import { externalAttachmentSupported } from './externalAttachments';
@@ -8,7 +8,6 @@ import { selectComposerFile } from '@/components/chat/composer/submit/fileSelect
 import { DraftAttachmentTray } from './DraftAttachmentTray';
 import { composerInputReferences } from '@/components/chat/composer/submit/references';
 import React from 'react';
-import { createExternalAgentsHttpAPI, ExternalAgentError } from '@varin/application-client';
 import { useExternalAgents, useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { useSourceExternalAgents } from '@/hooks/useSourceExternalAgents';
 import { HarnessSelector } from './HarnessSelector';
@@ -38,7 +37,7 @@ import { appendInlineComments } from '@/lib/messages/inlineComments';
 import { sendThreadDraft } from '@/lib/agent-runtime/sendThreadDraft';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { setThreadComposerModel } from '@/lib/agent-runtime/threadComposerModel';
-import { externalComposerKey, threadHostKey } from '@/stores/useThreadStore';
+import { threadHostKey } from '@/stores/useThreadStore';
 import { EMPTY_THREAD_DRAFT, useThreadDraftStore, type DraftSourceSelection, type ThreadFirstSend } from '@/stores/useThreadDraftStore';
 import { useInlineCommentDraftStore } from '@/stores/useInlineCommentDraftStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -256,32 +255,32 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
           const current = () => mounted.current && currentDraft.current === draftKey && owner === getRuntimeEndpointGeneration();
           externalSending.current = true; setExternalBusy(true); setError(undefined); setExternalFailure(undefined);
           void submitDraftOnce('external-first', draftKey, async () => {
-            const externalApi = createExternalAgentsHttpAPI(owner);
             const ready = await prepare();
             if (!ready || !current()) return;
             if (!ready.connected || !ready.capabilities || ready.capabilitiesSource === 'cached' || ready.conversation.needsReview) throw new Error(t(ready.conversation.needsReview ? 'external.review' : 'external.prepareHint'));
             const conversation = ready.conversation;
             if (hasDraftInlineImages(draft) && !ready.capabilities.images) throw new Error(t('external.imagesUnsupported'));
             if (draft.files?.some(file => !externalAttachmentSupported(ready.capabilities, file))) throw new Error(t('external.filesUnsupported'));
-            const prepared = await prepareExternalDraft({
-              draft, draftKey, conversationId: conversation.id, api: externalApi, nativeReader: api, isCurrent: current,
+            if (draft.externalInput) throw new Error(t('external.harnessReviewMessage'));
+            const request: ThreadFirstSend = draft.firstSend ?? {
+              key: crypto.randomUUID(), status: 'sending', ...captureDraftReceipt(draft),
+              ...composerInputReferences(draft.text, draft.references, referenceScope),
               text: projectEditorContextAttachments(appendInlineComments(draft.text, inlineDrafts), editorContext),
-              selection: externalSessionInput(normalizeExternalSessionChoice(externalChoice, ready.capabilities), ready.capabilities),
-            });
-            if (!prepared) return;
-            const { request, captured } = prepared;
-            patch({ externalInput: request, externalInputSnapshot: captured });
-            await externalApi.send(conversation.id, request.key, request);
-            if (!current()) return;
-            await useExternalAgentStore.getState().refresh();
-            if (current()) {
-              const current = useThreadDraftStore.getState().drafts[draftKey];
-              useThreadDraftStore.getState().patch(externalComposerKey(owner, conversation.id), { externalModels: { ...current?.externalModels, [draft.harnessId!]: externalChoice.model ?? '' }, externalOptions: { ...current?.externalOptions, [draft.harnessId!]: { thinking: externalChoice.thinking, mode: externalChoice.mode, config: externalChoice.config } },
-                ...(current ? acknowledgeDraftMarkers(current, captured.editorText, captured.markerObjectIds, captured.markerOccurrenceIds, captured) : {}) });
-              useExternalAgentStore.getState().select(conversation.id); useThreadDraftStore.getState().remove(draftKey);
+              ...freezeDraftContentReferences(draft), images: draft.images, files: draft.files ?? [],
+              imageObjects: draft.markerObjects, directoryImportIds, selectedAttachments: draft.selectedAttachments, referenceScope,
+              attachmentImageReferences: draftAttachmentImageReferences(draft), editorContext, inlineContext,
+              harness: { draftId: conversation.id, options: externalSessionInput(normalizeExternalSessionChoice(externalChoice, ready.capabilities), ready.capabilities) },
+            };
+            tapHaptic();
+            handoff.submit(request.key, draftKey, handoff.captureDraft());
+            try {
+              const accepted = await sendThreadDraft(api, draftKey, request);
+              if (accepted && generation === getRuntimeEndpointGeneration()) handoff.accepted(request.key, accepted);
+            } catch (error) {
+              handoff.cancelSubmission(request.key);
+              throw error;
             }
           }).catch(error => { if (current()) {
-            if (error instanceof ExternalAgentError && error.status >= 400 && error.status < 500 && error.code !== 'host_changed' && error.code !== 'input_changed') patch({ externalInput: undefined, externalInputSnapshot: undefined });
             setExternalFailure(error);
           } }).finally(() => { if (current()) { externalSending.current = false; setExternalBusy(false); } });
           return;
@@ -310,13 +309,10 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
         </div>}
         {!draft.harnessId && acceptsImages === false && draft.files?.some(file => file.imageReference !== undefined) && <p role="status" className="chat-input-column text-sm text-muted-foreground">{t('chat.model.imagesAsFilesNotice')}</p>}
         {draft.harnessId && <div className="chat-input-column space-y-3">
-          {Boolean(preparation.snapshot?.turns.length) && <Button type="button" variant="outline" disabled={sending} onClick={() => {
-            const id = preparation.snapshot!.conversation.id;
-            void useExternalAgentStore.getState().refresh().then(() => {
-              if (mounted.current && currentDraft.current === draftKey && generation === getRuntimeEndpointGeneration()) useExternalAgentStore.getState().select(id);
-            }).catch(cause => { if (generation === getRuntimeEndpointGeneration()) setError(String(cause)); });
-          }}>{t('external.openPrepared')}</Button>}
-
+          {(draft.externalInput || Boolean(preparation.snapshot?.turns.length)) && <Button type="button" variant="outline" disabled={sending} onClick={() => {
+            const id = preparation.snapshot?.conversation.id ?? draft.externalConversationId;
+            if (id) void openThreadFromNavigation({ threadId: id }).catch(() => { if (generation === getRuntimeEndpointGeneration()) setError(t('external.harnessReviewMessage')); });
+          }}>{t('external.harnessReviewAction')}</Button>}
         </div>}
         <input ref={fileInput} type="file" accept="image/*" multiple hidden aria-label="Choose image attachments" onChange={event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void addFiles(files); }} />
         <input ref={pdfInput} type="file" multiple hidden aria-label={t('chat.attachments.choose')} onChange={event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void addFiles(files); }} />

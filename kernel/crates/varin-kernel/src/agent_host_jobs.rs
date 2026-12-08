@@ -127,7 +127,7 @@ pub(super) fn execute(
             let prepared = preparation.write_result(&p.payload).map_err(domain)?;
             let mut db = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
             db.begin_host_job(p.binding.clone()).map_err(domain)?;
-            let op = db.queue_code_exchange(&p.binding, &p.thread_id, &p.branch_id, p.after_current, p.external_operation_id.as_deref(), prepared).map_err(domain)?;
+            let op = db.queue_code_exchange(&p.binding, &p.thread_id, &p.branch_id, p.after_current, p.after_execution_id.as_deref(), prepared).map_err(domain)?;
             Ok(serde_json::to_value(op)?)
         }
         "runtime.host_job.code_exchange.request" => {

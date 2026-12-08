@@ -60,7 +60,7 @@ fn an_existing_catalog_starts_with_inherited_models_and_keeps_each_choice_on_reo
         let mut db = fixture.open();
         db.create_thread("thread", "main").unwrap();
         db.create_thread("other", "second").unwrap();
-        crate::catalog::external::inputs::restore_legacy_layout(&db.db);
+        crate::catalog::harness_migration::legacy::restore_legacy_layout(&db.db);
         crate::catalog::upgrades::restore_thread_identity_layout(&db.db);
         db.db.pragma_update(None, "user_version", 102).unwrap();
     }

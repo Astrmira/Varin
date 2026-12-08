@@ -80,6 +80,8 @@ pub enum DelegatedTrigger {
     UserContinuation {
         key: String,
         #[serde(default, skip_serializing_if="Option::is_none")]
+        input_id: Option<String>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
         source_agent: Option<String>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         name: Option<String>,
@@ -133,6 +135,9 @@ impl ChildSourceBasis {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DelegatedExecution {
+    /// Frozen destination from a dispatched exchange whose journal predates native harness Threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_exchange_source: Option<launches::SourceSelection>,
     pub name: String,
     pub execution_id: String,
     pub child_operation_id: String,
@@ -142,7 +147,7 @@ pub struct DelegatedExecution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_input_ref: Option<Value>,
     pub configuration_ref: Value,
-    pub launch: launch_content::LaunchSelectionMetadata,
+    pub launch: Option<launch_content::LaunchSelectionMetadata>,
     pub policy_target: policy_switch::PolicyTargetMetadata,
     pub source_basis: Option<ChildSourceBasis>,
     pub source: Option<ChildSource>,
@@ -301,6 +306,7 @@ pub(super) fn insert_initial(db: &Connection, child: &ChildTask, model_selection
         ],
     )?;
     let execution = DelegatedExecution {
+        original_exchange_source: None,
         name: child.name.clone(),
         execution_id: child.execution_id.clone(),
         child_operation_id: child.operation_id.clone(),
@@ -375,7 +381,7 @@ pub struct DelegatedExecutionView {
     pub input_prepared: bool,
     pub configuration: Value,
     pub selected_profile: dispatch::ChildSelectedProfile,
-    pub launch: launches::LaunchSelection,
+    pub launch: Option<launches::LaunchSelection>,
     pub policy_target: policy_switch::PolicyTarget,
     pub source_basis: Option<Value>,
     pub source: Option<Value>,
@@ -440,6 +446,7 @@ impl DelegatedExecutionRead {
             input: if matches!(
                 execution.trigger,
                 DelegatedTrigger::MessageRequest { .. }
+                    | DelegatedTrigger::UserContinuation { input_id: Some(_), .. }
                     | DelegatedTrigger::ComputerEvent { .. }
                     | DelegatedTrigger::WorkEvent { .. }
                     | DelegatedTrigger::Followup { .. }
@@ -453,7 +460,7 @@ impl DelegatedExecutionRead {
             selected_profile: serde_json::from_value(
                 self.content.load(&child.selected_profile_ref)?,
             )?,
-            launch: execution.launch.load_child_intent(&self.content)?,
+            launch: execution.launch.map(|launch| launch.load_child_intent(&self.content)).transpose()?,
             trigger: execution.trigger,
             dispatch_thread_role: self.dispatch_thread_role,
             policy_target: execution.policy_target.load(&self.content)?,
@@ -692,9 +699,9 @@ impl ChildContinuationPreparation {
                     RuntimeError::Conflict("previous immutable source is unavailable".into())
                 })?;
                 if matches!(source, ChildSource::Absent) {
-                    if previous.launch.source.is_some()
+                    if previous.launch.as_ref().is_some_and(|launch| launch.source.is_some())
                         || previous.source_basis.is_some()
-                        || previous.code_result != ChildCodeResult::NotApplicable
+                        || (previous.code_result != ChildCodeResult::NotApplicable && !previous.code_result.original_baseline_missing())
                     {
                         return Err(RuntimeError::Conflict(
                             "source-free predecessor has file state".into(),
@@ -741,14 +748,15 @@ impl ChildContinuationPreparation {
             .transpose()?;
         Ok(PreparedChildContinuation {
             incoming: self.incoming,
+            configuration_ref: if let Some(configuration) = self.ingress.as_ref()
+                .and_then(|(row, _)| row.origin.ingress_configuration()) {
+                Some(self.content.save(configuration)?)
+            } else {
+                self.run.as_ref().map(|run| self.content.save(&run.configuration)).transpose()?
+            },
             ingress: self.ingress.map(|(row, _)| row),
             selection,
             provenance_ref,
-            configuration_ref: self
-                .run
-                .as_ref()
-                .map(|run| self.content.save(&run.configuration))
-                .transpose()?,
             command: self.command,
             input_ref,
             frozen_input_ref,
@@ -808,10 +816,11 @@ impl Catalog {
                 ));
             }
             let run = self.run(&command.previous_run_id)?;
-            let launch = self
-                .launch_metadata(&run.id)?
-                .ok_or_else(|| RuntimeError::NotFound("previous Run launch".into()))?;
-            if launch.selection.lazy_work_location.is_some() && self.child_profile(&previous.child_operation_id)?.workbench.is_none() {
+            let launch = self.launch_metadata(&run.id)?;
+            if launch.is_none() && self.harness_binding(&run.thread_id)?.is_none() {
+                return Err(RuntimeError::NotFound("previous Run launch".into()));
+            }
+            if launch.as_ref().is_some_and(|launch| launch.selection.lazy_work_location.is_some()) && self.child_profile(&previous.child_operation_id)?.workbench.is_none() {
                 return Err(RuntimeError::Invalid("Deferred file authority belongs to the original dispatch; dispatch a new Agent to continue this work".into()));
             }
             let writers = if matches!(previous.source, Some(ChildSource::Absent | ChildSource::Shared { .. })) {
@@ -819,7 +828,7 @@ impl Catalog {
             } else {
                 Some(self.capture_child_writer_bindings(&previous.execution_id)?)
             };
-            (Some(previous), Some(run), Some(launch), writers)
+            (Some(previous), Some(run), launch, writers)
         };
         let current = run.as_ref().map(|run| self.capture_active_checkpoint(&run.branch_id)).transpose()?.flatten();
         Ok(ChildContinuationPreparation {
@@ -893,7 +902,10 @@ impl Catalog {
             .previous
             .ok_or_else(|| RuntimeError::Conflict("continuation predecessor changed".into()))?;
         let run = prepared.run.expect("captured predecessor");
-        let launch = prepared.launch.expect("captured launch");
+        let launch = prepared.launch;
+        let harness = self.harness_binding(&run.thread_id)?;
+        let original_source = launch.as_ref().and_then(|launch| launch.selection.source.as_ref())
+            .or_else(|| harness.as_ref().and_then(|binding| binding.source.as_ref()));
         let writers = prepared.writers;
         // A published immutable result fixes the next source even when its original
         // business effect remains Unknown. Native synchronous writes were quiesced
@@ -925,11 +937,11 @@ impl Catalog {
         })?;
         let absent = matches!(source, ChildSource::Absent);
         let basis = if absent {
-            if previous.launch.source.is_some()
-                || launch.selection.source.is_some()
+            if previous.launch.as_ref().is_some_and(|launch| launch.source.is_some())
+                || launch.as_ref().is_some_and(|launch| launch.selection.source.is_some())
                 || previous.source_basis.is_some()
                 || prepared.provenance_ref.is_some()
-                || previous.code_result != ChildCodeResult::NotApplicable
+                || (previous.code_result != ChildCodeResult::NotApplicable && !previous.code_result.original_baseline_missing())
             {
                 return Err(RuntimeError::Conflict(
                     "source-free predecessor has file state".into(),
@@ -937,8 +949,9 @@ impl Catalog {
             }
             None
         } else if let ChildSource::Shared { selection, .. } = source {
-            if !matches!(previous.code_result, ChildCodeResult::NoChanges | ChildCodeResult::SharedSource)
-                || launch.selection.source.as_ref() != Some(selection)
+            if (!matches!(previous.code_result, ChildCodeResult::NoChanges | ChildCodeResult::SharedSource)
+                && !previous.code_result.original_baseline_missing())
+                || original_source != Some(selection)
             {
                 return Err(RuntimeError::Conflict("shared child workspace changed".into()));
             }
@@ -1013,13 +1026,12 @@ impl Catalog {
         }
         let current = execution(&tx, &previous.execution_id)?;
         let actual: Run = record(&tx, "runs", &run.id)?;
-        let actual_launch: launch_content::LaunchMetadata = record(&tx, "run_launches", &run.id)?;
+        let actual_launch: Option<launch_content::LaunchMetadata> = optional_record(&tx, "run_launches", &run.id)?;
         // requires_rebind is a derived epoch projection, not persisted selection authority.
         if current != previous
             || actual != run
-            || actual_launch.selection != launch.selection
-            || actual_launch.policy_target != launch.policy_target
-            || actual_launch.revision != launch.revision
+            || actual_launch.as_ref().map(|l| (&l.selection, &l.policy_target, l.revision))
+                != launch.as_ref().map(|l| (&l.selection, &l.policy_target, l.revision))
         {
             if prepared.ingress.is_some() {
                 return Err(RuntimeError::RequestActivationStale);
@@ -1057,8 +1069,9 @@ impl Catalog {
         }
         let execution_id = id();
         if let Some(name) = &prepared.command.name { super::threads::name(&tx,&child.child_thread_id,name)?; }
-        let selected = prepared.selection.expect("prepared continuation selection");
+        let selected = prepared.selection;
         let mut next = DelegatedExecution {
+            original_exchange_source: None,
             name: tx.query_row("SELECT title FROM threads WHERE id=?1",[&child.child_thread_id],|r|r.get(0))?,
             execution_id: execution_id.clone(),
             child_operation_id: child.operation_id,
@@ -1111,6 +1124,16 @@ impl Catalog {
                         previous_run_revision: run.revision,
                         expected_head: head.clone(),
                     },
+                    inputs::InputOrigin::UserContinuation { .. } => DelegatedTrigger::UserContinuation {
+                        key: prepared.command.key.clone(),
+                        input_id: Some(row.id.clone()),
+                        name: None,
+                        source_agent: None,
+                        previous_execution_id: previous.execution_id.clone(),
+                        previous_run_id: run.id.clone(),
+                        previous_run_revision: run.revision,
+                        expected_head: head.clone(),
+                    },
                     _ => {
                         return Err(RuntimeError::Invalid(
                             "continuation ingress is not activating".into(),
@@ -1119,6 +1142,7 @@ impl Catalog {
                 }
             } else {
                 DelegatedTrigger::UserContinuation {
+                    input_id: None,
                     source_agent: prepared.command.source_agent.clone(),
                     key: prepared.command.key.clone(),
                     name: prepared.command.name.clone(),
@@ -1132,10 +1156,12 @@ impl Catalog {
             frozen_input_ref: prepared.frozen_input_ref,
             configuration_ref: prepared.configuration_ref.expect("captured configuration"),
             launch: selected,
-            policy_target: launch.policy_target,
+            policy_target: launch.map_or(policy_switch::PolicyTargetMetadata::Default, |launch| launch.policy_target),
             source_basis: basis,
             source: continued_source,
-            code_result: if absent {
+            code_result: if previous.code_result.original_baseline_missing() {
+                previous.code_result.clone()
+            } else if absent {
                 ChildCodeResult::NotApplicable
             } else if matches!(previous.code_result, ChildCodeResult::NoChanges) {
                 ChildCodeResult::NoChanges
@@ -1295,10 +1321,11 @@ pub(super) fn check_format(db: &Connection) -> Result<()> {
                 "malformed original dispatch execution; user data was preserved".into(),
             ));
         }
-        if matches!(execution.source, Some(ChildSource::Absent))
-            != (execution.code_result == ChildCodeResult::NotApplicable)
+        if (!execution.code_result.original_baseline_missing()
+            && matches!(execution.source, Some(ChildSource::Absent))
+                != (execution.code_result == ChildCodeResult::NotApplicable))
             || (matches!(execution.source, Some(ChildSource::Absent))
-                && (execution.source_basis.is_some() || execution.launch.source.is_some()))
+                && (execution.source_basis.is_some() || execution.launch.as_ref().is_some_and(|launch| launch.source.is_some())))
         {
             return Err(RuntimeError::Invalid(
                 "malformed source-free execution; user data was preserved".into(),

@@ -76,11 +76,12 @@ async function sendOriginalDraft(api: ThreadsAPI, draftKey: string, request: Thr
   try {
     const identity = await useThreadStore.getState().materializeDraft(draftKey, {
       waitForCatalog: false,
-      ...(read().botModelOverride ? { model: request.model } : {}),
+      ...(read().botModelOverride && request.model ? { model: request.model } : {}),
+      ...(request.harness ? { harnessDraftId: request.harness.draftId } : {}),
     });
     assertHost();
     if (!read().pendingInput) {
-      const preparedSource = request.sourceDisabled ? null : read().preparedSource ?? await prepare(identity);
+      const preparedSource = request.harness || request.sourceDisabled ? null : read().preparedSource ?? await prepare(identity);
       assertHost();
       const selected = composerFileSelections(request.selectedAttachments, request.referenceScope ?? '');
       const attachments = await prepareThreadFiles(api, identity, draftKey, request.files);
@@ -98,7 +99,8 @@ async function sendOriginalDraft(api: ThreadsAPI, draftKey: string, request: Thr
         editorText: request.editorText, editorImages: request.images, markerObjectIds: request.markerObjectIds, markerOccurrenceIds: request.markerOccurrenceIds, fileIds: request.files.map(file => file.id), selectedAttachmentIds: request.selectedAttachments?.map(file => file.id), editorContext: request.editorContext, inlineContext: request.inlineContext,
         preparedSource, goalObjective: request.goalObjective, goalBudget: request.goalBudget,
         input: { ...identity, key: request.key, expectedHead: null, text: directoryInput.text, images, ...quotedFiles, materials, skills: request.skills, references: directoryInput.references,
-          model: request.model, ...(request.agent ? { agent: request.agent } : {}), ...(request.sourceDisabled ? { source: null } : inputSource ? { source: inputSource.source } : {}) } };
+          ...(request.harness ? { harnessOptions: request.harness.options } : request.model ? { model: request.model } : {}),
+          ...(request.agent ? { agent: request.agent } : {}), ...(request.sourceDisabled ? { source: null } : inputSource ? { source: inputSource.source } : {}) } };
       patch({ pendingInput: input });
     }
     const original = read().pendingInput!;

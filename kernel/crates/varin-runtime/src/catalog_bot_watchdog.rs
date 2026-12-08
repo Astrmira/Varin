@@ -60,67 +60,19 @@ impl Catalog {
             .bot_inactivity_candidates()?
             .into_iter()
             .map(|(_, _, deadline)| deadline)
-            .chain(
-                self.external_inactivity_candidates()?
-                    .into_iter()
-                    .map(|(_, _, deadline)| deadline),
-            )
             .min())
     }
 
     pub fn reconcile_bot_inactivity_at(&mut self, now: u64) -> Result<()> {
         let candidates = self.bot_inactivity_candidates()?;
-        let external = self.external_inactivity_candidates()?;
         let tx = self.db.transaction()?;
         for (run, cursor, deadline) in candidates {
             if now >= deadline {
                 bot_work_events::attention(&tx, &run, "inactivity", None, Some(cursor), now)?;
             }
         }
-        for (child, cursor, deadline) in external {
-            if now >= deadline {
-                event(
-                    &tx,
-                    "bot-work-pending",
-                    child.revision,
-                    "bot.work_pending",
-                    json!({"kind":"external_attention",
-                    "targetThreadId":child.parent_thread_id,"targetBranchId":child.parent_branch_id,
-                    "operationId":child.operation_id,"activityCursor":cursor,"atMs":now}),
-                )?;
-            }
-        }
         tx.commit()?;
         Ok(())
     }
 
-    fn external_inactivity_candidates(
-        &self,
-    ) -> Result<Vec<(super::external_children::ExternalChild, u64, u64)>> {
-        let timeout = self.bot_inactivity_timeout()?;
-        if timeout == 0 {
-            return Ok(vec![]);
-        }
-        let mut result = Vec::new();
-        let mut q=self.db.prepare("SELECT c.body FROM external_children c JOIN external_turns t ON t.id=json_extract(c.body,'$.turn_id') WHERE json_extract(c.body,'$.report') IS NULL AND json_extract(c.body,'$.cancel_requested')=0 AND json_extract(t.body,'$.status')='running'")?;
-        for row in q.query_map([], |row| row.get::<_, String>(0))? {
-            let child: super::external_children::ExternalChild = serde_json::from_str(&row?)?;
-            if super::bot::thread_bot(&self.db, &child.parent_thread_id)?.is_none() {
-                continue;
-            }
-            let parent = self.run(&child.parent_run_id)?;
-            if parent.cancel_requested || parent.state == RunState::Cancelled {
-                continue;
-            }
-            let activity:Option<(u64,u64)>=self.db.query_row("SELECT cursor,json_extract(data,'$.atMs') FROM events WHERE subject=?1 AND kind='external.execution_activity' ORDER BY cursor DESC LIMIT 1",[child.turn_id.as_deref().unwrap_or_default()],|row|Ok((read_number(row,0)?,read_number(row,1)?))).optional()?;
-            let Some((cursor, at)) = activity else {
-                continue;
-            };
-            let notified:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE kind='bot.work_pending' AND json_extract(data,'$.kind')='external_attention' AND coalesce(json_extract(data,'$.sourceRunId'),json_extract(data,'$.operationId'))=?1 AND json_extract(data,'$.activityCursor')=?2)",params![child.operation_id,sql_number(cursor)?],|row|row.get(0))?;
-            if !notified {
-                result.push((child, cursor, at.saturating_add(timeout)));
-            }
-        }
-        Ok(result)
-    }
 }

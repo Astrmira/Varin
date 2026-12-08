@@ -13,14 +13,9 @@ export interface ExternalCapturedFile {
   readPage(offset: number, length: number, view?: FileContentReadOptions): Promise<KernelObjectSlice>;
   release(committed?: boolean): Promise<void>;
 }
-export type ExternalPathCapture = (conversation: AttachmentConversation, key: string, path: string, signal?: AbortSignal) => Promise<ExternalCapturedFile>;
 export interface ExternalAttachmentOwner {
-  bindExternalPathCapture?(capture: ExternalPathCapture): void;
-  prepareExternal(conversation: AttachmentConversation, key: string, selections: readonly AttachmentSelection[], signal?: AbortSignal): Promise<Attachment[]>;
   externalPath(conversation: AttachmentConversation, ref: string, signal?: AbortSignal): Promise<{ path: string; kernelEpoch: string }>;
   readExternal(conversation: AttachmentConversation, ref: string, signal?: AbortSignal): Promise<{ attachment: Attachment; stream: AsyncIterable<Uint8Array> }>;
-  uploadExternal(conversation: AttachmentConversation, metadata: { key: string; filename: string; mimeType: string; byteLength: number }, chunks: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<Attachment>;
-  releaseExternal(conversation: AttachmentConversation): Promise<void>;
 }
 export interface AcceptedExternalInput extends Omit<ExternalInput, 'attachments'> {
   attachments?: Attachment[];
@@ -49,7 +44,7 @@ export async function prepareHarnessInput(
   input: AcceptedExternalInput,
   conversation: AttachmentConversation,
   capabilities: ExternalAgentCapabilities,
-  owner?: ExternalAttachmentOwner,
+  owner?: Pick<ExternalAttachmentOwner, 'readExternal' | 'externalPath'>,
   signal?: AbortSignal,
 ): Promise<HarnessInput> {
   const { attachments = [], _attachmentSelections: _selections, attachmentImageReferences, contentReferences: _contentReferences, contentReferenceOccurrences: _contentReferenceOccurrences, _quoteTextOffset = 0, _quoteTextLength, ...original } = input;

@@ -142,6 +142,12 @@ export const createMaterialLifecycle = (
         const isCollection = record.recordType === MATERIAL_COLLECTION_RECORD_TYPE;
         const isGrant = record.recordType === "material.grant" || record.recordType === 'material.inheritance';
         if (record.state === 'released') continue;
+        if (record.recordType === 'file.object-view' && deleted.has(record.threadId ?? '')) {
+          const { viewId } = JSON.parse(record.payloadJson) as { viewId: string };
+          if (!context.client?.objectViewRelease) throw new Error("Kernel attachment view storage is unavailable");
+          await context.client.objectViewRelease({ workspaceId, viewId });
+          continue;
+        }
         if (!(
           isSnapshot
           || isCollection

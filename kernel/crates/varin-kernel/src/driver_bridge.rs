@@ -4,13 +4,30 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
+use varin_runtime::catalog::harness_threads::HarnessRunInput;
 use varin_runtime::driver::*;
-use varin_runtime::execution::{ExecutionError, ExecutionReport};
+use varin_runtime::execution::{CancellationToken, ExecutionError, ExecutionEvent, ExecutionReport, ProviderEvent};
+use varin_runtime::supervisor::HarnessRunContext;
 
 struct Pending {
-    context: Arc<DriverContext>,
+    owner: InvocationOwner,
     reply: Option<Result<DriverRunOutcome, ExecutionError>>,
     wake: mpsc::SyncSender<()>,
+}
+enum InvocationOwner {
+    Extension(Arc<DriverContext>),
+    Harness { run_id: String, thread_id: String, branch_id: String, epoch: u64, cancel: CancellationToken, sequence: u64 },
+}
+impl InvocationOwner {
+    fn identity(&self) -> (&str, u64, &CancellationToken) {
+        match self {
+            Self::Extension(context) => (&context.run_id, context.epoch, &context.cancel),
+            Self::Harness { run_id, epoch, cancel, .. } => (run_id, *epoch, cancel),
+        }
+    }
+    fn close_admission(&self) {
+        if let Self::Extension(context) = self { context.close_admission(); }
+    }
 }
 #[derive(Default)]
 struct State {
@@ -40,7 +57,7 @@ impl DriverBridge {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.epoch = None;
         for pending in state.pending.values_mut() {
-            pending.context.cancel.cancel();
+            pending.owner.identity().2.cancel();
             pending.reply = Some(Err(failed(
                 "original driver transport closed; work will not be replayed",
             )));
@@ -74,10 +91,10 @@ impl DriverBridge {
                 return;
             }
             if let Some(pending) = state.pending.get(&closing.instance_id) {
-                if pending.context.run_id == closing.run_id
-                    && pending.context.epoch == closing.generation
+                let (run_id, epoch, _) = pending.owner.identity();
+                if run_id == closing.run_id && epoch == closing.generation
                 {
-                    pending.context.close_admission();
+                    pending.owner.close_admission();
                 }
             }
             return;
@@ -99,7 +116,7 @@ impl DriverBridge {
         }
         if let Some(pending) = state.pending.get_mut(&reply.instance_id) {
             if pending.reply.is_none() {
-                pending.context.close_admission();
+                pending.owner.close_admission();
                 pending.reply = Some(if reply.ok {
                     Ok(reply.outcome.expect("checked outcome"))
                 } else {
@@ -116,8 +133,36 @@ impl DriverBridge {
             .pending
             .get(instance)
             .filter(|p| p.reply.is_none())
-            .map(|p| p.context.clone())
+            .and_then(|p| match &p.owner {
+                InvocationOwner::Extension(context) => Some(context.clone()),
+                InvocationOwner::Harness { .. } => None,
+            })
             .ok_or_else(|| failed("original Run driver instance is unavailable"))
+    }
+    pub fn harness_identity(&self, instance: &str) -> Result<(String, u64), ExecutionError> {
+        let state = self.state.lock().map_err(failed)?;
+        match state.pending.get(instance).filter(|pending| pending.reply.is_none()).map(|p| &p.owner) {
+            Some(InvocationOwner::Harness { run_id, epoch, .. }) => Ok((run_id.clone(), *epoch)),
+            _ => Err(failed("original harness driver instance is unavailable")),
+        }
+    }
+    pub fn harness_progress(&self, instance: &str, item_id: &str, events: Vec<ProviderEvent>) -> Result<(), ExecutionError> {
+        let frame = {
+            let mut state = self.state.lock().map_err(failed)?;
+            let epoch = state.epoch.clone().ok_or_else(|| failed("original harness transport is unavailable"))?;
+            let Some(Pending { owner: InvocationOwner::Harness { run_id, thread_id, branch_id, sequence, cancel, .. }, reply: None, .. }) =
+                state.pending.get_mut(instance)
+            else {
+                return Err(failed("original harness progress owner is unavailable"));
+            };
+            if cancel.is_cancelled() { return Ok(()); }
+            *sequence += 1;
+            let request_id = varin_runtime::catalog::harness_threads::request_id(run_id, item_id);
+            json!({"v":crate::protocol::PROTOCOL_VERSION,"kind":"runtime-event","kernelEpoch":epoch,"stream":"progress",
+                "runId":run_id,"threadId":thread_id,"branchId":branch_id,"requestId":request_id,
+                "streamId":instance,"sequence":sequence,"event":{"kind":"batch","events":events.into_iter().map(ExecutionEvent::Provider).collect::<Vec<_>>()} })
+        };
+        self.output.send_progress(frame).map_err(failed)
     }
     pub fn driver(&self, binding: DriverBinding) -> Result<Arc<dyn RunDriver>, ExecutionError> {
         DriverSelection::Extension {
@@ -135,13 +180,20 @@ impl DriverBridge {
     }
     fn invoke(
         &self,
-        binding: &DriverBinding,
-        context: Arc<DriverContext>,
-        input: DriverRunInput,
+        reference: &str,
+        owner: InvocationOwner,
+        input: Value,
     ) -> Result<DriverRunOutcome, ExecutionError> {
         let instance = uuid::Uuid::new_v4().to_string();
         let (wake, receive) = mpsc::sync_channel(1);
-        let _cancel_wake = context.cancel.wake_on_cancel(wake.clone());
+        let (run_id, generation, cancel) = owner.identity();
+        let run_id = run_id.to_owned();
+        let cancel = cancel.clone();
+        let context = match &owner {
+            InvocationOwner::Extension(context) => Some(context.clone()),
+            InvocationOwner::Harness { .. } => None,
+        };
+        let _cancel_wake = cancel.wake_on_cancel(wake.clone());
         let epoch = {
             let mut state = self.state.lock().map_err(failed)?;
             let epoch = state
@@ -151,7 +203,7 @@ impl DriverBridge {
             state.pending.insert(
                 instance.clone(),
                 Pending {
-                    context: context.clone(),
+                    owner,
                     reply: None,
                     wake,
                 },
@@ -159,7 +211,7 @@ impl DriverBridge {
             epoch
         };
         let result = (|| {
-            self.output.send(json!({"v":1,"kind":"agent-driver-run","kernelEpoch":epoch,"id":instance,"instanceId":instance,"runId":context.run_id,"generation":context.epoch,"reference":binding.reference,"input":input})).map_err(failed)?;
+            self.output.send(json!({"v":1,"kind":"agent-driver-run","kernelEpoch":epoch,"id":instance,"instanceId":instance,"runId":run_id,"generation":generation,"reference":reference,"input":input})).map_err(failed)?;
             let mut sent_cancel = false;
             loop {
                 let reply = self
@@ -172,9 +224,9 @@ impl DriverBridge {
                 if let Some(reply) = reply {
                     return reply;
                 }
-                if context.cancel.is_cancelled() && !sent_cancel {
+                if cancel.is_cancelled() && !sent_cancel {
                     sent_cancel = true;
-                    self.output.send(json!({"v":1,"kind":"agent-driver-cancel","kernelEpoch":epoch,"id":instance,"instanceId":instance,"runId":context.run_id,"generation":context.epoch})).map_err(failed)?;
+                    self.output.send(json!({"v":1,"kind":"agent-driver-cancel","kernelEpoch":epoch,"id":instance,"instanceId":instance,"runId":run_id,"generation":generation})).map_err(failed)?;
                 }
                 // A stop request does not fabricate callback completion. The original Host
                 // invocation must return, or its actual transport owner must close.
@@ -183,9 +235,37 @@ impl DriverBridge {
         })();
         // Original native calls still hold their context. Fence all new work before removing
         // the live capability; wait for the actual primitive workers outside bridge ownership.
-        context.close_and_drain();
+        if let Some(context) = context { context.close_and_drain(); }
         self.state.lock().map_err(failed)?.pending.remove(&instance);
         result
+    }
+    pub fn run_harness(&self, context: HarnessRunContext) -> Result<ExecutionReport, ExecutionError> {
+        let finish = |error| context.catalog.lock().map_err(failed)?
+            .finish_harness_run(&context.run_id, context.epoch, error).map_err(failed);
+        if context.cancel.is_cancelled() { return finish(None); }
+        let delivery = {
+            let catalog = context.catalog.lock().map_err(failed)?;
+            let run = catalog.run(&context.run_id).map_err(failed)?;
+            let head = catalog.head(&run.branch_id).map_err(failed)?;
+            catalog.prepare_input_delivery(&run.id, context.epoch, head.as_deref()).map_err(failed)?
+        }.load().map_err(failed)?;
+        if context.cancel.is_cancelled() { return finish(None); }
+        context.catalog.lock().map_err(failed)?.admit_input_delivery(delivery).map_err(failed)?;
+        let read = context.catalog.lock().map_err(failed)?
+            .capture_harness_run(&context.run_id, context.epoch).map_err(failed)?;
+        let Some(read) = read else { return finish(None); };
+        let input: HarnessRunInput = read.load().map_err(failed)?;
+        if context.cancel.is_cancelled() { return finish(None); }
+        let result = self.invoke("varin:harness", InvocationOwner::Harness {
+            run_id: context.run_id.clone(), thread_id: input.thread_id.clone(), branch_id: input.branch_id.clone(),
+            epoch: context.epoch, cancel: context.cancel.clone(), sequence: 0,
+        }, serde_json::to_value(input).map_err(failed)?);
+        match result {
+            Ok(DriverRunOutcome::Complete) => finish(None),
+            Ok(DriverRunOutcome::Fail { error }) => finish(Some(error)),
+            Ok(DriverRunOutcome::Pause { reason }) => Err(ExecutionError::new("harness_interrupted", reason)),
+            Err(error) => Err(error),
+        }
     }
 }
 struct HostDriver {
@@ -200,7 +280,8 @@ impl RunDriver for HostDriver {
     }
     fn run(&self, context: Arc<DriverContext>) -> Result<ExecutionReport, ExecutionError> {
         let input = context.prepare_custom()?;
-        let result = self.bridge.invoke(&self.binding, context.clone(), input);
+        let result = self.bridge.invoke(&self.binding.reference, InvocationOwner::Extension(context.clone()),
+            serde_json::to_value(input).map_err(failed)?);
         context.finish_custom(result)
     }
 }

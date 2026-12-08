@@ -21,7 +21,8 @@ function activationText(activation: MessageActivation, t: ReturnType<typeof useI
     case 'pending': return t('chat.messages.queued') + held;
     case 'bound': return t('chat.messages.started') + held;
     case 'cancelled': return t('chat.messages.cancelled');
-    case 'failed': return `${t('chat.messages.failed')}: ${activation.code}`;
+    case 'failed': return activation.code === 'check_original_harness_session'
+      ? t('external.harnessReviewAction') : `${t('chat.messages.failed')}: ${activation.code}`;
   }
 }
 function replyWaitText(wait: ReplyWaitView, t: ReturnType<typeof useI18n>['t']): string {

@@ -11,9 +11,9 @@ const snapshot = { initialized: true, revision: 4, rootRevision: 2, cursor: 9, c
 function fixture() {
   const requests = vi.fn(async (method: string, _params: unknown): Promise<unknown> => method === 'runtime.organization.receipt' ? null : method === 'runtime.organization.read' ? snapshot : { key: 'key', revision: 5, cursor: 10, containers: [], positions: [], removed: [] });
   const runtime = new AgentRuntimeClient({ subscribeExit() { return () => {}; }, onToolReleased() {}, agentRuntimeRequest: requests } as unknown as KernelClient);
-  const external = { list: vi.fn(async (): Promise<ExternalConversation[]> => []), inspect: vi.fn(), update: vi.fn() }, threads = { update: vi.fn(), delete: vi.fn() };
+  const threads = { update: vi.fn(), delete: vi.fn() };
   const readSettings = vi.fn(async (): Promise<{projects?:unknown}> => ({ projects: [] }));
-  const service = new ConversationOrganizationService({ runtime, external: external as never, threads: threads as never, readSettings });
+  const service = new ConversationOrganizationService({ runtime, threads: threads as never, readSettings });
   const routes = new Map<string, RequestHandler[]>();
   registerConversationOrganizationRoutes({ post: (path: string, ...handlers: RequestHandler[]) => routes.set(path, handlers) } as unknown as Express,
     service, (req, res, next) => { if (req.headers.authorization !== 'session') res.status(401).end(); else next(); }, async () => ({ principalId: 'alice' }));
@@ -32,7 +32,7 @@ function fixture() {
     return Response.json(output ?? {}, { status });
   };
   vi.stubGlobal('fetch', (url: string, init: RequestInit) => request(new URL(url, 'http://fixture.invalid').pathname, JSON.parse(String(init.body))));
-  return { requests, runtime, service, request, api: createConversationOrganizationHttpAPI(), readSettings, threads, external };
+  return { requests, runtime, service, request, api: createConversationOrganizationHttpAPI(), readSettings , threads };
 }
 afterEach(() => vi.unstubAllGlobals());
 it('runs the real HTTP client through authenticated routes and private Catalog boundary', async () => {
@@ -92,15 +92,6 @@ it('replays a project classification before consulting changed registration prec
   expect(f.readSettings).not.toHaveBeenCalled();
   expect(await f.api.project({ projectId: 'removed-project', command })).toMatchObject({ registered: false, navigation: 'completed', receipt });
 });
-it('authorizes external tombstones through the original metadata owner and retains a stable retry key', async () => {
-  const f = fixture(); f.external.inspect.mockResolvedValue({ id: 'external', principalId: 'alice', deleted: true });
-  f.external.update.mockResolvedValue({ id: 'external', deleted: true, revision: 2 });
-  const input = { key: 'delete-batch', items: [{ conversation: { kind: 'external' as const, id: 'external' }, expectedRevision: 1, patch: { deleted: true } }] };
-  expect((await f.api.metadata(input)).items[0]?.status).toBe('succeeded');
-  expect((await f.api.metadata(input)).items[0]?.status).toBe('succeeded');
-  expect(f.external.list).not.toHaveBeenCalled(); expect(f.external.inspect).toHaveBeenCalledTimes(2);
-  expect(f.external.update.mock.calls[0]).toEqual(f.external.update.mock.calls[1]);
-});
 it('freezes the selected project source without contacting the remote device and reuses it after registration changes', async () => {
   const f = fixture();
   const source = { resourceOwner: { kind: 'managed_host' as const, hostId: 'remote', connectionId: 'connection', endpointIdentity: 'endpoint' }, workspaceId: 'original-workspace' };
@@ -120,13 +111,6 @@ it('freezes the selected project source without contacting the remote device and
 it('does not retrofit source descriptors into a legacy creation retry', async () => {
   const f = fixture(); f.requests.mockImplementation(async method => method === 'runtime.thread.inspect' ? {principal_id:'alice'} : {projectId:'legacy-project'});
   expect(await f.service.creationDefaults('alice', 'old-thread', {containerId:'group'})).toBeNull(); expect(f.readSettings).not.toHaveBeenCalled();
-});
-
-it('does not replay another principal’s external tombstone receipt', async () => {
-  const f = fixture(); f.external.inspect.mockResolvedValue({ id: 'foreign-deleted', principalId: 'bob', deleted: true });
-  const result = await f.api.metadata({ key: 'known-original-key', items: [{ conversation: { kind: 'external', id: 'foreign-deleted' }, expectedRevision: 1, patch: { deleted: true } }] });
-  expect(result.items[0]).toMatchObject({ status: 'failed', code: 'forbidden' });
-  expect(f.external.update).not.toHaveBeenCalled();
 });
 
 it('admits mixed-node pagination unchanged and rejects unknown or mistyped fields before Catalog access', async () => {
@@ -230,66 +214,16 @@ it('keeps public native metadata changes with the Host owner instead of granting
   expect(allowed).toHaveBeenCalledWith('alice');
 });
 
-it('migrates external positions by exact source owner and logical workspace before legacy local paths', async () => {
-  const f=fixture();let initialized=false;
-  const owner={kind:'managed_host' as const,hostId:'target',connectionId:'paired',endpointIdentity:'target-endpoint'};
-  const remoteSource={resource_owner:owner,workspace_id:'remote-workspace',execution_workspace_id:'isolated-copy',branch_id:'child-branch',revision:null,mode:'materialized' as const,live_root:null};
-  f.readSettings.mockResolvedValue({projects:[
-    {id:'local',path:'/same/path'},
-    {id:'remote',path:'/same/path',source:{resourceOwner:owner,workspaceId:'remote-workspace'}},
-    {id:'adopted',path:'/old/local/path',versionedWorkspace:{workspaceId:'logical-native',executionWorkspaceId:'native-root',branchId:'main',adoptionOperationId:'adopt',state:'ready'}},
-    {id:'registered-local',path:'/registered/local',source:{resourceOwner:{kind:'local'},workspaceId:'local-workspace'}},
-    {id:'ambiguous-one',path:'/ambiguous-one',source:{resourceOwner:owner,workspaceId:'shared-workspace'}},
-    {id:'ambiguous-two',path:'/ambiguous-two',source:{resourceOwner:owner,workspaceId:'shared-workspace'}},
-  ]});
-  const conversation=(id:string,patch:Partial<ExternalConversation>={}):ExternalConversation=>({
-    id,principalId:'alice',configurationId:'fixture',harness:'codex',title:id,cwd:'/same/path',revision:1,
-    createdAt:1,updatedAt:1,archived:false,pinned:false,deleted:false,...patch,
-  });
-  f.external.list.mockResolvedValue([
-    conversation('remote-exact',{cwd:'/runtime/mount',executionSource:remoteSource}),
-    conversation('remote-unknown',{executionSource:{...remoteSource,workspace_id:'unknown'}}),
-    conversation('other-host',{executionSource:{...remoteSource,resource_owner:{...owner,hostId:'other'}}}),
-    conversation('other-connection',{executionSource:{...remoteSource,resource_owner:{...owner,connectionId:'other'}}}),
-    conversation('other-endpoint',{executionSource:{...remoteSource,resource_owner:{...owner,endpointIdentity:'other'}}}),
-    conversation('local-typed',{executionSource:{...remoteSource,resource_owner:{kind:'local'},workspace_id:'local-workspace'}}),
-    conversation('native-adopted',{nativeWorkspace:{resource_owner:{kind:'local'},mode:'native_workspace',workspace_id:'logical-native',execution_workspace_id:'isolated-native',branch_id:'child',revision:null,live_root:null}}),
-    conversation('legacy-local'),
-    conversation('legacy-workspace',{cwd:'/not-registered',workspaceId:'local-workspace'}),
-    conversation('ambiguous',{executionSource:{...remoteSource,workspace_id:'shared-workspace'}}),
-    conversation('foreign',{principalId:'bob',executionSource:remoteSource}),
-    conversation('deleted',{deleted:true,executionSource:remoteSource}),
-  ]);
-  f.requests.mockImplementation(async method=>{
-    if(method==='runtime.organization.read')return {...snapshot,initialized};
-    if(method==='runtime.thread.catalog.list')return [];
-    if(method==='runtime.organization.initialize'){initialized=true;return {};}
-    throw new Error(`Unexpected source resolution: ${method}`);
-  });
-  await f.service.read('alice',{});
-  const initialization=f.requests.mock.calls.find(([method])=>method==='runtime.organization.initialize')![1] as {initial:{positions:Array<{conversation:{id:string};projectId:string|null}>}};
-  expect(Object.fromEntries(initialization.initial.positions.map(item=>[item.conversation.id,item.projectId]))).toEqual({
-    'remote-exact':'remote','remote-unknown':null,'other-host':null,'other-connection':null,'other-endpoint':null,
-    'local-typed':'registered-local','native-adopted':'adopted','legacy-local':'local','legacy-workspace':'registered-local','ambiguous':null,
-  });
-  // A later source/Settings generation cannot rewrite the already admitted migration.
-  f.external.list.mockRejectedValue(new Error('target disconnected'));
-  f.readSettings.mockRejectedValue(new Error('Settings unavailable'));
-  await f.service.read('alice',{});
-  expect(f.external.list).toHaveBeenCalledTimes(1);
-  expect(f.requests.mock.calls.filter(([method])=>method==='runtime.organization.initialize')).toHaveLength(1);
-});
-
 it('point reads original typed metadata without loading directory pages or project sources', async () => {
   const f = fixture();
-  const conversation = { kind: 'external' as const, id: 'unloaded-task' };
+  const conversation = { kind: 'native' as const, id: 'unloaded-task' };
   const entry = { conversation, title: 'Unloaded task', archived: true, pinned: false, revision: 3,
     position: { conversation, containerId: 'nested-group', order: 2, revision: 4, explicit: true, inheritedFrom: null }, path: ['nested-group'],
     origin: { botId: 'original-bot', directBotId: null, conversation: { kind: 'native', id: 'original-session' } } };
   f.requests.mockResolvedValue(entry);
   expect(await f.api.entry(conversation)).toEqual(entry);
   expect(f.requests.mock.calls).toEqual([['runtime.organization.entry', { principalId: 'alice', conversation }, expect.any(AbortSignal)]]);
-  expect(f.readSettings).not.toHaveBeenCalled(); expect(f.external.list).not.toHaveBeenCalled();
+  expect(f.readSettings).not.toHaveBeenCalled();
   for (const input of [{ conversation, principalId: 'bob' }, { conversation: { ...conversation, principalId: 'bob' } }, { conversation: { kind: 'container', id: 'nested-group' } }]) {
     expect((await f.request('/api/conversation-organization/entry', input)).status).toBe(400);
   }

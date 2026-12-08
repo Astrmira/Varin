@@ -15,8 +15,6 @@ const DROP_INDEX: &str = "DROP TABLE model_reference_holders;
     DROP TABLE model_references; DROP TABLE model_reference_space;
     DROP TABLE model_execution_aliases; DROP TABLE model_executions;
     DROP TABLE model_agents; DROP TABLE model_bound_targets;";
-const DROP_COLUMNS: &str = "ALTER TABLE external_items DROP COLUMN kind;
-    ALTER TABLE external_items DROP COLUMN tool_status;";
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -144,12 +142,17 @@ fn catalog_partial_or_malformed_reference_indexes_are_read_only_rejections() {
         "UPDATE model_reference_space SET space_id='';".into(),
         "UPDATE model_references SET target='not json';".into(),
         "UPDATE model_execution_aliases SET sequence=999;".into(),
-        format!("{DROP_INDEX}{DROP_COLUMNS} CREATE VIEW model_reference_space AS SELECT 1 AS id,'fake' AS space_id;"),
-        format!("{DROP_INDEX}{DROP_COLUMNS} CREATE INDEX model_reference_holder_lookup ON events(kind);"),
-        format!("{DROP_INDEX}{DROP_COLUMNS} CREATE VIEW model_reference_holder_lookup AS SELECT 1;"),
+        format!("{DROP_INDEX} CREATE VIEW model_reference_space AS SELECT 1 AS id,'fake' AS space_id;"),
+        format!("{DROP_INDEX} CREATE INDEX model_reference_holder_lookup ON events(kind);"),
+        format!("{DROP_INDEX} CREATE VIEW model_reference_holder_lookup AS SELECT 1;"),
     ]);
     for sql in &corruptions {
         let (root, db, _, _) = seed();
+        let version = if sql.contains("ALTER TABLE external_items") {
+            crate::catalog::harness_migration::legacy::restore_tables(&db.db);
+            db.db.pragma_update(None, "user_version", 108).unwrap();
+            108
+        } else { FORMAT };
         db.db.execute_batch(sql).unwrap();
         let original_epoch = epoch(&db.db);
         drop(db);
@@ -159,7 +162,7 @@ fn catalog_partial_or_malformed_reference_indexes_are_read_only_rejections() {
         assert_eq!(std::fs::read(root.0.join("conversation.sqlite")).unwrap(), bytes);
         assert_eq!(root.bodies(), bodies);
         let raw = root.raw();
-        assert_eq!(marker(&raw), FORMAT);
+        assert_eq!(marker(&raw), version);
         assert_eq!(epoch(&raw), original_epoch);
         assert_eq!(raw.query_row("SELECT count(*) FROM events WHERE kind='catalog.upgraded'",
             [], |row| row.get::<_, i64>(0)).unwrap(), 0);
@@ -171,7 +174,6 @@ fn current_or_newer_catalog_never_accepts_quote_only_reference_layout() {
     for version in [FORMAT, FORMAT + 1] {
         let (root, db, _, _) = seed();
         db.db.execute_batch(DROP_INDEX).unwrap();
-        db.db.execute_batch(DROP_COLUMNS).unwrap();
         db.db.pragma_update(None, "user_version", version).unwrap();
         drop(db);
         let bytes = std::fs::read(root.0.join("conversation.sqlite")).unwrap();
@@ -216,7 +218,7 @@ fn empty_reference_indexes_preserve_valid_allocator_states_and_json_targets() {
                 .unwrap();
             if version < FORMAT {
                 crate::catalog::upgrades::restore_thread_identity_layout(&db.db);
-                crate::catalog::external::inputs::restore_legacy_layout(&db.db);
+                crate::catalog::harness_migration::legacy::restore_legacy_layout(&db.db);
             }
             db.db.pragma_update(None, "user_version", version).unwrap();
             let space = db.model_reference_space().unwrap();

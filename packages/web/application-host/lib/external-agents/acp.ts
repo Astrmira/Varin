@@ -140,7 +140,7 @@ export async function connectAcp(
     }
   };
   let opening = true;
-  let recoveryTurnId: string | undefined;
+  let recoveryAnchor: HarnessInput['recoveryAnchor'];
   const early = new Map<string, RecordValue>();
   const fileWrites = new Set<Promise<unknown>>();
   const withdraw = () => {
@@ -289,7 +289,7 @@ export async function connectAcp(
       const pending = Promise.resolve().then(() => {
         controller.signal.throwIfAborted();
         return options.files!(writing
-          ? { action: 'write', path: text(params.path), content: params.content as string, ...(recoveryTurnId ? { recoveryTurnId } : {}) }
+          ? { action: 'write', path: text(params.path), content: params.content as string, ...(recoveryAnchor ? { recoveryAnchor } : {}) }
           : { action: 'read', path: text(params.path), ...(params.line === undefined ? {} : { line: params.line as number }), ...(params.limit === undefined ? {} : { limit: params.limit as number }) }, controller.signal);
       });
       if (writing) fileWrites.add(pending);
@@ -442,7 +442,7 @@ export async function connectAcp(
           'This ACP Agent does not advertise image input support',
         );
       sink = next;
-      recoveryTurnId = input.recoveryTurnId;
+      recoveryAnchor = input.recoveryAnchor;
       items.clear();
       segment = 0;
       lastKind = '';
@@ -487,7 +487,7 @@ export async function connectAcp(
         dispatched = false;
         withdraw();
         await Promise.allSettled([...fileWrites]);
-        recoveryTurnId = undefined;
+        recoveryAnchor = undefined;
         sink = undefined;
       }
     },

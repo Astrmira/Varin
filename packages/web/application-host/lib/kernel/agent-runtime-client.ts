@@ -655,12 +655,14 @@ export class AgentRuntimeClient {
   decidePermission(
     operationId: string,
     permissionId: string,
-    decision: 'allow_once' | 'allow_always' | 'deny',
+    decision: import('@varin/application-client').ExternalPermissionDecision,
+    optionId?: string,
   ): Promise<Operation> {
     return permissionService(this.kernel).decide(
       operationId,
       permissionId,
       decision,
+      optionId,
     );
   }
   answerQuestion(
@@ -1493,7 +1495,7 @@ export class AgentRuntimeClient {
       const legacyChild = workbench ? undefined : child;
       const projectMcp = child?.selected_profile.project_mcp;
       const projectDiscovery = Boolean(projectMcp && child?.trigger.kind === 'dispatch' && saved?.bound_epoch === null
-        && isDeepStrictEqual(saved.selection.mcp_binding, child.launch.mcp_binding));
+        && isDeepStrictEqual(saved.selection.mcp_binding, child.launch?.mcp_binding));
       if (legacyChild && !saved?.selection.mcp_binding && !projectDiscovery) return undefined;
       if (!this.prepareMcpOwner) {
         if (saved?.selection.mcp_binding)
@@ -1517,7 +1519,7 @@ export class AgentRuntimeClient {
         {
           ...input,
           ...(saved?.selection.mcp_binding && !projectDiscovery
-            ? legacyChild && isDeepStrictEqual(saved.selection.mcp_binding, legacyChild.launch.mcp_binding)
+            ? legacyChild && isDeepStrictEqual(saved.selection.mcp_binding, legacyChild.launch?.mcp_binding)
               ? { delegatedBinding: saved.selection.mcp_binding }
               : { requiredBinding: saved.selection.mcp_binding }
             : {}),
@@ -1748,6 +1750,7 @@ export class AgentRuntimeClient {
   }
   pendingLaunches(signal?: AbortSignal): Promise<Array<
     | { kind: 'launch'; launch: LaunchIntent }
+    | { kind: 'harness'; runId: string }
     | { kind: 'failure'; runId: string; code: string; message: string; deterministic: boolean }
   >> {
     return this.kernel.agentRuntimeRequest('runtime.launch.list', {}, signal);
@@ -2071,6 +2074,13 @@ export class AgentRuntimeClient {
       resourceOwner: source.resource_owner,
       workspaceId: source.workspace_id, executionWorkspaceId: source.execution_workspace_id,
     }, signal);
+  }
+
+  startHarnessRun(runId: string, signal?: AbortSignal): Promise<RunStartReceipt> {
+    return this.kernel.agentRuntimeRequest('runtime.run.start', { runId }, signal, { settleCancellation: true });
+  }
+  harnessThreadBinding(threadId: string, signal?: AbortSignal): Promise<import('../external-agents/thread-owner.js').HarnessThreadBinding | null> {
+    return this.kernel.agentRuntimeRequest('runtime.external.command', { command: { action: 'harness_thread_binding', threadId } }, signal);
   }
 
   async startRun(

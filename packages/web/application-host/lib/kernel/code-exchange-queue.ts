@@ -3,17 +3,23 @@ import type { ThreadIdentity, ThreadQueuedExchange } from '@varin/application-cl
 import type { CodeExchangeOwners, CodeParticipant } from './code-exchange.js';
 import { codeIntegration, openExchangeScope, openFixedCodeSource } from './code-exchange.js';
 import { exchangeManagedCode } from './managed-code-exchange.js';
-import { exchangeExternalCode } from '../external-agents/code-exchange.js';
+import { inspectOriginalExchange, type OriginalExchangeJournal } from '../external-agents/code-exchange.js';
 import { integrationCompletion } from './integration-tool-owner.js';
 import type { WorkingResult } from '../workspace/working-state/types.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';
-import type { ExternalChild, HostJobBinding, HostJobPending, KernelMethod, KernelMethodParams, Operation, OperationCallCompletion, ResolvedMedia } from './protocol.generated.js';
+import type { HostJobBinding, HostJobPending, KernelMethod, KernelMethodParams, Operation, OperationCallCompletion, ResolvedMedia } from './protocol.generated.js';
 
 type Participant = Omit<CodeParticipant, 'launch'>;
-type Delivery<P> = { kind: 'native'; source: P; target: P; result: WorkingResult }
-  | { kind: 'external'; self: P; child: ExternalChild; direction: 'send' | 'receive'; result: WorkingResult };
-type StoredDelivery = Delivery<Participant> & { authority: ToolInvocationAuthority; branchId: string };
+type Delivery<P> = { kind: 'native'; source: P; target: P; result: WorkingResult };
+type SavedPeer = { threadId: string; branchId: string; executionId: string; name: string };
+type MigratedDelivery = {
+  self: Participant;
+  peer: SavedPeer;
+  direction: 'send' | 'receive';
+  result: WorkingResult;
+} & ({ kind: 'prepared_peer' } | { kind: 'original_journal'; journal: OriginalExchangeJournal });
+type StoredDelivery = (Delivery<Participant> | MigratedDelivery) & { authority: ToolInvocationAuthority; branchId: string };
 export interface CodeExchangeQueueOwner {
   enqueue(authority: ToolInvocationAuthority, branchId: string, delivery: Delivery<CodeParticipant>): Promise<ToolExecutionReceipt>;
   release(operationId: string): void;
@@ -36,7 +42,7 @@ export function createCodeExchangeQueue(owners: CodeExchangeOwners) {
   };
   const restore = async (value: Participant, signal: AbortSignal): Promise<CodeParticipant> => {
     const launch = await runtime.launch(value.runId, signal);
-    if (!launch) throw new Error('Original file source launch is unavailable');
+    if (!launch && !await runtime.harnessThreadBinding(value.member.threadId, signal)) throw new Error('Original file source launch is unavailable');
     return { ...value, launch };
   };
   const releaseSnapshot = async (authority: ToolInvocationAuthority, source: Participant, result: { branchId: string; resultRevision?: number }) => {
@@ -80,6 +86,7 @@ export function createCodeExchangeQueue(owners: CodeExchangeOwners) {
       return;
     }
     const delivery = await original(id);
+    const inspectOnly = delivery.kind === 'original_journal';
     if (op.cancel_requested && !queue.started) {
       await releaseResult(delivery);
       await terminal(job.binding, { executor_stopped: true, completion: { kind: 'result', outcome: 'cancelled', effect: 'none',
@@ -106,35 +113,56 @@ export function createCodeExchangeQueue(owners: CodeExchangeOwners) {
     }
     const signal = new AbortController().signal;
     let receipt: ToolExecutionReceipt;
-    let applying = false;
+    let applying = inspectOnly;
     try {
-    if (delivery.kind === 'external') {
-      receipt = await exchangeExternalCode(owners, delivery.authority, await restore(delivery.self, signal), delivery.child,
-        delivery.direction, undefined, signal, { frozen: delivery.result });
-    } else {
-      const source = await restore(delivery.source, signal), target = await restore(delivery.target, signal);
-      if (target.source.resource_owner.kind === 'managed_host') {
-        const value = await exchangeManagedCode(owners, delivery.authority, delivery.branchId, source, target, undefined, signal, () => { applying = true; }, { frozen: delivery.result });
-        receipt = integrationCompletion(value.merged!);
+      if (delivery.kind === 'original_journal') {
+        receipt = await inspectOriginalExchange(owners, delivery.authority, await restore(delivery.self, signal),
+          delivery.journal, delivery.direction, delivery.result, signal);
       } else {
-        const scope = await openExchangeScope(owners, delivery.authority, target, signal);
-        try {
-          const input = codeIntegration(delivery.authority, delivery.branchId, source, target, delivery.result, scope, signal);
-          try { applying = true; receipt = integrationCompletion(await owners.coordinator.mergeResult(input)); }
-          catch (error) {
-            const { signal: _signal, ...inspection } = input;
-            const prior = await owners.coordinator.inspectIntegration(inspection);
-            if (!prior) throw error;
-            receipt = integrationCompletion(prior);
-          }
-        } finally { await scope.release(); }
+        let source: CodeParticipant;
+        let target: CodeParticipant;
+        if (delivery.kind === 'prepared_peer') {
+          const execution = await runtime.childExecution(delivery.peer.executionId, signal);
+          if (execution.child_thread_id !== delivery.peer.threadId || execution.child_branch_id !== delivery.peer.branchId ||
+            !execution.receipt) throw new Error('The original execution has no file source');
+          const self = await restore(delivery.self, signal);
+          const original = execution.source;
+          const peerSource = original?.kind === 'ready' || original?.kind === 'shared' ? original.selection : null;
+          if (!peerSource) throw new Error('The original execution has no retained workspace baseline');
+          const members = await runtime.familyList({ callerThreadId: self.member.threadId, includeSelf: true, scope: 'all', query: delivery.peer.threadId }, signal);
+          const member = members.members.find(member => member.threadId === delivery.peer.threadId);
+          if (!member) throw new Error('The original file source is outside this task family');
+          const peer = await restore({ member, source: peerSource, runId: execution.receipt.run_id, branchId: execution.receipt.branch_id }, signal);
+          [source, target] = delivery.direction === 'send' ? [self, peer] : [peer, self];
+        } else {
+          [source, target] = await Promise.all([restore(delivery.source, signal), restore(delivery.target, signal)]);
+        }
+        if (target.source.resource_owner.kind === 'managed_host') {
+          const value = await exchangeManagedCode(owners, delivery.authority, delivery.branchId, source, target, undefined, signal, () => { applying = true; }, { frozen: delivery.result });
+          receipt = integrationCompletion(value.merged!);
+        } else {
+          const scope = await openExchangeScope(owners, delivery.authority, target, signal);
+          try {
+            const input = codeIntegration(delivery.authority, delivery.branchId, source, target, delivery.result, scope, signal);
+            try { applying = true; receipt = integrationCompletion(await owners.coordinator.mergeResult(input)); }
+            catch (error) {
+              const { signal: _signal, ...inspection } = input;
+              const prior = await owners.coordinator.inspectIntegration(inspection);
+              if (!prior) throw error;
+              receipt = integrationCompletion(prior);
+            }
+          } finally { await scope.release(); }
+        }
+        if (receipt.completion.kind === 'result') receipt.completion.content = { data: {
+          ...(receipt.completion.content.data as object), source: participantInfo(sender(delivery)), target: participantInfo(receiver(delivery)),
+          result: { branchId: delivery.result.branchId, resultRevision: delivery.result.resultRevision, root: delivery.result.root },
+        }, parts: receipt.completion.content.parts };
       }
-      if (receipt.completion.kind === 'result') receipt.completion.content = { data: {
-        ...(receipt.completion.content.data as object), source: participantInfo(sender(delivery)), target: participantInfo(receiver(delivery)),
-        result: { branchId: delivery.result.branchId, resultRevision: delivery.result.resultRevision, root: delivery.result.root },
-      }, parts: receipt.completion.content.parts };
-    }
     } catch (error) {
+      if (inspectOnly && op.external_receipt) {
+        unresolved.add(id);
+        return;
+      }
       applying ||= op.external_receipt?.effect === 'unknown';
       if (!applying) await releaseResult(delivery);
       receipt = { executor_stopped: !applying, completion: { kind: 'result', outcome: applying ? 'indeterminate' : 'failed', effect: applying ? 'unknown' : 'none',
@@ -162,10 +190,10 @@ export function createCodeExchangeQueue(owners: CodeExchangeOwners) {
       }
     })().catch(error => owners.onCleanupError('queue', error)).finally(() => { scan = undefined; });
   };
-  const sender = (value: Delivery<Participant>) => value.kind === 'native' ? value.source.member
-    : value.direction === 'send' ? value.self.member : { threadId: value.child.conversation_id, name: value.child.name };
-  const receiver = (value: Delivery<Participant>) => value.kind === 'native' ? value.target.member
-    : value.direction === 'receive' ? value.self.member : { threadId: value.child.conversation_id, name: value.child.name };
+  const sender = (value: StoredDelivery) => value.kind === 'native' ? value.source.member
+    : value.direction === 'send' ? value.self.member : { threadId: value.peer.threadId, name: value.peer.name };
+  const receiver = (value: StoredDelivery) => value.kind === 'native' ? value.target.member
+    : value.direction === 'receive' ? value.self.member : { threadId: value.peer.threadId, name: value.peer.name };
   const participantInfo = (member: ReturnType<typeof sender>) => ({ threadId: member.threadId, name: member.name,
     ...('agentId' in member && member.agentId ? { agentId: member.agentId } : {}) });
   const publicData = (value: StoredDelivery) => ({ status: 'queued', operationId: value.authority.operationId,
@@ -175,18 +203,14 @@ export function createCodeExchangeQueue(owners: CodeExchangeOwners) {
     async enqueue(authority, branchId, value) {
       if (closing) throw new Error('File delivery owner is closing');
       admitting.add(authority.operationId);
-      const payload: StoredDelivery = { ...(value.kind === 'native' ? { ...value, source: compact(value.source), target: compact(value.target) }
-        : { ...value, self: compact(value.self) }), authority, branchId };
+      const payload: StoredDelivery = { ...value, source: compact(value.source), target: compact(value.target), authority, branchId };
       const binding: HostJobBinding = { operationId: authority.operationId, executionOwner: authority.executorOwner,
         domain: DOMAIN, domainVersion: 1, subject: { kind: 'workspace', workspaceId: authority.source!.workspace_id, subjectId: authority.operationId } };
       let dispatched = false;
       try {
       dispatched = true;
-      const target = value.kind === 'native' ? { threadId: value.target.member.threadId, branchId: value.target.branchId }
-        : value.direction === 'receive' ? { threadId: value.self.member.threadId, branchId: value.self.branchId }
-        : { threadId: value.child.parent_thread_id, branchId: value.child.parent_branch_id };
-      await rpc('runtime.host_job.code_exchange.queue', { binding, ...target, afterCurrent: true, payload,
-        ...(value.kind === 'external' && value.direction === 'send' ? { externalOperationId: value.child.operation_id } : {}) });
+      const target = { threadId: value.target.member.threadId, branchId: value.target.branchId };
+      await rpc('runtime.host_job.code_exchange.queue', { binding, ...target, afterCurrent: true, payload });
       const data = publicData(payload);
       await rpc('runtime.host_job.accept', { binding, content: { data, parts: [] } });
       return { executor_stopped: false, completion: { kind: 'job_accepted', operation_id: authority.operationId,
@@ -226,7 +250,8 @@ export function createCodeExchangeQueue(owners: CodeExchangeOwners) {
           target: { threadId: receiver(value).threadId, name: receiver(value).name ?? receiver(value).threadId }, files: value.result.changedPaths,
           state: op.external_receipt?.effect === 'unknown' && !op.external_receipt.executor_stopped ? 'needs_attention' as const
             : queue.started ? 'applying' as const : op.cancel_requested ? 'withdrawing' as const : 'queued' as const,
-          afterCurrent: Boolean(queue.afterRunId || queue.externalOperationId) }];
+          afterCurrent: Boolean(queue.afterRunId || queue.afterExecutionId),
+          ...(value.kind === 'original_journal' ? { inspectOriginal: true } : {}) }];
       }));
       return values.flat();
     },

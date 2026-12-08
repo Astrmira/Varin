@@ -160,7 +160,14 @@ export function createExternalPrograms(options: {
   async function executable(
     config: ExternalAgentConfiguration,
   ): Promise<{ executable: string; command: string; args: string[]; env: NodeJS.ProcessEnv }> {
-    const env = options.environment.getLaunchEnvironment();
+    const env = { ...options.environment.getLaunchEnvironment() };
+    if (process.platform === 'win32' && config.harness === 'codex') {
+      // This is a standalone CLI launch. The desktop flag requests an OS package
+      // identity that Windows does not grant to Varin's standalone child.
+      for (const name of Object.keys(env)) {
+        if (name.toUpperCase() === 'CODEX_WINDOWS_REGISTERED_CORE') delete env[name];
+      }
+    }
     const { executable, nodeEntry } = await resolveExecutable(config, env);
     let entry = nodeEntry ? executable : undefined;
     if (!entry && process.platform === 'win32' && /\.cmd$/i.test(executable)) {

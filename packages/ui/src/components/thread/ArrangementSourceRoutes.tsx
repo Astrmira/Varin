@@ -1,7 +1,7 @@
 import React from 'react';
 import { getRuntimeEndpointGeneration, type ThreadFollowupsAPI, type ThreadIdentity } from '@varin/application-client';
 import type { Followup, FollowupOccurrence, FollowupSourceRoute, PluginEventSource } from '@varin/protocol';
-import { arrangementTargetKey as targetKey, useArrangementExternalTargets } from './arrangementTargets';
+import { arrangementTargetKey as targetKey } from './arrangementTargets';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { useI18n } from '@/lib/i18n';
 import { Button } from '@/components/ui/button';
@@ -80,8 +80,6 @@ function SourceRoutes({ api, identity, item, pending, act }: Props) {
   const [refresh, setRefresh] = React.useState(0);
   const [objectId, setObjectId] = React.useState('');
   const [target, setTarget] = React.useState('');
-  const external = useArrangementExternalTargets(target);
-  const [anchor, setAnchor] = React.useState({ threadId: item.thread_id ?? identity.threadId, branchId: item.branch_id ?? identity.branchId });
   const [userInput, setUserInput] = React.useState(false);
   const [senderId, setSenderId] = React.useState('');
   const [basis, setBasis] = React.useState(item.revision);
@@ -103,17 +101,16 @@ function SourceRoutes({ api, identity, item, pending, act }: Props) {
     return () => controller.abort();
   }, [api, identity, item.id, item.revision, refresh]);
   const botId = item.owner.kind === 'bot' ? item.owner.bot_id : null;
-  const targets: Array<{ threadId: string; branchId: string; externalConversationId?: string | null; label: string; reason?: string }> = threads.filter(thread => !thread.deleted_at_ms && !thread.archived && (!thread.bot_id || thread.bot_id === botId || thread.parent_thread_id))
+  const targets: Array<{ threadId: string; branchId: string; label: string; reason?: string }> = threads.filter(thread => !thread.deleted_at_ms && !thread.archived && (!thread.bot_id || thread.bot_id === botId || thread.parent_thread_id))
     .flatMap(thread => thread.branches.map(branch => ({ threadId: thread.thread_id, branchId: branch.branch_id,
       label: `${thread.title || thread.thread_id}${thread.branches.length > 1 ? ` · ${branch.branch_id}` : ''}` })));
-  targets.push(...external.entries.map(entry => ({ ...anchor, externalConversationId: entry.id, label: entry.label, reason: entry.reason })));
   const selected = targets.find(value => targetKey(value) === target);
   const disabled = pending || saving || uncertain;
-  const valid = objectId.trim().length > 0 && !!selected && !selected.reason && external.selectable && (!userInput || senderId.trim().length > 0);
+  const valid = objectId.trim().length > 0 && !!selected && !selected.reason && (!userInput || senderId.trim().length > 0);
   const save = async () => {
     if (busy.current || pending || (!request.current && !valid)) return;
     if (!request.current) request.current = { followupId: item.id, expectedRevision: basis, objectId,
-      threadId: selected!.threadId, branchId: selected!.branchId, externalConversationId: selected!.externalConversationId ?? null, userInput, senderId: userInput ? senderId : null };
+      threadId: selected!.threadId, branchId: selected!.branchId, userInput, senderId: userInput ? senderId : null };
     busy.current = true; setSaving(true); setError(''); setSaved(false);
     const host = getRuntimeEndpointGeneration();
     try {
@@ -155,9 +152,9 @@ function SourceRoutes({ api, identity, item, pending, act }: Props) {
     {!routes && !readError && <p role="status">{t('common.loading')}</p>}
     {routes?.length === 0 && <p>{t('arrangements.routes.empty')}</p>}
     <ul>{routes?.map(route => <li key={JSON.stringify([route.objectId, route.senderId, route.userInput])}>
-      {route.objectId} → {targets.find(value => targetKey(value) === targetKey(route))?.label ?? route.externalConversationId ?? `${route.threadId} · ${route.branchId}`}
+      {route.objectId} → {targets.find(value => targetKey(value) === targetKey(route))?.label ?? `${route.threadId} · ${route.branchId}`}
       {route.userInput && <span> · {t('arrangements.routes.userInput')} · {route.senderId}</span>}
-      <Button size="sm" variant="ghost" disabled={disabled} onClick={() => { setObjectId(route.objectId); setTarget(targetKey(route)); setAnchor({ threadId: route.threadId, branchId: route.branchId }); setUserInput(route.userInput); setSenderId(route.senderId ?? ''); setBasis(item.revision); started.current = true; setSaved(false); }}>{t('arrangements.routes.edit', { object: route.objectId })}</Button>
+      <Button size="sm" variant="ghost" disabled={disabled} onClick={() => { setObjectId(route.objectId); setTarget(targetKey(route)); setUserInput(route.userInput); setSenderId(route.senderId ?? ''); setBasis(item.revision); started.current = true; setSaved(false); }}>{t('arrangements.routes.edit', { object: route.objectId })}</Button>
       <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void remove(route)}>{t('arrangements.routes.remove', { object: route.objectId })}</Button>
     </li>)}</ul>
     <Button size="sm" variant="ghost" onClick={() => setRefresh(value => value + 1)}>{t('arrangements.routes.refresh')}</Button>
@@ -172,8 +169,6 @@ function SourceRoutes({ api, identity, item, pending, act }: Props) {
       {target && !selected && <option value={target} disabled>{t('arrangements.routes.targetUnavailable')}</option>}
       {targets.map(value => <option key={targetKey(value)} value={targetKey(value)} disabled={!!value.reason}>{value.label}{value.reason ? ` · ${value.reason}` : ''}</option>)}
     </select></label>
-    {external.id && <div className="space-y-1">{external.loading && <p role="status">{t('common.loading')}</p>}{external.error && <p role="alert">{external.error}</p>}{external.note && <p>{external.note}</p>}<Button size="sm" variant="ghost" onClick={external.refresh}>{t('arrangements.externalRefresh')}</Button></div>}
-    {external.directoryError && <p role="status">{external.directoryError}</p>}
     <label className="flex gap-2"><input type="checkbox" checked={userInput} disabled={disabled} onChange={event => { beginDraft(); setUserInput(event.target.checked); setSaved(false); }} />{t('arrangements.routes.userInput')}</label>
     {userInput && <>
       <p>{t('arrangements.routes.authorize', { account: source?.accountId ?? '', object: objectId })}</p>

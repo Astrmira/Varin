@@ -29,11 +29,12 @@ impl Fixture {
 
     fn restore_upgrade_boundary(&self, version: i64) {
         let db = self.raw();
-        restore_thread_identity_layout(&db);
+        if version < 107 { restore_thread_identity_layout(&db); }
         if version < 104 {
-            external::inputs::restore_legacy_layout(&db);
-        } else if version < 105 {
-            db.execute_batch("DROP TABLE extension_effect_rules").unwrap();
+            harness_migration::legacy::restore_legacy_layout(&db);
+        } else {
+            harness_migration::legacy::restore_tables(&db);
+            if version < 105 { db.execute_batch("DROP TABLE extension_effect_rules").unwrap(); }
         }
         db.pragma_update(None, "user_version", version).unwrap();
     }
@@ -50,8 +51,227 @@ fn original_history(db: &Connection) -> String {
 }
 
 #[test]
+fn harness_upgrade_preserves_thread_history_and_queued_work_in_one_commit() {
+    let fixture = Fixture::new();
+    let mut catalog = Catalog::open(&fixture.0).unwrap();
+    catalog.create_thread("schedule-origin", "schedule-origin:main").unwrap();
+    let content = catalog.content.clone();
+    harness_migration::legacy::restore_tables(&catalog.db);
+    let legacy = "external:upgrade-fixture";
+    catalog.db.execute("INSERT INTO external_conversations(id,body) VALUES(?1,?2)", params![
+        legacy, encode(&json!({"id":legacy,"configurationId":"codex","harness":"codex","title":"Saved work",
+            "cwd":"/work","createdAt":100,"updatedAt":200,"pinned":true,"archived":true,"deleted":false,
+            "sessionId":"source-session","nativeNamespace":"source-host","activityCursor":7,"readCursor":5})).unwrap(),
+    ]).unwrap();
+    for (turn, status) in [("saved-run","completed"), ("queued-run","queued")] {
+        catalog.db.execute("INSERT INTO external_turns VALUES(?1,?2,?1,?3)", params![turn, legacy,
+            encode(&json!({"id":turn,"conversationId":legacy,"status":status,
+                "updatedAt":160,
+                "usage":(status=="completed").then_some(json!({"scope":"turn","input":80,"output":20})),
+                "nativeId":(status=="completed").then_some("original-turn")})).unwrap(),
+        ]).unwrap();
+    }
+    let reply = content.save(&json!({"id":"reply","kind":"assistant","text":"Saved answer"})).unwrap();
+    let input = content.save(&json!({"text":"Continue with this"})).unwrap();
+    catalog.db.execute("INSERT INTO external_items(id,conversation_id,turn_id,native_id,body) VALUES('reply',?1,'saved-run','reply',?2)",
+        params![legacy,encode(&reply).unwrap()]).unwrap();
+    catalog.db.execute("INSERT INTO external_inputs(id,conversation_id,original_ref) VALUES('queued-run',?1,?2)",
+        params![legacy,encode(&input).unwrap()]).unwrap();
+    let file = attachments::Attachment { reference: "attachment:original-file".into(), filename: "notes.md".into(),
+        mime_type: "text/markdown".into(), byte_length: 12, model_ref: None };
+    let delivery = attachments::AttachmentDelivery {
+        holder_kind: "external_turn".into(), holder_id: "saved-run".into(), thread_id: legacy.into(),
+        branch_id: String::new(), source_thread_id: None, source_branch_id: None,
+        attachments: vec![file.clone()], input_ref: None,
+    };
+    catalog.db.execute("INSERT INTO attachment_deliveries VALUES('external_turn','saved-run',?1,'',?2)",
+        params![legacy, encode(&delivery).unwrap()]).unwrap();
+    let saved_read = content.save(&json!({"conversationId":legacy,"items":[{
+        "itemId":"reply","turnId":"saved-run","reference":reply
+    }]})).unwrap();
+    let reference = catalog.register_model_reference(model_references::ReferenceKind::Item, "external_history",
+        &json!({"conversationId":legacy,"snapshotRef":saved_read,"query":{"kind":"item","itemId":"reply"},"position":0}),
+        "saved-run").unwrap();
+    let schedule = json!({"id":"schedule","repeat":"once","revision":1,"generation":1,
+        "thread_id":"schedule-origin","branch_id":"schedule-origin:main","source_run_id":null,"principal_id":null,
+        "external_conversation_id":legacy,"owner":{"kind":"bot","bot_id":"bot"},"name":"Saved schedule",
+        "timing":{"kind":"immediate"},"event_after":0,"calendar_after":0,"goal_id":null,"actor":{"kind":"user"},
+        "instruction_ref":null,"registered_at_ms":100,"observation_operation_id":null,"trigger":{"kind":"at","at_ms":120},
+        "sources":[],"state":"active","wait":{"id":"schedule-wait","kind":"at","trigger_cursor":10,"after_cursor":9,"state":"observed"},
+        "source":null,"scope":null});
+    catalog.db.execute("INSERT INTO followups(id,thread_id,source_run_id,body) VALUES('schedule',?1,NULL,?2)",
+        params!["schedule-origin",encode(&schedule).unwrap()]).unwrap();
+    let occurrence = json!({"id":"occurrence","accepted_cursor":10,"generation":1,"trigger_cursor":10,
+        "evidence":{"kind":"at","at_ms":120,"observed_at_ms":120},"input_id":null,"preparation_failed":false,"passive":false,
+        "cancelled":false,"external_delivery":{"conversation_id":legacy,"turn_id":"saved-run"}});
+    catalog.db.execute("INSERT INTO followup_occurrences VALUES('occurrence','schedule',10,NULL,?1)",
+        [encode(&occurrence).unwrap()]).unwrap();
+    catalog.db.execute("UPDATE external_turns SET body=json_set(body,'$.arrangementOccurrenceId','occurrence') WHERE id='saved-run'", []).unwrap();
+    catalog.db.pragma_update(None, "user_version", 107).unwrap();
+    drop(catalog);
+    let mut raw = fixture.raw();
+    assert!(apply_before_commit(&mut raw, 107, &content, |_| Err(RuntimeError::Invalid("fixture interruption".into()))).is_err());
+    assert_eq!(inspect_catalog_format(&raw).unwrap(), 107);
+    assert_eq!(legacy_tables(&raw), 8);
+    assert_eq!(raw.query_row("SELECT count(*) FROM threads WHERE id=?1",[legacy],|row| row.get::<_,i64>(0)).unwrap(), 0);
+    drop(raw);
+
+    let migrated = Catalog::open(&fixture.0).unwrap();
+    assert_eq!(legacy_tables(&migrated.db), 0);
+    assert_eq!(inspect_catalog_format(&migrated.db).unwrap(), FORMAT);
+    let metadata: (String, bool, bool, i64, i64) = migrated.db.query_row(
+        "SELECT title,pinned,archived,activity_cursor,read_cursor FROM threads WHERE id=?1",
+        [legacy], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+    ).unwrap();
+    assert_eq!(metadata, ("Saved work".into(), true, true, 7, 5));
+    let binding = migrated.harness_binding(legacy).unwrap().unwrap();
+    assert_eq!(binding.session.unwrap().session_id, "source-session");
+    let history = migrated.history(&format!("{legacy}:main")).unwrap();
+    assert_eq!(history[0].id, "reply");
+    assert_eq!(migrated.attachment_delivery("input", "saved-run").unwrap().unwrap().attachments, vec![file]);
+    let schedule = migrated.followup("schedule").unwrap();
+    let delivery = schedule.occurrence.unwrap().delivery.unwrap();
+    assert_eq!(delivery.input_id, "saved-run");
+    assert_eq!(delivery.run_id.as_deref(), Some("saved-run"));
+    assert_eq!(delivery.state, InputState::Delivered);
+    let selected = migrated.resolve_model_reference(model_references::ReferenceKind::Item, &reference).unwrap();
+    assert_eq!(selected.owner, "history");
+    let arguments = migrated.model_history_read_arguments("saved-run", &selected.target).unwrap();
+    let page = migrated.capture_family_read(legacy, Some(legacy), Some(&format!("{legacy}:main"))).unwrap()
+        .item(family::ItemRequest { run_id: Some("saved-run".into()), anchor: arguments["anchor"].as_str().map(str::to_owned),
+            item_id: "reply".into(), offset: None, max_bytes: None }, &|| false).unwrap();
+    assert!(page.text.contains("Saved answer"));
+    let usage = migrated.capture_usage_summary(&usage_ledger::UsageSummaryParams {
+        from_ms: 0, to_ms: 200, utc_offset_minutes: 0, days: vec![], current_prices: vec![],
+    }).unwrap().load(&|| false).unwrap();
+    assert!(usage.external.iter().any(|row| row["turnId"] == "saved-run" && row["usage"]["input"] == 80));
+    assert_eq!(migrated.run("queued-run").unwrap().state, RunState::Accepted);
+    assert_eq!(migrated.capture_queued_input("queued-run").unwrap().load().unwrap().content["text"], "Continue with this");
+}
+
+#[test]
+fn harness_upgrade_transfers_an_unsettled_dispatch_and_its_wait_without_replaying_the_turn() {
+    use crate::execution::{AdmittedTool, CompletionKind, ToolCall, ToolContract, ToolOrigin};
+    let fixture = Fixture::with_history();
+    let catalog = Catalog::open(&fixture.0).unwrap();
+    let parent: String = catalog.db.query_row("SELECT id FROM runs", [], |row| row.get(0)).unwrap();
+    let origin = ToolOrigin::ModelStep { request_id: "original-dispatch-request".into() };
+    let operation_id = origin.operation_id("delegate");
+    let content = catalog.content.clone();
+    let invocation = tool_content::ToolIntent::write(&content, &origin, &AdmittedTool {
+        call: ToolCall { call_id:"delegate".into(), name:"dispatch".into(), schema_version:"13".into(), arguments:json!({"task":"Saved assignment"}) },
+        contract: ToolContract { name:"dispatch".into(), schema_version:"13".into(), read_only:false,
+            completion:CompletionKind::Job, lifetime:Lifetime::Thread, resources:vec![] },
+    }).unwrap();
+    let operation = json!({"id":operation_id,"run_id":parent,"epoch":catalog.epoch(),"revision":2,"phase":"preparing","outcome":null,
+        "effect":"none","cancel_requested":false,"lifetime":"thread","handed_off":true,"executor":"dispatch","execution_owner":{"kind":"kernel"},
+        "waiting_on":null,"intent":invocation,"result":null,"external_receipt":null,"call_completion":null});
+    catalog.db.execute("INSERT INTO operations(id,run_id,body) VALUES(?1,?2,?3)",params![operation_id,parent,encode(&operation).unwrap()]).unwrap();
+    let thread = format!("external:child:{operation_id}");
+    harness_migration::legacy::restore_tables(&catalog.db);
+    let legacy = harness_migration::legacy::ExternalChild {
+        project_source:Some(collaboration::ChildSource::Project {
+            project: dispatch::ChildProjectSource { id: "original-project".into(), name: "Original project".into(), path: "/work".into(),
+                resource_owner: launches::SourceResourceOwner::Local, selection: None },
+            source_path: None,
+        }), operation_id:operation_id.clone(), dispatch_operation_id:None, message_kind:None,
+        parent_run_id:parent.clone(), parent_thread_id:"thread".into(), parent_branch_id:"main".into(), conversation_id:thread.clone(),
+        name:"Saved delegate".into(), avatar:None, binding:dispatch::ExternalChildBinding { config:None, resource_owner:None, thinking:None,
+            mode:None, configuration_id:"codex".into(), harness:"codex".into(), model:None,
+            launch:dispatch::ExternalLaunch { command:"codex".into(),args:vec![] } },
+        work_mode:dispatch::ChildWorkMode::IsolatedWrite, handoff:None, input_ref:content.save(&json!({"text":"Saved assignment"})).unwrap(),
+        turn_id:Some("external-run".into()), state:"running".into(), cancel_requested:false, report:None, source:None,
+        resources_released:false, receipt_published:false, revision:2, cursor:2, accepted_at_ms:100, finished_at_ms:None,
+    };
+    catalog.db.execute("INSERT INTO external_conversations(id,body) VALUES(?1,?2)",params![thread,
+        encode(&json!({"id":thread,"configurationId":"codex","harness":"codex","title":"Saved delegate","cwd":"/work",
+            "createdAt":100,"updatedAt":101,"deleted":false,"activeTurn":"external-run",
+            "sessionId":"original-session","nativeNamespace":"original-store","parent":{"threadId":"thread"}})).unwrap(),
+    ]).unwrap();
+    catalog.db.execute("INSERT INTO external_turns VALUES('external-run',?1,'external-key',?2)",params![thread,
+        encode(&json!({"id":"external-run","conversationId":thread,"status":"running","nativeId":"original-turn"})).unwrap(),
+    ]).unwrap();
+    catalog.db.execute("INSERT INTO external_children(id,body) VALUES(?1,?2)",params![operation_id,encode(&legacy).unwrap()]).unwrap();
+    catalog.db.execute("INSERT INTO model_agents VALUES('external',?1,'OLDCHILD',1)",[&thread]).unwrap();
+    catalog.db.execute("INSERT INTO model_executions VALUES('external',?1,1,'external_child',?2)",params![thread,operation_id]).unwrap();
+    catalog.db.execute("INSERT INTO model_execution_aliases VALUES('external_child',?1,'external',?2,1)",params![operation_id,thread]).unwrap();
+    let model_reference = "OLDCHILD/1";
+    let wait = Wait { id:"saved-delegate-wait".into(),run_id:parent.clone(),kind:"external.child_settled".into(),subject:operation_id.clone(),
+        after_cursor:2, deadline_at_ms:None, trigger_cursor:None,cancelled:false };
+    catalog.db.execute("INSERT INTO waits(id,run_id,body) VALUES(?1,?2,?3)", params![wait.id,wait.run_id,encode(&wait).unwrap()]).unwrap();
+    let mut message_ids = Vec::new();
+    for (call_id, status, steering) in [("known", "queued", None), ("unknown", "interrupted", Some("unknown"))] {
+        let message_operation = origin.operation_id(call_id);
+        let message_turn = format!("request-{call_id}");
+        let mut message = legacy.clone();
+        message.operation_id = message_operation.clone();
+        message.dispatch_operation_id = Some(operation_id.clone());
+        message.message_kind = Some(MessageKind::Request);
+        message.project_source = None;
+        message.input_ref = content.save(&json!({"text":call_id})).unwrap();
+        message.turn_id = Some(message_turn.clone());
+        message.state = status.into();
+        let turn = json!({"id":message_turn,"conversationId":thread,"status":status,
+            "steering":steering.map(|state|json!({"state":state,"targetTurnId":"external-run"}))});
+        let invocation = tool_content::ToolIntent::write(&content, &origin, &AdmittedTool {
+            call: ToolCall { call_id: call_id.into(), name:"send".into(), schema_version:"10".into(),
+                arguments:json!({"kind":"request","targetThreadId":thread,"text":call_id}) },
+            contract: ToolContract { name:"send".into(), schema_version:"10".into(), read_only:false,
+                completion:CompletionKind::Job, lifetime:Lifetime::Thread, resources:vec![] },
+        }).unwrap();
+        let mut operation = operation.clone();
+        operation["id"] = json!(message_operation);
+        operation["intent"] = json!(invocation);
+        operation["executor"] = json!("send");
+        if call_id == "known" {
+            let wait_id = format!("child-wait:{message_operation}");
+            operation["phase"] = json!("waiting");
+            operation["waiting_on"] = json!(wait_id);
+            let wait = Wait { id: wait_id, run_id: parent.clone(), subject: message_operation.clone(),
+                kind: "external.child_settled".into(), after_cursor: legacy.cursor,
+                deadline_at_ms: None, trigger_cursor: None, cancelled: false };
+            catalog.db.execute("INSERT INTO waits(id,run_id,body) VALUES(?1,?2,?3)",
+                params![wait.id,wait.run_id,encode(&wait).unwrap()]).unwrap();
+        }
+        catalog.db.execute("INSERT INTO operations(id,run_id,body) VALUES(?1,?2,?3)",params![message_operation, parent, encode(&operation).unwrap()]).unwrap();
+        catalog.db.execute("INSERT INTO external_turns VALUES(?1,?2,?3,?4)",params![message_turn,thread,message_operation,encode(&turn).unwrap()]).unwrap();
+        catalog.db.execute("INSERT INTO external_children(id,body) VALUES(?1,?2)",params![message_operation,encode(&message).unwrap()]).unwrap();
+        message_ids.push(format!("external-message:{message_operation}"));
+    }
+    catalog.db.pragma_update(None,"user_version",107).unwrap();
+    drop(catalog);
+
+    let migrated = Catalog::open(&fixture.0).unwrap();
+    assert_eq!(legacy_tables(&migrated.db), 0);
+    let child = migrated.child_task(&operation_id).unwrap();
+    assert_eq!(child.child_thread_id,thread);
+    assert_eq!(child.receipt.unwrap().run_id,"external-run");
+    assert!(child.launch.is_none());
+    assert!(child.code_result.original_baseline_missing());
+    assert_eq!(migrated.run("external-run").unwrap().state,RunState::Waiting);
+    let review = migrated.harness_recovery_target("external-run").unwrap().unwrap();
+    assert_eq!(review.native_id,"original-turn");
+    assert_eq!(review.session.session_id,"original-session");
+    let wait: Wait = record(&migrated.db,"waits",&wait.id).unwrap();
+    assert_eq!(wait.kind,"operation.settled");
+    assert!(matches!(migrated.resolve_execution_reference(&model_reference).unwrap().target,
+        model_references::ExecutionTarget::Delegated { operation_id: target, .. } if target == operation_id));
+    let known: inputs::QueuedInputMetadata = record(&migrated.db,"input_queue",&message_ids[0]).unwrap();
+    assert_eq!(known.mode, InputMode::NextRun);
+    assert!(matches!(activation::fact(&known).unwrap(), activation::IngressActivationFact::Pending { execution_id: None }));
+    let unknown: inputs::QueuedInputMetadata = record(&migrated.db,"input_queue",&message_ids[1]).unwrap();
+    assert!(matches!(activation::fact(&unknown).unwrap(), activation::IngressActivationFact::Failed { code, .. } if code=="check_original_harness_session"));
+    let message = migrated.capture_message("thread", "main", &message_ids[0]).unwrap().load().unwrap();
+    assert_eq!(message.text, "known");
+    let reply = message.summary.reply_wait.unwrap();
+    assert_eq!(reply.state, messages::reply_wait::ReplyWaitState::Waiting);
+    assert!(migrated.run("request-known").is_err());
+    assert!(migrated.run("request-unknown").is_err());
+}
+
+#[test]
 fn direct_formats_upgrade_with_original_history_intact() {
-    for version in [102, 103, 104, 106] {
+    for version in [102, 103, 104, 106, 108] {
         let fixture = Fixture::with_history();
         fixture.restore_upgrade_boundary(version);
         let expected = original_history(&fixture.raw());
@@ -71,6 +291,7 @@ fn version_105_removes_forgetting_filters_and_preserves_isolation_fences() {
     let db = fixture.raw();
     restore_thread_identity_layout(&db);
     db.execute_batch("CREATE TABLE bot_memory_schedule(branch_id TEXT); CREATE TABLE bot_memory_review(id INTEGER);").unwrap();
+    harness_migration::legacy::restore_tables(&db);
     db.pragma_update(None, "user_version", 105).unwrap();
     let mut state = json!({"revision":1,"memories":[],"noteRevisions":{},"botKnowledge":{
         "botId":"bot","threadId":"thread","redactedThrough":"forget-cut",
@@ -142,6 +363,7 @@ fn version_105_keeps_an_isolation_fence_after_shared_recall_reopens() {
         "exclusions":[{"id":1,"scope":"bot","messageIds":["original"]}],"items":[],"invalidations":[],"corrections":[]
     }});
     db.execute("INSERT INTO memory_states VALUES('main',?1)", [encode(&content.save(&state).unwrap()).unwrap()]).unwrap();
+    harness_migration::legacy::restore_tables(&db);
     db.pragma_update(None, "user_version", 105).unwrap();
     drop(db);
 
@@ -215,4 +437,22 @@ fn missing_or_malformed_current_history_indexes_do_not_rewrite_original_history(
         }
         assert_eq!(original_history(&fixture.raw()), expected);
     }
+}
+
+fn legacy_tables(db: &Connection) -> i64 {
+    db.query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'external_*'", [], |row| row.get(0)).unwrap()
+}
+
+#[test]
+fn newer_catalog_with_legacy_tables_is_left_untouched() {
+    let fixture = Fixture::with_history();
+    let db = fixture.raw();
+    harness_migration::legacy::restore_tables(&db);
+    db.pragma_update(None, "user_version", FORMAT + 1).unwrap();
+    drop(db);
+    let path = fixture.0.join("conversation.sqlite");
+    let prior = std::fs::read(&path).unwrap();
+    assert!(matches!(Catalog::open(&fixture.0), Err(RuntimeError::Format(version)) if version == FORMAT + 1));
+    assert_eq!(std::fs::read(&path).unwrap(), prior);
+    assert_eq!(legacy_tables(&fixture.raw()), 8);
 }

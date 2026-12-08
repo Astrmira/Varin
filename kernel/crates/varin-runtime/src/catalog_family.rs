@@ -193,13 +193,12 @@ pub struct FamilyListQuery {
 #[derive(Serialize, Deserialize)]
 struct MemberCursor { caller:String, root:String, before:i64, maximum:i64, scope:String, query:Option<String>,filters:String }
 #[derive(Serialize,Deserialize)]
-struct DirectoryCursor {organization_revision:u64,kind:String,caller:String,query:FamilyListQuery,include_self:bool,native:Option<MemberCursor>,external:bool,external_before:i64,external_maximum:i64}
+struct DirectoryCursor {organization_revision:u64,kind:String,caller:String,query:FamilyListQuery,include_self:bool,native:MemberCursor}
 
-/// One metadata projection and filter for both native and external discovery.
+/// Metadata projection for conversation discovery.
 /// The Catalog organization owner resolves inherited placement and original provenance.
 fn directory_entry(db:&Connection,caller:&str,reference:super::organization::ConversationRef,query:&FamilyListQuery)
     ->Result<Option<(super::organization::ConversationEntry,String)>> {
-    let backend=match &reference {super::organization::ConversationRef::Native{..}=>"native",_=>"external"};
     let principal=super::principals::thread(db,caller)?;
     let entry=super::organization::conversation(db,principal.as_deref(),&reference)?;
     let kind=if entry.origin.direct_bot_id.is_some() {"bot"} else if entry.origin.conversation.is_some() {"delegated"} else {"ordinary"};
@@ -209,9 +208,13 @@ fn directory_entry(db:&Connection,caller:&str,reference:super::organization::Con
         || query.conversation_type.as_deref().is_some_and(|v| !["ordinary","bot","delegated"].contains(&v)) {
         return Err(RuntimeError::Invalid("Invalid conversation directory filter".into()));
     }
+    if let Some(backend) = query.backend.as_deref() {
+        let bound: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM thread_harness_bindings WHERE thread_id=?1)",
+            [reference.id()], |row| row.get(0))?;
+        if bound != (backend == "external") { return Ok(None); }
+    }
     if (query.root_only && query.container_id.is_none() && entry.position.container_id.is_some())
         || (archive=="exclude" && entry.archived) || (archive=="only" && !entry.archived)
-        || query.backend.as_deref().is_some_and(|v|v!=backend)
         || query.conversation_type.as_deref().is_some_and(|v|v!=kind)
         || query.bot_id.as_deref().is_some_and(|v|entry.origin.bot_id.as_deref()!=Some(v) && entry.origin.direct_bot_id.as_deref()!=Some(v))
         || query.container_id.as_ref().is_some_and(|id| if query.recursive { !entry.path.contains(id) } else {entry.position.container_id.as_ref()!=Some(id)}) {
@@ -483,18 +486,6 @@ impl Catalog {
         use model_references::ExecutionTarget;
         let selected = if target.contains('/') {
             self.resolve_execution_reference(target)?
-        } else if let Some(conversation) = self.resolve_external_agent(target)? {
-            let mut statement = self.db.prepare("SELECT id FROM external_children WHERE json_extract(body,'$.conversation_id')=?1 AND json_extract(body,'$.report') IS NULL ORDER BY rowid DESC")?;
-            let mut ids = statement.query_map([&conversation],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
-            if ids.is_empty() {
-                ids.push(self.db.query_row("SELECT id FROM external_children WHERE json_extract(body,'$.conversation_id')=?1 ORDER BY rowid DESC LIMIT 1",[&conversation],|r|r.get(0))?);
-            }
-            for id in &ids {self.require_external_child_parent(run_id,id)?.ok_or_else(||RuntimeError::NotFound("external delegated execution".into()))?;}
-            if ids.len()!=1 {
-                let references=ids.iter().map(|id|self.execution_reference(id).map(|v|v.reference)).collect::<Result<Vec<_>>>()?;
-                return Err(RuntimeError::Invalid(format!("Several executions are active; choose one of {}",references.join(", "))));
-            }
-            self.execution_reference(&ids[0])?
         } else {
             let thread=self.delegated_agent_thread(target)?;
             let operation_id:String=self.db.query_row("SELECT id FROM child_tasks WHERE child_thread_id=?1",[&thread],|r|r.get(0))?;
@@ -514,9 +505,6 @@ impl Catalog {
         match &selected.target {
             ExecutionTarget::Delegated { execution_id, operation_id, .. } => {
                 self.require_delegated_parent(run_id, operation_id, execution_id)?;
-            }
-            ExecutionTarget::External { operation_id: Some(id), .. } => {
-                if self.require_external_child_parent(run_id, id)?.is_none() { return Err(RuntimeError::NotFound("external delegated execution".into())); }
             }
             _ => return Err(RuntimeError::Invalid("This is an ordinary conversation execution; use read_thread for its progress".into())),
         }
@@ -778,67 +766,16 @@ impl FamilyRead {
         if cursor.as_ref().is_some_and(|cursor|cursor.organization_revision!=organization_revision || cursor.kind!="model_directory" || cursor.caller!=self.caller || cursor.query!=query || cursor.include_self!=include_self) {
             return Err(RuntimeError::Conflict("Task directory continuation belongs to another query".into()));
         }
-        let maximum=cursor.as_ref().map(|c|c.external_maximum).unwrap_or(db.query_row("SELECT coalesce(max(rowid),0) FROM external_conversations",[],|r|r.get(0))?);
-        let before=cursor.as_ref().map_or(maximum.saturating_add(1),|c|c.external_before);
-        let external=cursor.as_ref().is_some_and(|c|c.external);
-        let mut page=if external {FamilyList {root_thread_id:scheduling::thread_family(&db,&self.caller)?,members:Vec::new(),next_cursor:None}} else {
-            let mut native_query=query.clone();
-            native_query.cursor=cursor.as_ref().and_then(|c|c.native.as_ref()).map(|value|self.sign(value)).transpose()?;
-            self.list_page_in(&db,include_self,native_query,false,cancel)?
-        };
-        if let Some(next)=page.next_cursor.take() {
-            page.next_cursor=Some(self.sign(&DirectoryCursor{organization_revision,kind:"model_directory".into(),caller:self.caller.clone(),query,include_self,native:Some(self.decode(&next)?),external:false,external_before:before,external_maximum:maximum})?);
-            return Ok(page);
+        let mut native_query = query.clone();
+        native_query.cursor = cursor.as_ref().map(|cursor| self.sign(&cursor.native)).transpose()?;
+        let mut page = self.list_page_in(&db, include_self, native_query, false, cancel)?;
+        if let Some(next) = page.next_cursor.take() {
+            page.next_cursor = Some(self.sign(&DirectoryCursor {
+                organization_revision, kind: "model_directory".into(), caller: self.caller.clone(),
+                query, include_self, native: self.decode(&next)?,
+            })?);
         }
-        let limit=query.limit.unwrap_or(usize::MAX);
-        let remaining=limit.saturating_sub(page.members.len());
-        let (mut external_members,next)=self.external_directory_in(&db,&query,maximum,before,remaining,cancel)?;
-        page.members.append(&mut external_members);
-        if let Some(next)=next {
-            page.next_cursor=Some(self.sign(&DirectoryCursor{organization_revision,kind:"model_directory".into(),caller:self.caller.clone(),query,include_self,native:None,external:true,external_before:next,external_maximum:maximum})?);
-        }
-        self.finish(cancel)?;
         Ok(page)
-    }
-    fn external_directory_in(&self,db:&Connection,query:&FamilyListQuery,maximum:i64,before:i64,limit:usize,cancel:&dyn Fn()->bool)->Result<(Vec<FamilyMember>,Option<i64>)> {
-        let root=scheduling::thread_family(db,&self.caller)?;
-        let parent=query.parent_thread_id.as_deref().map(|id|threads::resolve(db,id)).transpose()?;
-        let current="(EXISTS(SELECT 1 FROM external_turns turn WHERE turn.conversation_id=e.id AND json_extract(turn.body,'$.status') NOT IN ('completed','failed','cancelled','interrupted')) OR EXISTS(SELECT 1 FROM external_children child WHERE json_extract(child.body,'$.conversation_id')=e.id AND (json_extract(child.body,'$.receipt_published')=0 OR json_extract(child.body,'$.resources_released')=0)))";
-        let scope=match query.scope.as_deref().unwrap_or("current") {"current"=>current.to_owned(),"history"=>format!("NOT {current}"),"all"=>"1".into(),_=>return Err(RuntimeError::Invalid("Invalid directory scope".into()))};
-        let sql=format!("WITH RECURSIVE family(id) AS (SELECT ?1 UNION SELECT c.child_thread_id FROM child_tasks c JOIN family f ON json_extract(c.body,'$.parent_thread_id')=f.id)
-            SELECT e.id,e.rowid,a.agent_code,json_extract(e.body,'$.title'),json_extract(e.body,'$.updatedAt'),{current},
-            coalesce((SELECT json_extract(turn.body,'$.status') FROM external_turns turn WHERE turn.conversation_id=e.id ORDER BY (json_extract(turn.body,'$.status') NOT IN ('completed','failed','cancelled','interrupted')) DESC,turn.rowid DESC LIMIT 1),
-                (SELECT json_extract(child.body,'$.state') FROM external_children child WHERE json_extract(child.body,'$.conversation_id')=e.id ORDER BY child.rowid DESC LIMIT 1),'idle'),json_extract(e.body,'$.parent.threadId')
-            FROM external_conversations e JOIN model_agents a ON a.owner_kind='external' AND a.owner_id=e.id
-            WHERE json_extract(e.body,'$.deleted')=0 AND e.rowid<=?3 AND e.rowid<?4 AND ({scope})
-            AND EXISTS(SELECT 1 FROM threads caller WHERE caller.id=?2 AND EXISTS(SELECT 1 FROM thread_creations ci WHERE ci.thread_id=caller.id AND ci.kind NOT IN ('summary','memory','code_retrieval')) AND caller.deleted_at_ms IS NULL AND caller.principal_id IS json_extract(e.body,'$.principalId'))
-            AND (?13!='family' OR EXISTS(SELECT 1 FROM external_children c JOIN family f ON json_extract(c.body,'$.parent_thread_id')=f.id WHERE json_extract(c.body,'$.conversation_id')=e.id))
-            AND (?5 IS NULL OR e.id=?5 OR instr(lower(json_extract(e.body,'$.title')),lower(?5))>0 OR a.agent_code=?5 COLLATE NOCASE)
-            AND (?6 IS NULL OR EXISTS(SELECT 1 FROM external_children c WHERE json_extract(c.body,'$.conversation_id')=e.id AND json_extract(c.body,'$.parent_thread_id')=?6 AND (?7 IS NULL OR json_extract(c.body,'$.parent_branch_id')=?7)))
-            AND (?8 IS NULL OR json_extract(e.body,'$.workspaceId')=?8 OR json_extract(e.body,'$.nativeWorkspace.workspace_id')=?8)
-            AND (?9 IS NULL OR json_extract(e.body,'$.updatedAt')>=?9) AND (?10 IS NULL OR json_extract(e.body,'$.updatedAt')<=?10)
-            AND (?11 IS NULL OR EXISTS(SELECT 1 FROM child_result_files f JOIN external_children c ON c.id=f.execution_id WHERE json_extract(c.body,'$.conversation_id')=e.id AND f.path=?11))
-            ORDER BY e.rowid DESC LIMIT ?12");
-        let read_limit:i64=-1;
-        let mut statement=db.prepare(&sql)?;
-        let rows=statement.query_map(params![root,self.caller,maximum,before,query.query,parent,query.parent_branch_id,query.workspace_id,query.updated_after_ms.map(sql_number).transpose()?,query.updated_before_ms.map(sql_number).transpose()?,query.file_path,read_limit,query.relationship.as_deref().unwrap_or("all")],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,read_number(r,4)?,r.get::<_,bool>(5)?,r.get::<_,String>(6)?,r.get::<_,Option<String>>(7)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
-        let mut selected=Vec::new();
-        for row in rows {
-            check(cancel)?;
-            if let Some(metadata)=directory_entry(db,&self.caller,super::organization::ConversationRef::External{id:row.0.clone()},query)? {
-                selected.push((row,metadata));
-                if selected.len()>limit {break;}
-            }
-        }
-        let rows=selected;
-        let more=rows.len()>limit;
-        let next=if more {Some(if limit==0 {before}else{rows[limit-1].0.1})}else{None};
-        let mut members=Vec::new();
-        for ((thread_id,_,agent_id,name,updated_at_ms,current,state,parent_thread_id),(organization,conversation_type)) in rows.into_iter().take(limit) {
-            check(cancel)?;
-            members.push(FamilyMember{organization,conversation_type,backend:"external".into(),avatar:None,source:None,source_run_id:None,operation_id:None,latest_execution_id:None,thread_id,agent_id,name,current,updated_at_ms,parent_thread_id,task:None,state,branches:Vec::new()});
-        }
-        Ok((members,next))
     }
     pub(super) fn list_page_in(&self,db:&Connection, include_self: bool, query:FamilyListQuery, details: bool, cancel: &dyn Fn() -> bool) -> Result<FamilyList> {
         let root = super::scheduling::thread_family(&db, &self.caller)?;
@@ -855,11 +792,12 @@ impl FamilyRead {
         let scope_filter = match scope { "current"=>CURRENT.to_owned(),"history"=>format!("NOT {CURRENT}"),_=>"1".into() };
         let limit=query.limit.unwrap_or(usize::MAX);
         let read_limit:i64=-1;
-        let sql=format!("WITH RECURSIVE family(id) AS (SELECT ?1 UNION SELECT c.child_thread_id FROM child_tasks c JOIN family f ON json_extract(c.body,'$.parent_thread_id')=f.id), readable(id) AS (SELECT candidate.id FROM threads candidate JOIN threads caller ON caller.id=?5 WHERE candidate.principal_id IS caller.principal_id AND EXISTS(SELECT 1 FROM thread_creations ci WHERE ci.thread_id=candidate.id AND ci.kind NOT IN ('summary','memory','code_retrieval') AND (candidate.id=caller.id OR ci.kind!='bot_group')) AND EXISTS(SELECT 1 FROM thread_creations ci WHERE ci.thread_id=caller.id AND ci.kind NOT IN ('summary','memory','code_retrieval')) AND caller.deleted_at_ms IS NULL AND (?14!='family' OR candidate.id IN family)) SELECT t.id,t.rowid,{CURRENT},t.updated_at_ms FROM threads t JOIN readable f ON t.id=f.id WHERE t.deleted_at_ms IS NULL AND t.rowid<=?2 AND t.rowid<?3 AND (?4 OR t.id!=?5) AND ({scope_filter}) AND (?6 IS NULL OR t.id=?6 OR instr(lower(t.title),lower(?6))>0 OR t.agent_code=?6 COLLATE NOCASE)
+        let sql=format!("WITH RECURSIVE family(id) AS (SELECT ?1 UNION SELECT c.child_thread_id FROM child_tasks c JOIN family f ON json_extract(c.body,'$.parent_thread_id')=f.id), readable(id) AS (SELECT candidate.id FROM threads candidate JOIN threads caller ON caller.id=?5 WHERE candidate.principal_id IS caller.principal_id AND EXISTS(SELECT 1 FROM thread_creations ci WHERE ci.thread_id=candidate.id AND ci.kind NOT IN ('summary','memory','code_retrieval') AND (candidate.id=caller.id OR ci.kind!='bot_group')) AND EXISTS(SELECT 1 FROM thread_creations ci WHERE ci.thread_id=caller.id AND ci.kind NOT IN ('summary','memory','code_retrieval')) AND caller.deleted_at_ms IS NULL AND (?14!='family' OR candidate.id IN family)) SELECT t.id,t.rowid,{CURRENT},t.updated_at_ms FROM threads t JOIN readable f ON t.id=f.id WHERE t.deleted_at_ms IS NULL AND t.rowid<=?2 AND t.rowid<?3 AND (?4 OR t.id!=?5) AND ({scope_filter}) AND {} AND (?6 IS NULL OR t.id=?6 OR instr(lower(t.title),lower(?6))>0 OR t.agent_code=?6 COLLATE NOCASE)
           AND (?8 IS NULL OR EXISTS(SELECT 1 FROM child_tasks c WHERE c.child_thread_id=t.id AND json_extract(c.body,'$.parent_thread_id')=?8 AND (?9 IS NULL OR json_extract(c.body,'$.parent_branch_id')=?9)))
-          AND (?10 IS NULL OR EXISTS(SELECT 1 FROM runs r JOIN branches b ON b.id=r.branch_id JOIN run_launches l ON l.id=r.id WHERE b.thread_id=t.id AND json_extract(l.body,'$.selection.source.workspace_id')=?10))
+          AND (?10 IS NULL OR EXISTS(SELECT 1 FROM runs r JOIN branches b ON b.id=r.branch_id JOIN run_launches l ON l.id=r.id WHERE b.thread_id=t.id AND json_extract(l.body,'$.selection.source.workspace_id')=?10)
+            OR EXISTS(SELECT 1 FROM thread_harness_bindings h WHERE h.thread_id=t.id AND json_extract(h.body,'$.source.workspace_id')=?10))
           AND (?11 IS NULL OR t.updated_at_ms>=?11) AND (?12 IS NULL OR t.updated_at_ms<=?12)
-          AND (?13 IS NULL OR EXISTS(SELECT 1 FROM child_result_files f JOIN delegated_executions d ON d.id=f.execution_id JOIN child_tasks c ON c.id=d.child_operation_id WHERE c.child_thread_id=t.id AND f.path=?13)) ORDER BY t.rowid DESC LIMIT ?7");
+          AND (?13 IS NULL OR EXISTS(SELECT 1 FROM child_result_files f JOIN delegated_executions d ON d.id=f.execution_id JOIN child_tasks c ON c.id=d.child_operation_id WHERE c.child_thread_id=t.id AND f.path=?13)) ORDER BY t.rowid DESC LIMIT ?7", harness_threads::VISIBLE);
         let candidates = db.prepare(&sql)?.query_map(params![root,maximum,before,include_self,self.caller,query.query,read_limit,parent,query.parent_branch_id,query.workspace_id,query.updated_after_ms.map(sql_number).transpose()?,query.updated_before_ms.map(sql_number).transpose()?,query.file_path,query.relationship.as_deref().unwrap_or("all")], |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?,read_number(r,3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         let mut selected=Vec::new();
         for candidate in candidates {

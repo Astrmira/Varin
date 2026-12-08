@@ -4,38 +4,23 @@ import {
   createExternalAgentsHttpAPI,
   getRuntimeEndpointGeneration,
   type ExternalAgentSettings,
-  type ExternalConversation,
   type ExternalConversationSnapshot,
-  type ExternalDelegation,
 } from '@varin/application-client';
 import { useThreadStore } from './useThreadStore';
-import { useUIStore } from './useUIStore';
-import { useDirectoryStore } from './useDirectoryStore';
 
 export type ExternalContextSnapshot = Pick<ExternalConversationSnapshot, 'contextUsage' | 'contextUsageSource' | 'turns'>;
 
 export const useExternalAgentStore = create<{
   host: number;
   settings: ExternalAgentSettings | null;
-  conversations: ExternalConversation[];
-  children: ExternalDelegation[];
-  selectedId: string | null;
   snapshots: Record<string, ExternalContextSnapshot & Pick<ExternalConversationSnapshot, 'observationEpoch' | 'observationRevision' | 'nativeActivity'> & { source?: object; plan?: ExternalConversationSnapshot['items'][number] }>;
   setSnapshot(snapshot: ExternalConversationSnapshot, host: number, source?: object): void;
   clearSnapshot(id: string, host: number, source?: object): void;
   error: string | null;
   refresh(): Promise<void>;
-  select(id: string): void;
-  update(
-    id: string,
-    patch: { title?: string; pinned?: boolean; archived?: boolean; deleted?: boolean },
-  ): Promise<void>;
 }>((set, get) => ({
   host: -1,
   settings: null,
-  conversations: [],
-  children: [],
-  selectedId: null,
   snapshots: {},
   error: null,
   setSnapshot(snapshot, host, source) {
@@ -56,45 +41,16 @@ export const useExternalAgentStore = create<{
   async refresh() {
     const generation = getRuntimeEndpointGeneration();
     if (generation !== get().host)
-      set({ host: generation, settings: null, conversations: [], children: [], selectedId: null, snapshots: {} });
+      set({ host: generation, settings: null, snapshots: {} });
     const api = createExternalAgentsHttpAPI(generation);
     try {
-      const [settings, conversations, children] = await Promise.all([
-        api.settings(undefined, { kind: 'local' }),
-        api.list(),
-        api.children(),
-      ]);
+      const settings = await api.settings(undefined, { kind: 'local' });
       if (generation === getRuntimeEndpointGeneration())
-        set({ settings, conversations, children, error: null });
+        set({ settings, error: null });
     } catch (error) {
       if (generation === getRuntimeEndpointGeneration())
         set({ error: error instanceof Error ? error.message : String(error) });
     }
-  },
-  select(id) {
-    if (get().host !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed');
-    const conversation = get().conversations.find((v) => v.id === id);
-    if (!conversation) throw new Error('External conversation is unavailable');
-    useThreadStore.setState({ selectedIdentity: null, selectedDraftKey: null });
-    set({ selectedId: id });
-    if (conversation.executionSource?.resource_owner.kind !== 'managed_host')
-      useDirectoryStore.getState().setDirectory(conversation.cwd);
-    useUIStore.getState().setActiveMainTab('chat');
-    useUIStore.getState().closeMainSurfaces();
-  },
-  async update(id, patch) {
-    const generation = getRuntimeEndpointGeneration();
-    if (get().host !== generation) throw new Error('Application Host changed');
-    const conversation = get().conversations.find((v) => v.id === id);
-    if (!conversation) throw new Error('External conversation is unavailable');
-    const result = await createExternalAgentsHttpAPI(generation).update(id, conversation.revision, patch);
-    if (generation !== getRuntimeEndpointGeneration()) return;
-    set((state) => ({
-      conversations: state.conversations.flatMap((v) =>
-        v.id === id ? (result.deleted ? [] : [result]) : [v],
-      ),
-      selectedId: result.deleted && state.selectedId === id ? null : state.selectedId,
-    }));
   },
 }));
 useThreadStore.subscribe((state, previous) => {
@@ -102,16 +58,8 @@ useThreadStore.subscribe((state, previous) => {
     useExternalAgentStore.setState({
       host: -1,
       settings: null,
-      conversations: [],
-      children: [],
-      selectedId: null,
       snapshots: {},
     });
-  else if (
-    (state.selectedIdentity !== previous.selectedIdentity && state.selectedIdentity) ||
-    (state.selectedDraftKey !== previous.selectedDraftKey && state.selectedDraftKey)
-  )
-    useExternalAgentStore.setState({ selectedId: null });
 });
 
 /** One shared Host subscription, regardless of how many views need the directory. */
@@ -175,17 +123,4 @@ export function useExternalAgents() {
   const host = useThreadStore((state) => state.hostKey);
   React.useEffect(acquire, [host]);
   return useExternalAgentStore((state) => state.host === getRuntimeEndpointGeneration() ? state.settings : null);
-}
-export async function openConversationFromNavigation(target: {
-  threadId: string;
-  branchId?: string;
-  directory?: string | null;
-}) {
-  if (useExternalAgentStore.getState().conversations.some((v) => v.id === target.threadId)) {
-    const { openExternalConversationFromNavigation } = await import('@/lib/agent-runtime/threadNavigation');
-    await openExternalConversationFromNavigation(target.threadId);
-  } else {
-    const { openThreadFromNavigation } = await import('@/lib/agent-runtime/threadNavigation');
-    await openThreadFromNavigation(target);
-  }
 }

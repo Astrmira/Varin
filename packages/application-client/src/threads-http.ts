@@ -156,7 +156,6 @@ export function createThreadsHttpAPI(): ThreadsAPI {
       control: (identity, request, signal) => post('messages/control', { ...identity, request }, signal),
       feed: (identity, request, signal) => post('messages/feed', { ...identity, request }, signal),
       send: (identity, request, signal) => post('messages/send', { ...identity, request }, signal),
-      sendFromExternal: (externalSourceId, identity, request, signal) => post('messages/send', { ...identity, externalSourceId, request }, signal),
       list: (identity, request, signal) => post('messages/list', { ...identity, request }, signal),
       get: (identity, messageId, signal) => post('messages/get', { ...identity, messageId }, signal),
     },
@@ -172,8 +171,6 @@ export function createThreadsHttpAPI(): ThreadsAPI {
       queuedExchanges: (identity, signal) => post('messages/exchanges/queued', identity, signal),
       controlExchange: (identity, request, signal) => post('messages/exchanges/control', { ...identity, request }, signal),
       dispatchCatalog: (identity, signal) => post('child/dispatch/catalog', identity, signal),
-      externalDispatchCatalog: (conversationId, signal) => post('child/dispatch/external/catalog', { conversationId }, signal),
-      externalDispatch: (input, signal) => post('child/dispatch/external', input, signal),
       dispatch: (input, signal) => post('child/dispatch', input, signal),
       exchange: (identity, request, signal) => post('messages/exchange', { ...identity, request }, signal),
       integration: (input, signal) => post('child/integration', input, signal),
@@ -314,6 +311,9 @@ export function createThreadsHttpAPI(): ThreadsAPI {
     reviewMcpSamplingRequest: (input, signal) => post('mcp/interactions/sampling/request', input, signal),
     reviewMcpSamplingOutput: (input, signal) => post('mcp/interactions/sampling/output', input, signal),
     resume: (runId, waitId) => post('run/resume', { runId, waitId }),
+    reconcileHarnessRun: (runId, signal) => post('run/reconcile-harness', { runId }, signal),
+    openHarnessTerminal: (identity, key, mode) => post('harness/open-terminal', { ...identity, key, mode }),
+    refreshHarnessHistory: (identity, signal) => post('harness/refresh-history', identity, signal),
     async retryPreparation(runId) { await post('run/retry-preparation', { runId }); }, events: cursor => post('events', { cursor }),
     async observe(cursor, listener, { signal, threadIds, observationId, onReady }) {
       const lifetime = new AbortController();

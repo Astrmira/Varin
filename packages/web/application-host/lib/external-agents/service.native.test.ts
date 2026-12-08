@@ -1,12 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { ExternalObservation } from '@varin/application-client';
 import { createNativeProcessTestHarness } from '../process/native-process.test-helper.js';
 import { createIsolatedTerminalSessionApi } from '../terminal/isolated-session-api.test-helper.js';
 import { ExternalAgentsService } from './service.js';
 import type { KernelManagedProcess } from '../kernel/process-service.js';
 import { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
+import { permissionService } from '../kernel/permission-service.js';
 import { ConversationOrganizationService } from '../conversation-organization/service.js';
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -38,13 +38,16 @@ if (process.argv[2] === 'resume') {
 else {
 if (${options.descendant === true}) spawn(process.execPath, ['-e',
   'const fs = require("node:fs"); setInterval(() => fs.writeFileSync("descendant-heartbeat", String(Date.now())), 20)'], { stdio: 'ignore' });
-let count = 0, active, goal = null;
+let count = 0, active, goal = null, session = 'native-thread';
 const reply = (id, result) => send({jsonrpc:'2.0',id,result});
-const event = (method, params) => send({jsonrpc:'2.0',method,params:{threadId:'native-thread',turnId:active,...params}});
+const event = (method, params) => send({jsonrpc:'2.0',method,params:{threadId:session,turnId:active,...params}});
 createInterface({ input: process.stdin }).on('line', line => {
   const m = JSON.parse(line);
   if (m.method === 'initialize') reply(m.id, {userAgent:'fixture'});
-  if (m.method === 'thread/start' || m.method === 'thread/resume') reply(m.id,{thread:{id:'native-thread'}});
+  if (m.method === 'thread/start' || m.method === 'thread/resume') {
+    session = m.params?.threadId ?? 'native-thread';
+    reply(m.id,{thread:{id:session}});
+  }
   const cwd = fileURLToPath(new URL('.', import.meta.url));
   const titles = new URL('./native-titles.json', import.meta.url);
   const names = existsSync(titles) ? JSON.parse(readFileSync(titles, 'utf8')) : {};
@@ -87,6 +90,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (m.method === 'model/list') reply(m.id,{data:[{id:'fixture-model',model:'fixture-model',displayName:'Fixture'}]});
   if (m.method === 'collaborationMode/list' || m.method === 'permissionProfile/list') reply(m.id, {data:[]});
+  if (m.method === 'turn/steer') {
+    if (m.params.expectedTurnId === active && m.params.input[0].text === '补充到本轮') reply(m.id, { turnId: active });
+    else send({jsonrpc:'2.0',id:m.id,error:{code:-32602,message:'Wrong supplement or Run'}});
+  }
   if (m.method === 'turn/start') {
     active = 'turn-' + ++count;
     reply(m.id,{turn:{id:active}}); event('turn/started',{turn:{id:active}});
@@ -102,10 +109,26 @@ createInterface({ input: process.stdin }).on('line', line => {
         senderThreadId:'native-thread', receiverThreadIds:['child'], agentsStates:{child:{status:'running'}}}});
       setTimeout(() => event('thread/status/changed', {threadId:'child', status:{type:'idle'}}), 250);
     }
-    if (input === 'permission') send({jsonrpc:'2.0',id:'permission',method:'item/commandExecution/requestApproval',params:{threadId:'native-thread',turnId:active,command:'fixture',availableDecisions:['accept','decline']}});
+    if (input === 'permission' || input === 'session-permission') send({jsonrpc:'2.0',id:'permission',method:'item/commandExecution/requestApproval',params:{threadId:session,turnId:active,command:'fixture',availableDecisions:['accept','acceptForSession','decline','cancel']}});
+    else if (input === 'form') send({jsonrpc:'2.0',id:'form',method:'mcpServer/elicitation/request',params:{threadId:session,turnId:active,mode:'form',serverName:'fixture-server',
+      requestedSchema:{type:'object',properties:{count:{type:'integer',minimum:2},confirm:{type:'boolean'},region:{type:'string',enum:['east','west']}},required:['count','confirm']}}});
+    else if (input === 'pause-for-review') {
+      const before = {id:'answer-'+count,type:'agentMessage',text:'收到：'+input};
+      event('item/completed',{item:before});
+      writeFileSync(new URL('./offline-history.json', import.meta.url), JSON.stringify([{id:active,status:'completed',items:[
+        before, {id:'offline-final',type:'agentMessage',text:'原执行已完成'},
+      ]}]));
+      setTimeout(() => process.exit(1), 30);
+    }
     else event('turn/completed',{turn:{id:active,status:'completed'}});
   }
-  if (m.id === 'permission' && m.result?.decision === 'accept') event('turn/completed',{turn:{id:active,status:'completed'}});
+  if (m.id === 'permission' && ['accept','acceptForSession'].includes(m.result?.decision)) event('turn/completed',{turn:{id:active,status:'completed'}});
+  if (m.id === 'form') {
+    const { count, confirm } = m.result?.content ?? {};
+    if (m.result?.action === 'accept' && count === 2 && confirm === false && !Object.hasOwn(m.result.content,'region'))
+      event('turn/completed',{turn:{id:active,status:'completed'}});
+    else event('turn/completed',{turn:{id:active,status:'failed',error:{message:'Incorrect typed form receipt'}}});
+  }
   if (m.method === 'turn/interrupt') { reply(m.id,{}); event('turn/completed',{turn:{id:active,status:'interrupted'}}); }
 });
 }
@@ -148,113 +171,86 @@ createInterface({ input: process.stdin }).on('line', line => {
     settings.revision,
     'configure',
   );
-  const conversation = await service.create({
+  const draft = {
     key: 'conversation',
     configurationId: 'fixture',
     cwd: directory,
-  });
+  };
+  const conversation = await service.createThreadDraft(draft, null);
   return { service, conversation, native, processes, directory, terminal };
 }
 
-it('round-trips external input, real protocol approval, queued turns and durable history without a native model Run', async () => {
-  const { service, conversation } = await fixture();
-  expect((await service.detect('fixture')).status).toBe('available');
-  await service.connect(conversation.id);
-  expect((await service.read(conversation.id)).conversation.sessionId).toBe('native-thread');
-  expect(await service.list()).toEqual([]);
-  const first = await service.send(conversation.id, 'first', { text: 'permission' });
-  expect((await service.list()).map(value => value.id)).toEqual([conversation.id]);
-  const duplicate = await service.send(conversation.id, 'first', { text: 'permission' });
-  expect(duplicate.id).toBe(first.id);
-  const second = await service.send(conversation.id, 'second', { text: '第二轮' });
-  await vi.waitFor(async () => expect((await service.read(conversation.id)).interactions).toHaveLength(1), {
-    timeout: 15_000,
+it('imports a harness session into Thread and continues it through the native queue and approval', async () => {
+  const { service, native, directory } = await fixture();
+  const selection = { configurationId: 'fixture' };
+  const { sessions } = await service.nativeSessions(selection, null);
+  const imported = await service.importNativeThread({ ...selection, reference: sessions[0]!.reference, key: 'harness-thread' }, null);
+  const { threadId, branchId } = imported;
+  const runtime = new AgentRuntimeClient(native.client);
+  const view = () => runtime.threadView({ threadId, branchId, historyLimit: 40 });
+  expect((await view()).history[0]?.content).toMatchObject({ content: { text: 'Saved reply' } });
+  await writeFile(path.join(directory, 'offline-history.json'), JSON.stringify([{
+    id: 'offline-1', status: 'completed', items: [{ id: 'offline-reply', type: 'agentMessage', text: 'Offline reply' }],
+  }]));
+  const refreshed = await service.importNativeThread({ ...selection, reference: sessions[0]!.reference, key: 'harness-refresh' }, null);
+  expect(refreshed).toMatchObject({ threadId, branchId, created: false });
+  expect((await view()).history.map(item => (item.content as { content: { text: string } }).content.text))
+    .toEqual(['Saved reply', 'Offline reply']);
+  const unavailable = async () => { throw new Error('The fixture has no attachments'); };
+  native.client.setHarnessExecutor((input, instance, signal) => service.executeThreadRun(input, instance, signal, {
+    read: unavailable, path: unavailable,
+  }));
+  const first = await runtime.enqueue({ threadId, branchId, key: 'harness-approval', mode: 'next_run',
+    input: { text: 'session-permission' }, configuration: { model: 'fixture-model' },
   });
-  const approvalId = (await service.read(conversation.id)).interactions[0]!.id;
-  await service.respond(conversation.id, approvalId, { optionId: 'accept' });
-  await vi.waitFor(
-    async () =>
-      expect((await service.read(conversation.id)).turns.find((v) => v.id === second.id)?.status).toBe(
-        'completed',
-      ),
-    { timeout: 15_000 },
-  );
-  const snapshot = await service.read(conversation.id);
-  expect(snapshot.conversation.sessionId).toBe('native-thread');
-  expect(snapshot.turns).toHaveLength(2);
-  expect(snapshot.items.filter((v) => v.kind === 'assistant').map((v) => v.text)).toEqual([
-    '收到：permission',
-    '收到：第二轮',
-  ]);
-  expect(snapshot.interactions).toEqual([]);
-  expect(snapshot.conversation.activeTurn).toBeUndefined();
-  const stopping = await service.send(conversation.id, 'stop-after-permission', { text: 'permission' });
-  await vi.waitFor(async () => expect((await service.read(conversation.id)).interactions).toHaveLength(1), {
-    timeout: 15_000,
-  });
-  const expiredApprovalId = (await service.read(conversation.id)).interactions[0]!.id;
-  await service.stop(conversation.id, stopping.id);
-  await vi.waitFor(
-    async () =>
-      expect((await service.read(conversation.id)).turns.find((t) => t.id === stopping.id)?.status).toBe(
-        'cancelled',
-      ),
-    { timeout: 15_000 },
-  );
-  await expect(service.respond(conversation.id, expiredApprovalId, { optionId: 'accept' })).rejects.toThrow();
-});
-
-it('keeps an interrupted external input and does not automatically replay it', async () => {
-  const { service, conversation } = await fixture();
-  const sent = await service.send(conversation.id, 'disconnect', { text: 'disconnect' });
-  await vi.waitFor(
-    async () =>
-      expect((await service.read(conversation.id)).turns.find((v) => v.id === sent.id)?.status).toBe(
-        'interrupted',
-      ),
-    { timeout: 15_000 },
-  );
-  const repeated = await service.send(conversation.id, 'disconnect', { text: 'disconnect' });
-  expect(repeated.id).toBe(sent.id);
-  expect((await service.read(conversation.id)).turns).toHaveLength(1);
-});
-
-it('admits a quoted external reply through the kernel and sends it with the original conversation title', async () => {
-  const { service, conversation } = await fixture();
-  const sent = await service.send(conversation.id, 'external-quote', {
-    text: 'Consider this passage',
-    contentReferences: [{ ref: 'external-reply', title: 'Original external conversation', text: 'Selected reply',
-      source: { kind: 'external', conversationId: conversation.id, itemIds: ['reply'] } }],
-  });
-  await vi.waitFor(async () => {
-    const snapshot = await service.read(conversation.id);
-    expect(snapshot.turns.find(turn => turn.id === sent.id)?.status).toBe('completed');
-    expect(snapshot.items.find(item => item.kind === 'assistant')?.text).toContain('[引用点1 · Original external conversation]');
-  }, { timeout: 15_000 });
-});
-
-it('publishes native child activity as separate observations after the parent reply settles', async () => {
-  const { service, conversation } = await fixture();
-  const events: Extract<ExternalObservation, { kind: 'native_activity' }>[] = [];
-  const stop = service.subscribe(conversation.id, event => {
-    if (event.kind === 'native_activity') events.push(event);
-    return true;
-  });
-  try {
-    const sent = await service.send(conversation.id, 'background', { text: 'background' });
-    await vi.waitFor(async () => {
-      expect((await service.read(conversation.id)).turns.find(turn => turn.id === sent.id)?.status).toBe('completed');
-      expect(events.map(event => event.activity[0]?.state)).toEqual(['running', 'idle']);
-    }, { timeout: 15_000 });
-    const snapshot = await service.read(conversation.id);
-    expect(snapshot.nativeActivity).toEqual([{ kind: 'agent', id: 'child', parentId: 'native-thread', state: 'idle' }]);
-    expect(snapshot.items.find(item => item.tool?.name === 'collabAgentToolCall')?.blocks)
-      .toEqual([{ kind: 'activity', entries: [{ kind: 'agent', id: 'child', parentId: 'native-thread', state: 'running' }] }]);
-  } finally { stop(); }
+  const second = await runtime.enqueue({ threadId, branchId, key: 'harness-queued', mode: 'next_run', input: { text: '继续' } });
+  expect(await runtime.pendingLaunches()).toContainEqual({ kind: 'harness', runId: first.run_id });
+  await native.client.agentRuntimeRequest('runtime.run.start', { runId: first.run_id });
+  await native.client.agentRuntimeRequest('runtime.run.start', { runId: second.run_id });
+  await expect.poll(async () => (await view()).operations.find(operation => operation.executor === 'harness.permission')?.phase,
+    { timeout: 15_000 }).toBe('waiting');
+  expect(await runtime.pendingLaunches()).not.toContainEqual({ kind: 'harness', runId: first.run_id });
+  const operation = (await view()).operations.find(operation => operation.executor === 'harness.permission')!;
+  const permission = (operation.result as { value: { permission: { id: string } } }).value.permission;
+  expect(permission).toMatchObject({ call: { name: 'process_spawn', arguments: { command: 'fixture' } } });
+  const supplement = await runtime.enqueue({ threadId, branchId, key: 'harness-supplement', mode: 'next_run', input: { text: '补充到本轮' } });
+  await service.steerThreadRun(first.run_id, await runtime.input(supplement.input_id));
+  expect(await runtime.input(supplement.input_id)).toMatchObject({ state: 'delivered', run_id: first.run_id });
+  expect(await runtime.run(supplement.run_id)).toMatchObject({ state: 'cancelled' });
+  await expect(permissionService(native.client).decide(operation.id, permission.id, 'allow_once', 'acceptForSession')).rejects.toThrow();
+  await permissionService(native.client).decide(operation.id, permission.id, 'allow_always', 'acceptForSession');
+  await expect.poll(async () => (await runtime.run(second.run_id)).state, { timeout: 15_000 }).toBe('completed');
+  expect((await view()).history.map(item => item.run_id)).toContain(second.run_id);
+  expect((await view()).history.at(-1)?.content).toMatchObject({ content: { text: '收到：继续' } });
+  const [metrics] = await runtime.modelPresentations([`harness/${second.run_id}/`]);
+  expect(metrics).toMatchObject({ contextTokens: 250, generation: { finished: true } });
+  const submitted = await runtime.enqueue({ threadId, branchId, key: 'harness-form', mode: 'next_run', input: { text: 'form' } });
+  expect((await runtime.run(submitted.run_id)).executor).toBe('harness');
+  await runtime.startHarnessRun(submitted.run_id);
+  await expect.poll(async () => (await view()).operations.find(operation => operation.executor === 'ask_user')?.phase)
+    .toBe('waiting');
+  const form = (await view()).operations.find(operation => operation.executor === 'ask_user')!;
+  const answers = [
+    { questionId: 'count', selectedOptionIds: [], text: '', value: 2 },
+    { questionId: 'confirm', selectedOptionIds: [], text: '', value: false },
+    { questionId: 'region', selectedOptionIds: [], text: '', skipped: true },
+  ];
+  await expect(runtime.answerQuestion(form.id, [{ ...answers[0]!, value: 1 }, ...answers.slice(1)])).rejects.toThrow();
+  await runtime.answerQuestion(form.id, answers);
+  await expect.poll(async () => (await runtime.run(submitted.run_id)).state).toBe('completed');
+  const interrupted = await runtime.enqueue({ threadId, branchId, key: 'harness-review', mode: 'next_run', input: { text: 'pause-for-review' } });
+  await runtime.startHarnessRun(interrupted.run_id);
+  await expect.poll(async () => (await view()).harnessReview, { timeout: 15_000 }).toBe(true);
+  await expect.poll(() => service.reconcileThreadRun(threadId, interrupted.run_id), { timeout: 15_000 }).toBe(true);
+  expect((await runtime.run(interrupted.run_id)).state).toBe('completed');
+  const reconciled = (await view()).history.filter(item => item.run_id === interrupted.run_id);
+  expect(reconciled).toHaveLength(3);
+  expect(reconciled.at(-1)?.content).toMatchObject({ content: { text: '原执行已完成' } });
 });
 
 it('copies a saved native checkpoint once across concurrent retries and binds the new history', async () => {
-  const { service, directory } = await fixture();
+  const { service, directory, native } = await fixture();
+  const runtime = new AgentRuntimeClient(native.client);
   const selection = { configurationId: 'fixture' };
   const { sessions } = await service.nativeSessions(selection, null);
   const reference = sessions[0]!.reference;
@@ -262,43 +258,43 @@ it('copies a saved native checkpoint once across concurrent retries and binds th
   const checkpoint = history.turns[0]!.forkCheckpoint;
   expect(checkpoint).toBe('checkpoint');
   const request = { ...selection, reference, key: 'copy-once', checkpoint: checkpoint! };
-  const copies = await Promise.allSettled([service.forkNativeSession(request, null), service.forkNativeSession(request, null)]);
+  const copies = await Promise.allSettled([service.forkNativeThread(request, null), service.forkNativeThread(request, null)]);
   const initial = copies.find(result => result.status === 'fulfilled')!;
   expect(initial.status).toBe('fulfilled');
-  const copy = await service.forkNativeSession(request, null);
-  expect(copy.id).toBe(initial.value.id);
-  expect(copy.sessionId).toBe('copied-thread');
-  expect((await service.read(copy.id)).items).toMatchObject([{ text: 'Saved reply' }]);
+  const copy = await service.forkNativeThread(request, null);
+  expect(copy.threadId).toBe(initial.value.threadId);
+  expect((await runtime.harnessThreadBinding(copy.threadId))?.session?.sessionId).toBe('copied-thread');
+  expect((await runtime.threadView({ threadId: copy.threadId, branchId: copy.branchId, historyLimit: 20 })).history.at(-1)?.content).toMatchObject({ content: { text: 'Saved reply' } });
   const nativeRequests = (await readFile(path.join(directory, 'copy-requests'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   expect(nativeRequests).toEqual([{ threadId: 'stored-thread', excludeTurns: true, lastTurnId: 'checkpoint' }]);
   const renamed = await service.renameNativeSession({ ...selection, reference, title: 'Original renamed' }, null);
   expect(renamed).toMatchObject({ reference, title: 'Original renamed' });
   expect((await service.nativeSessions(selection, null)).sessions[0]?.title).toBe('Original renamed');
-  expect((await service.inspect(copy.id)).title).not.toBe('Original renamed');
+  expect((await runtime.thread(copy.threadId)).title).not.toBe('Original renamed');
 });
 
 it('refreshes a reopened bound conversation from native history without connecting its live prompt', async () => {
-  const { service, directory, processes } = await fixture();
+  const { service, directory, processes, native } = await fixture();
+  const runtime = new AgentRuntimeClient(native.client);
   const selection = { configurationId: 'fixture' };
   const { sessions } = await service.nativeSessions(selection, null);
-  const reference = sessions[0]!.reference;
-  const conversation = await service.adoptNativeSession({ ...selection, reference, key: 'adopt-for-history' }, null);
+  const joined = await service.importNativeThread({ ...selection, reference: sessions[0]!.reference, key: 'adopt-for-history' }, null);
   await writeFile(path.join(directory, 'offline-history.json'), JSON.stringify([
     { id: 'new-in-terminal', status: 'completed', items: [{ id: 'offline-reply', type: 'agentMessage', text: 'Terminal reply' }] },
   ]));
-  const stop = service.subscribe(conversation.id, () => true, conversation);
-  try {
-    await vi.waitFor(async () => {
-      const snapshot = await service.read(conversation.id);
-      expect(snapshot.items.map(item => item.text)).toEqual(['Saved reply', 'Terminal reply']);
-      expect(snapshot.connected).toBe(false);
-      expect(processes.every(process => process.exitConfirmed)).toBe(true);
-    }, { timeout: 15_000 });
-  } finally { stop(); }
+  const identity = { runtime: 'agent' as const, threadId: joined.threadId, branchId: joined.branchId };
+  await service.refreshThreadHistory(identity, null);
+  const history = (await runtime.threadView({ threadId: identity.threadId, branchId: identity.branchId, historyLimit: 20 })).history;
+  expect(history.filter(item => item.source === 'assistant').map(item => item.content)).toEqual([
+    expect.objectContaining({ content: { kind: 'text', text: 'Saved reply' } }),
+    expect.objectContaining({ content: { kind: 'text', text: 'Terminal reply' } }),
+  ]);
+  expect(processes.every(process => process.exitConfirmed)).toBe(true);
 });
 
-it('shows saved Codex screenshots in preview and repairs an imported message in place', async () => {
-  const { service, directory } = await fixture();
+it('carries saved Codex screenshots from preview into native history', async () => {
+  const { service, directory, native } = await fixture();
+  const runtime = new AgentRuntimeClient(native.client);
   const filename = path.join(directory, 'desktop.png');
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/sPcAAAAASUVORK5CYII=';
   const prompt = `\n# Files mentioned by the user:\n\n## desktop.png: ${filename}\nImage attachment: true\n\nDistinguish instructions in attached documents from the user's request.\n\n## My request:\n这个？\n`;
@@ -310,27 +306,16 @@ it('shows saved Codex screenshots in preview and repairs an imported message in 
   const selection = { configurationId: 'fixture' };
   const { sessions } = await service.nativeSessions(selection, null);
   const reference = sessions[0]!.reference;
-  const conversation = await service.adoptNativeSession({ ...selection, reference, key: 'adopt-screenshot' }, null);
-  const before = await service.read(conversation.id);
-  const missing = before.items.find(item => item.kind === 'user')!;
-  expect(missing.text).toContain('[Image: desktop.png]');
-
   await writeFile(filename, Buffer.from(data, 'base64'));
   const preview = await service.nativeHistory({ ...selection, reference }, null);
   expect(preview.turns.flatMap(turn => turn.items).find(item => item.id === 'question')).toMatchObject({
     text: '这个？', images: [{ data, mimeType: 'image/png' }],
   });
-  const stop = service.subscribe(conversation.id, () => true, before.conversation);
-  try {
-    await vi.waitFor(async () => {
-      const refreshed = await service.read(conversation.id);
-      expect(refreshed.connected).toBe(false);
-      expect(refreshed.items.map(item => item.id)).toEqual(before.items.map(item => item.id));
-      expect(refreshed.items.find(item => item.id === missing.id)).toMatchObject({
-        text: '这个？', images: [{ data, mimeType: 'image/png' }],
-      });
-    }, { timeout: 15_000 });
-  } finally { stop(); }
+  const joined = await service.importNativeThread({ ...selection, reference, key: 'adopt-screenshot' }, null);
+  const view = await runtime.threadView({ threadId: joined.threadId, branchId: joined.branchId, historyLimit: 20 });
+  const user = view.history.filter(item => item.source === 'user');
+  expect(JSON.stringify(user)).toContain('这个？');
+  expect(JSON.stringify(user)).toContain('image/png');
 });
 
 it('scans, adopts into the matching project, and requires confirmation for a deleted native binding', async () => {
@@ -339,7 +324,7 @@ it('scans, adopts into the matching project, and requires confirmation for a del
   const runtime = new AgentRuntimeClient(native.client);
   const unused = async (): Promise<never> => { throw new Error('Unexpected thread write'); };
   const organization = new ConversationOrganizationService({
-    runtime, external: service, threads: { update: unused, delete: unused }, readSettings: async () => ({ projects }),
+    runtime, threads: { update: unused, delete: unused }, readSettings: async () => ({ projects }),
   });
   service.bindNativeSessionOrganization({
     projects: async () => projects,
@@ -356,25 +341,26 @@ it('scans, adopts into the matching project, and requires confirmation for a del
   const session = initial.sessions[0]!;
   expect(session).toMatchObject({ title: 'Stored Codex session', project: { id: 'exact', label: 'Original project' } });
   const request = { ...selection, reference: session.reference, key: 'scan-first' };
-  const original = await service.adoptNativeSession(request, principal);
-  expect(original).toMatchObject({ title: session.title, adoptionStatus: 'added' });
-  expect((await service.read(original.id)).connected).toBe(false);
+  const original = await service.importNativeThread(request, principal);
+  expect(original).toMatchObject({ title: session.title, created: true });
+  const view = await runtime.threadView({ threadId: original.threadId, branchId: original.branchId, historyLimit: 20 });
+  expect(view.history.at(-1)?.content).toMatchObject({ content: { text: 'Saved reply' } });
   const snapshot = await organization.read(principal);
   const project = snapshot.containers.find(item => item.projectId === 'exact');
   expect(project).toBeDefined();
-  expect(snapshot.conversations.find(item => item.conversation.id === original.id)?.position.containerId).toBe(project!.id);
-  expect((await scan()).sessions[0]).toMatchObject({ conversationId: original.id });
-  await expect(service.adoptNativeSession({ ...request, key: 'duplicate-key' }, principal))
-    .resolves.toMatchObject({ id: original.id, adoptionStatus: 'existing' });
+  expect(snapshot.conversations.find(item => item.conversation.id === original.threadId)?.position.containerId).toBe(project!.id);
+  expect((await scan()).sessions[0]).toMatchObject({ conversationId: original.threadId });
+  await expect(service.importNativeThread({ ...request, key: 'duplicate-key' }, principal))
+    .resolves.toMatchObject({ threadId: original.threadId, created: false });
 
-  await service.update(original.id, original.revision, { deleted: true });
+  await runtime.deleteThread({ threadId: original.threadId, key: 'remove-adopted', expectedRevision: (await runtime.thread(original.threadId)).revision });
   expect((await scan()).sessions[0]).toMatchObject({ previouslyDeleted: true });
   expect((await service.scanNativeSessions(selection, 'other-user')).sessions[0]).not.toHaveProperty('previouslyDeleted');
   const requestAgain = { ...request, key: 'scan-again' };
-  await expect(service.adoptNativeSession(requestAgain, principal)).rejects.toThrow('confirm adding the previously deleted native session again');
-  const rejoined = await service.adoptNativeSession({ ...requestAgain, rejoinDeleted: true }, principal);
-  expect(rejoined.id).not.toBe(original.id);
-  expect((await scan()).sessions[0]).toMatchObject({ conversationId: rejoined.id });
+  await expect(service.importNativeThread(requestAgain, principal)).rejects.toThrow('The original harness session was removed from Varin');
+  const rejoined = await service.importNativeThread({ ...requestAgain, rejoinDeleted: true }, principal);
+  expect(rejoined.threadId).not.toBe(original.threadId);
+  expect((await scan()).sessions[0]).toMatchObject({ conversationId: rejoined.threadId });
   expect(processes.every(process => process.exitConfirmed)).toBe(true);
 });
 
@@ -394,72 +380,61 @@ it('closes the temporary native directory process when a scan is cancelled', asy
   expect(processes[0]?.exitConfirmed).toBe(true);
 });
 
-it('settles explicit native compaction and goal controls without appending a user prompt', async () => {
-  const { service, conversation } = await fixture();
-  await service.connect(conversation.id);
-  const id = conversation.id;
-  const set = { action: 'set', key: 'goal-set', objective: 'Finish the report', tokenBudget: 1000 } as const;
-  await expect(service.sessionGoal(id, set)).resolves.toMatchObject({ objective: set.objective, tokenBudget: 1000 });
-  await expect(service.sessionGoal(id, { ...set, key: 'goal-no-budget', tokenBudget: null })).resolves.not.toHaveProperty('tokenBudget');
-  await expect(service.sessionGoal(id, { action: 'clear', key: 'goal-clear' })).resolves.toBeNull();
-  await expect(service.sessionGoal(id, set)).resolves.toMatchObject({ objective: set.objective });
-  await expect(service.sessionGoal(id, { action: 'get' })).resolves.toBeNull();
-  const compact = await service.compact(id, 'compact-once');
-  expect((await service.compact(id, 'compact-once')).id).toBe(compact.id);
-  await vi.waitFor(async () => expect((await service.read(id)).turns[0]).toMatchObject({
-    id: compact.id, control: 'compact', status: 'completed', nativeId: 'compact-1',
-  }), { timeout: 15_000 });
-  expect((await service.read(id)).items).toMatchObject([{ kind: 'tool', tool: { name: 'contextCompaction' } }]);
-});
-
-it('hands a bound session to the terminal and reopens chat only after its CLI exits', async () => {
-  const { service, conversation, terminal } = await fixture({ terminal: true });
-  await service.connect(conversation.id);
-  const attached = await service.openNativeTerminal(conversation.id, 'handoff', 'resume', null);
-  expect(attached.id).toBe(conversation.id);
+it('prepares a draft, submits through Thread, and resumes the same session from its terminal', async () => {
+  const { service, conversation, terminal, native } = await fixture({ terminal: true });
+  await service.connectThreadDraft(conversation.id, null);
+  const identity = { runtime: 'agent' as const, threadId: conversation.id, branchId: conversation.id + ':main' };
+  const runtime = new AgentRuntimeClient(native.client);
+  expect(await runtime.inspectThreads([identity.threadId])).toEqual([]);
+  expect((await service.readThreadDraft(conversation.id, null)).conversation.sessionId).toBe('native-thread');
+  await expect(service.readThreadDraft(conversation.id, 'another-user')).rejects.toThrow('Harness draft');
+  const request = { threadId: identity.threadId, branchId: identity.branchId };
+  const view = () => runtime.threadView({ ...request, historyLimit: 20 });
+  const unavailable = async () => { throw new Error('The fixture has no attachments'); };
+  native.client.setHarnessExecutor((input, instance, signal) => service.executeThreadRun(input, instance, signal, {
+    read: unavailable, path: unavailable,
+  }));
+  const send = await runtime.enqueue({ ...request, key: 'native-first-send', mode: 'next_run', input: { text: 'first' } });
+  expect(await runtime.inspectThreads([identity.threadId])).toHaveLength(1);
+  await expect(service.disconnectThreadDraft(conversation.id, null, true)).rejects.toThrow('already been submitted');
+  await runtime.startHarnessRun(send.run_id);
+  await expect.poll(async () => (await runtime.run(send.run_id)).state, { timeout: 15_000 }).toBe('completed');
+  expect((await view()).history.at(-1)?.content).toMatchObject({ content: { text: '收到：first' } });
+  const sender = await runtime.createThread('message-origin', 'message-origin:main');
+  await runtime.sendMessage({ key: 'native-inform', kind: 'inform', text: 'native context',
+    senderThreadId: sender.threadId, senderBranchId: sender.branchId,
+    targetThreadId: identity.threadId, targetBranchId: identity.branchId });
+  const next = await runtime.enqueue({ ...request, key: 'native-context-send', mode: 'next_run', input: { text: 'continue' } });
+  await runtime.startHarnessRun(next.run_id);
+  await expect.poll(async () => (await runtime.run(next.run_id)).state, { timeout: 15_000 }).toBe('completed');
+  expect((await view()).history.at(-1)?.content).toMatchObject({ content: { text: expect.stringContaining('native context') } });
+  const attached = await service.openThreadTerminal(identity, 'native-handoff', 'resume', null);
   const handle = terminal!.attachTerminalSession(attached.sessionId)!;
-  await vi.waitFor(() => expect(terminal!.readTerminalSnapshot!(attached.sessionId)).toHaveProperty('history', expect.stringContaining('Resumed in terminal: native-thread')));
-  await expect(service.connect(conversation.id)).rejects.toMatchObject({ code: 'session_in_terminal' });
+  await expect.poll(async () => (await view()).thread.harness?.terminalOpen).toBe(true);
+  await expect(runtime.enqueue({ ...request, key: 'terminal-busy', mode: 'next_run', input: { text: 'second' } })).rejects.toThrow('Exit the original Agent terminal');
   await handle.write('exit\r');
-  await vi.waitFor(async () => expect((await service.inspect(conversation.id)).terminalHandoff).toBeUndefined(), { timeout: 5000 });
-  await service.connect(conversation.id);
-  expect((await service.read(conversation.id)).connected).toBe(true);
+  await expect.poll(async () => (await view()).thread.harness?.terminalOpen, { timeout: 15_000 }).toBe(false);
+  expect((await view()).history.some(item => item.run_id === send.run_id)).toBe(true);
 });
 
-it('reclaims an unobserved process tree while preserving the session, capabilities and last context measurement', async () => {
+it('reclaims an unobserved draft process without losing its native session', async () => {
   const { service, conversation, processes, directory } = await fixture({
     idle: { preparedMs: 100, conversationMs: 200, sweepMs: 25 }, descendant: true,
   });
   const unsubscribe = service.subscribe(conversation.id, () => true);
-  await service.connect(conversation.id);
+  await service.connectThreadDraft(conversation.id, null);
   const first = processes[0]!;
-  const turn = await service.send(conversation.id, 'measure', { text: 'measure context' });
-  await vi.waitFor(async () => expect((await service.read(conversation.id)).turns[0]?.status).toBe('completed'), { timeout: 15_000 });
-  const measured = await service.read(conversation.id);
-  expect(measured.contextUsage).toEqual({ used: 250, size: 1000 });
-  expect(measured.contextUsageSource).toBeUndefined();
-  await vi.waitFor(async () => expect(await readFile(path.join(directory, 'descendant-heartbeat'), 'utf8')).not.toBe(''), { timeout: 15_000 });
-  await new Promise(resolve => setTimeout(resolve, 150));
+  await vi.waitFor(async () => expect(await readFile(path.join(directory, 'descendant-heartbeat'), 'utf8')).not.toBe(''));
   expect(first.exitConfirmed).toBe(false);
   unsubscribe();
-  await vi.waitFor(async () => expect((await service.read(conversation.id)).connection?.status).toBe('reclaimed'), { timeout: 15_000 });
+  await vi.waitFor(async () => expect((await service.readThreadDraft(conversation.id, null)).connection?.status).toBe('reclaimed'));
   expect(first.exitConfirmed).toBe(true);
-  await first.completion;
-  const stoppedHeartbeat = await readFile(path.join(directory, 'descendant-heartbeat'), 'utf8');
-  await new Promise(resolve => setTimeout(resolve, 100));
-  expect(await readFile(path.join(directory, 'descendant-heartbeat'), 'utf8')).toBe(stoppedHeartbeat);
-  const reclaimed = await service.read(conversation.id);
+  const reclaimed = await service.readThreadDraft(conversation.id, null);
   expect(reclaimed.conversation.sessionId).toBe('native-thread');
-  expect(reclaimed.turns.map(value => value.id)).toEqual([turn.id]);
-  expect(reclaimed).toMatchObject({ connected: false, capabilitiesSource: 'cached', capabilities: { models: [{ id: 'fixture-model' }] } });
-  expect(reclaimed.contextUsage).toEqual(measured.contextUsage);
-  expect(reclaimed.contextUsageSource).toBe('recorded');
+  expect(reclaimed).toMatchObject({ connected: false, capabilitiesSource: 'cached' });
   const observing = service.subscribe(conversation.id, () => true);
-  await service.connect(conversation.id);
+  await service.connectThreadDraft(conversation.id, null);
   expect(processes).toHaveLength(2);
-  const resumed = await service.read(conversation.id);
-  expect(resumed).toMatchObject({ connected: true, capabilitiesSource: 'live', conversation: { id: conversation.id, sessionId: 'native-thread' } });
-  expect(resumed.contextUsage).toEqual(measured.contextUsage);
-  expect(resumed.contextUsageSource).toBe('recorded');
+  expect((await service.readThreadDraft(conversation.id, null)).conversation.sessionId).toBe('native-thread');
   observing();
 });

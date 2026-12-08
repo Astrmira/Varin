@@ -2,7 +2,7 @@ import React from 'react';
 import { getRuntimeEndpointGeneration, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import type { ParsedFileReference } from '@/components/chat/fileReferenceParser';
-import { useOptionalConversationPresentation, ConversationPreviewContext } from '@/components/conversation/ConversationContext';
+import { useOptionalConversationPresentation, useTimelinePresentation, ConversationPreviewContext } from '@/components/conversation/ConversationContext';
 import { useMobilePages } from '@/contexts/mobile-pages';
 import { revealResourceInEditor } from '@/lib/agent-editor/navigation';
 import { workspacePathFromResourceId } from '@/lib/documents/path';
@@ -53,14 +53,17 @@ export function ThreadFileMarkdown({ history, onFileOpened, ...props }: Markdown
     })();
   };
   return <>
-    <MarkdownRenderer {...props} openFileLink={resolveFileTarget && itemId && identity && !props.isStreaming ? openFileLink : undefined} />
+    <MarkdownRenderer {...props} openFileLink={resolveFileTarget && itemId && identity && !props.isStreaming ? openFileLink : props.openFileLink} />
     {failure && <p role="alert" className="mt-2 typography-meta text-destructive">{failure}</p>}
   </>;
 }
 
 export function AssistantFileMarkdown({ itemId, ...props }: MarkdownProps & { itemId: string }) {
   const conversation = useOptionalConversationPresentation();
+  const timeline = useTimelinePresentation();
   const preview = React.useContext(ConversationPreviewContext);
   const history = !preview && conversation?.api?.fileTarget ? { fileTarget: conversation.api.fileTarget, identity: conversation.identity, itemId } : undefined;
-  return <ThreadFileMarkdown {...props} {...(history ? { history } : {})} enableFileReferences={!preview} />;
+  return <ThreadFileMarkdown {...props} {...(history ? { history } : {})}
+    openFileLink={!preview && !history && timeline && !props.isStreaming ? file => void timeline.openFile(itemId, file.path, file.line) : undefined}
+    enableFileReferences={!preview} />;
 }

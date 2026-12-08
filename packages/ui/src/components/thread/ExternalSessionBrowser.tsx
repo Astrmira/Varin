@@ -1,7 +1,7 @@
 import React from 'react';
 import { LegendList } from '@legendapp/list/react';
 import { createExternalAgentsHttpAPI, getRuntimeEndpointGeneration, presentExternalTool, projectPathKey, subscribeRuntimeEndpointChanged,
-  type ExternalNativeHistorySelection, type ExternalNativeHistoryPage, type ExternalNativeSession, type ThreadSourceTargets } from '@varin/application-client';
+  harnessReplyText, type ExternalNativeHistorySelection, type ExternalNativeHistoryPage, type ExternalNativeSession, type ThreadSourceTargets } from '@varin/application-client';
 import type { SourceResourceOwner } from '@varin/protocol';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -16,7 +16,6 @@ import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { HarnessIcon } from './HarnessIcon';
 import { ExternalObservedContent } from './ExternalObservedContent';
 import { ExternalObservedImages } from './ExternalObservedImages';
-import { externalObservedText } from './externalObservedText';
 import { useExternalSessionScan, type ScannedAgent } from './useExternalSessionScan';
 
 type Row = { agent: ScannedAgent; session: ExternalNativeSession };
@@ -158,7 +157,7 @@ function SessionBrowserBody({ generation, owner, preferred, cwd, device, open, c
     const ref = row.session.reference;
     const key = adoptionKeys.current.get(ref) ?? crypto.randomUUID();
     adoptionKeys.current.set(ref, key);
-    const result = await api.adoptNativeSession({ ...request(row), key, ...(rejoinDeleted && row.session.previouslyDeleted ? { rejoinDeleted: true } : {}) }, signal);
+    const result = await api.joinNativeSession({ ...request(row), key, ...(rejoinDeleted && row.session.previouslyDeleted ? { rejoinDeleted: true } : {}) }, signal);
     if (!signal.aborted && sameHost()) {
       adoptionKeys.current.delete(ref);
       updateSession(row.agent.id, ref, { conversationId: result.id, previouslyDeleted: undefined });
@@ -193,7 +192,7 @@ function SessionBrowserBody({ generation, owner, preferred, cwd, device, open, c
     const id = JSON.stringify([row.session.reference, checkpoint]);
     const key = copyKeys.current.get(id) ?? crypto.randomUUID();
     copyKeys.current.set(id, key);
-    const result = await api.forkNativeSession({ ...request(row), key, ...(checkpoint ? { checkpoint } : {}) }, signal);
+    const result = await api.copyNativeSession({ ...request(row), key, ...(checkpoint ? { checkpoint } : {}) }, signal);
     copyKeys.current.delete(id);
     if (!signal.aborted && sameHost()) { await openExternalConversationFromNavigation(result.id); close(); }
   });
@@ -293,7 +292,7 @@ function SessionBrowserBody({ generation, owner, preferred, cwd, device, open, c
             if (item.kind === 'reasoning' || !(item.text || item.images?.length || item.blocks?.length)) return null;
             return <div key={key} className={item.kind === 'user' ? 'whitespace-pre-wrap rounded-lg bg-muted px-3 py-2' : ''}>
               {item.images?.length ? <ExternalObservedImages item={{ id: key, images: item.images }} /> : null}
-              {item.kind === 'user' ? externalObservedText(item) : <MarkdownRenderer content={externalObservedText(item)} messageId={key} variant="assistant" />}
+              {item.kind === 'user' ? harnessReplyText(item) : <MarkdownRenderer content={harnessReplyText(item)} messageId={key} variant="assistant" />}
               <ExternalObservedContent blocks={item.blocks} />
             </div>;
           })}

@@ -14,6 +14,12 @@ export function historyModelRequestId(item: HistoryItem): string | undefined {
   return prefix ? Buffer.from(id.slice(prefix[0].length)).subarray(0, Number(prefix[1])).toString('utf8') : undefined;
 }
 
+function usageRequestId(item: HistoryItem): string | undefined {
+  const request = historyModelRequestId(item);
+  const harness = `harness/${item.run_id}/`;
+  return request?.startsWith(harness) ? harness : request;
+}
+
 /** Read original history; never infer a Run boundary from a paginated UI row. */
 export class HistoryRunUsageReader {
   constructor(private readonly runtime: Reader) {}
@@ -32,7 +38,7 @@ export class HistoryRunUsageReader {
     const assistants = page.items.filter(item => item.source === 'assistant' && ended.has(item.run_id));
     const items = await Promise.all(assistants.map(item => 'content_ref' in item ? this.runtime.historyItem(item, signal) : item));
     for (const item of items) {
-      const id = historyModelRequestId(item);
+      const id = usageRequestId(item);
       if (id) requests.get(item.run_id)!.add(id);
     }
     const first = page.items[0];
@@ -70,7 +76,7 @@ export class HistoryRunUsageReader {
       }
       const items = await Promise.all(references.map(reference => this.runtime.historyItem(reference, signal)));
       for (const item of items) {
-        const id = historyModelRequestId(item);
+        const id = usageRequestId(item);
         if (id) requests.add(id);
       }
       if (reachedBoundary) break;

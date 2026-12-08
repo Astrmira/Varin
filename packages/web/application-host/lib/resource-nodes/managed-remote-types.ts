@@ -12,8 +12,6 @@ export type ManagedHostSourceOwner = Extract<SourceResourceOwner, { kind: 'manag
 /** Obtained from the verified authenticated client, never from a request body. */
 export interface ManagedSourcePrincipal { principalId: string; capabilities: readonly string[]; allowedDirectories?: readonly string[] }
 export type SourceAuthorityScope = import('../kernel/protocol.generated.js').SourceAuthorityScope;
-export interface ManagedExternalChildSourceRequest {coordinatorHostId:string;action:'prepare'|'release'|'remove';child:import('../kernel/protocol.generated.js').ExternalChild;unstarted?:boolean}
-export type ManagedExternalChildSourceResult={status:'prepared';source:import('../external-agents/source.js').ExternalPreparedSource}|{status:'released'};
 export interface ManagedExternalProjectSourceRequest {
   coordinatorHostId:string;action:'baseline'|'remove';identity:import('@varin/application-client').ThreadIdentity;key:string;source:LaunchSource;
 }
@@ -117,7 +115,14 @@ export type SourceServiceOperation =
       path: string; expectedRevision: string | null; byteLength: number } & (
         { bytes: Uint8Array; bytesBase64?: never } | { bytes?: never; bytesBase64: string })
   | {kind:'code_capture';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;baselineBranchId:string;baselineRevision:number;files?:import('../kernel/code-exchange.js').CodeSelection[];sourceThreadId:string;targetThreadId:string;mapping?:import('../kernel/source-path-map.js').SourcePathMap;baselineMapping?:import('../kernel/source-path-map.js').SourcePathMap}
-  | {kind:'external_code_apply';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;self:import('../kernel/code-exchange.js').CodeParticipant;child:import('../kernel/protocol.generated.js').ExternalChild;direction:'receive'|'send';externalSource:LaunchSource;result:import('../workspace/working-state/types.js').WorkingResult}
+  | {kind:'external_code_inspect';
+    invocation: import('../kernel/tool-invocation.js').ToolInvocationAuthority;
+    self: import('../kernel/code-exchange.js').CodeParticipant;
+    child: import('../external-agents/code-exchange.js').OriginalExchangeJournal;
+    direction: 'receive' | 'send';
+    externalSource: LaunchSource;
+    result: import('../workspace/working-state/types.js').WorkingResult;
+  }
   | {kind:'code_apply';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;branchId:string;source:import('../kernel/code-exchange.js').CodeParticipant;target:import('../kernel/code-exchange.js').CodeParticipant;result:import('../workspace/working-state/types.js').WorkingResult}
   | {kind:'code_release';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;result:{branchId:string;resultRevision?:number}}
   | { kind: 'user_integration'; request: import('../kernel/thread-integrations.js').UserIntegrationRequest }
@@ -208,7 +213,6 @@ export interface ManagedSourceService {
   attachmentPath(principal: ManagedSourcePrincipal, input: import('./managed-attachment-import.js').ManagedAttachmentRequest, signal?: AbortSignal): Promise<import('../kernel/protocol.generated.js').KernelObjectView>;
   recovery(principal: ManagedSourcePrincipal, input: import('./managed-recovery-contract.js').ManagedRecoveryRequest, signal?: AbortSignal): Promise<import('./managed-recovery-contract.js').ManagedRecoveryReply>;
   externalCapture(principal:ManagedSourcePrincipal,input:import('../external-agents/managed-capture.js').ManagedExternalCaptureRequest,signal?:AbortSignal):Promise<unknown>;
-  externalChildSource(principal:ManagedSourcePrincipal,input:ManagedExternalChildSourceRequest,signal?:AbortSignal):Promise<ManagedExternalChildSourceResult>;
   externalProjectSource(principal:ManagedSourcePrincipal,input:ManagedExternalProjectSourceRequest,signal?:AbortSignal):Promise<ManagedExternalProjectSourceResult>;
   externalDetect(principal:ManagedSourcePrincipal,input:{coordinatorHostId:string;configurationId:string},signal?:AbortSignal):Promise<import('@varin/application-client').ExternalAgentDetection>;
   externalInspect(principal:ManagedSourcePrincipal,input:{coordinatorHostId:string;configurationId:string;refresh?:boolean},signal?:AbortSignal):Promise<import('@varin/application-client').ExternalExecutorInspection>;
@@ -271,7 +275,7 @@ export interface SourceServiceResults {
   attachment_discard: void;
   code_capture: import('../workspace/working-state/types.js').WorkingResult;
   code_apply: import('../workspace/working-state/integration-coordinator.js').IntegrationOperationReceipt;
-  external_code_apply: import('../workspace/working-state/integration-coordinator.js').IntegrationOperationReceipt;
+  external_code_inspect: import('../workspace/working-state/integration-coordinator.js').IntegrationOperationReceipt;
   code_release: { released: boolean };
   user_integration: import('../kernel/thread-integrations.js').UserIntegrationResult;
   schedule: import('../kernel/tool-bridge.js').ToolExecutionReceipt;

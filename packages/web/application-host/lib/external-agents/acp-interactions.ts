@@ -1,9 +1,14 @@
 import type {
   ExternalInteraction,
   ExternalInteractionResponse,
+  ExternalPermissionDecision,
 } from '@varin/application-client';
 import { record, text, type RecordValue } from './transport.js';
 import { acpToolItem } from './acp-content.js';
+
+const permissionDecisions: ReadonlyMap<string, ExternalPermissionDecision> = new Map([
+  ['allow_once', 'allow_once'], ['allow_always', 'allow_always'], ['reject_once', 'deny'], ['reject_always', 'deny'],
+]);
 
 export type AcpInteraction = {
   request: Omit<ExternalInteraction, 'turnId'>;
@@ -19,7 +24,7 @@ export function acpPermission(
     (value) => {
       const row = record(value);
       return text(row.optionId) && typeof row.name === 'string'
-        ? [{ id: text(row.optionId), label: row.name }]
+        ? [{ id: text(row.optionId), label: row.name, decision: permissionDecisions.get(text(row.kind)) ?? 'select' as const }]
         : [];
     },
   );
@@ -64,8 +69,8 @@ export function grokInteraction(
         title: 'Approve implementation of this plan?',
         detail: text(params.planContent),
         options: [
-          { id: 'approved', label: 'Approve implementation' },
-          { id: 'keep_planning', label: 'Keep planning' },
+          { id: 'approved', label: 'Approve implementation', decision: 'allow_once' },
+          { id: 'keep_planning', label: 'Keep planning', decision: 'deny' },
         ],
       },
       cancelled: { outcome: 'keep_planning', feedback: '' },

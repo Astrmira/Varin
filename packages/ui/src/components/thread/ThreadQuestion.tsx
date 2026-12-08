@@ -1,6 +1,6 @@
 import React from 'react';
 import type { OperationCancellationReceipt } from '@varin/protocol';
-import { getRuntimeEndpointGeneration } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, isExternalInteractionValueValid, type ExternalInteractionField } from '@varin/application-client';
 import { readUserQuestions, userQuestionAnswered, type Operation, type QuestionAnswer } from '@varin/protocol';
 import { Button } from '@/components/ui/button';
 import { WorkButton } from '@/components/conversation/WorkProcessParts';
@@ -9,6 +9,12 @@ import { documentMotionLevel } from '@/lib/motion/preference';
 import { useI18n } from '@/lib/i18n';
 import { Icon } from '@/components/icon/Icon';
 import { newQuestionDraft, useQuestionDraftStore } from '@/stores/useQuestionDraftStore';
+import { QuestionFieldControl, type QuestionFieldValue } from './QuestionFieldControl';
+
+function fieldValue(field: ExternalInteractionField, value: QuestionAnswer['value']): QuestionAnswer['value'] {
+  if (field.type !== 'number' || value === undefined) return value;
+  return value === '' ? undefined : Number(value);
+}
 
 export function ThreadQuestion({ scopeKey, operation, enabled, onAnswer, onCancel, onRead }: {
   scopeKey: string;
@@ -21,8 +27,18 @@ export function ThreadQuestion({ scopeKey, operation, enabled, onAnswer, onCance
   const { t } = useI18n();
   const args = (operation.intent as { call?: { arguments?: unknown } })?.call?.arguments;
   const questions = React.useMemo(() => readUserQuestions(args), [args]);
+  const fields = React.useMemo(() => {
+    const raw = (args as { questions?: Array<{ id: string; field?: ExternalInteractionField }> } | undefined)?.questions;
+    return new Map(raw?.flatMap(q => q?.field ? [[q.id, q.field]] : []) ?? []);
+  }, [args]);
   const key = JSON.stringify([scopeKey, operation.id]);
-  const initial = React.useMemo(() => newQuestionDraft(questions), [questions]);
+  const initial = React.useMemo(() => {
+    const draft = newQuestionDraft(questions);
+    for (const [id, field] of fields) if (field.defaultValue !== undefined && draft.answers[id]) {
+      draft.answers[id].value = field.defaultValue;
+    }
+    return draft;
+  }, [questions, fields]);
   const draft = useQuestionDraftStore(state => state.drafts[key] ?? initial);
   const patch = (value: Partial<typeof draft>) => useQuestionDraftStore.getState().patch(key, value);
   React.useLayoutEffect(() => { useQuestionDraftStore.getState().ensure(key, initial); }, [key, initial]);
@@ -31,7 +47,11 @@ export function ThreadQuestion({ scopeKey, operation, enabled, onAnswer, onCance
   React.useLayoutEffect(() => { if (body.current) body.current.scrollTop = useQuestionDraftStore.getState().drafts[key]?.scrollTop ?? 0; }, [key]);
   if (!questions.length || operation.phase === 'terminal') return null;
   const locked = !enabled || draft.busy || Boolean(draft.intent) || Boolean(draft.cancelIntent) || draft.submitted;
-  const ready = questions.every(q => !q.required || userQuestionAnswered(draft.answers[q.id]));
+  const ready = questions.every(q => {
+    const field = fields.get(q.id);
+    return field ? isExternalInteractionValueValid(field, fieldValue(field, draft.answers[q.id]?.value))
+      : !q.required || userQuestionAnswered(draft.answers[q.id]);
+  });
   const count = questions.filter(q => userQuestionAnswered(draft.answers[q.id])).length;
   const change = (questionId: string, value: Partial<QuestionAnswer>) => {
     const current = useQuestionDraftStore.getState().drafts[key] ?? draft;
@@ -49,7 +69,13 @@ export function ThreadQuestion({ scopeKey, operation, enabled, onAnswer, onCance
     if (cancel && current?.intent) return;
     cancel = Boolean(current?.cancelIntent) || cancel;
     if (!enabled || !current || current.busy || current.submitted || !cancel && !current.intent && !ready) return;
-    const intent = current.intent ?? questions.map(q => ({ ...current.answers[q.id], skipped: !userQuestionAnswered(current.answers[q.id]) }));
+    const intent = current.intent ?? questions.map(q => {
+      const { value, ...answer } = current.answers[q.id]!;
+      const field = fields.get(q.id);
+      if (!field) return { ...answer, skipped: !userQuestionAnswered(answer) };
+      const parsed = fieldValue(field, value);
+      return { ...answer, skipped: parsed === undefined, ...(parsed === undefined ? {} : { value: parsed }) };
+    });
     const host = getRuntimeEndpointGeneration();
     patch({ busy: true, error: undefined, ...(cancel ? { cancelIntent: true } : { intent }) });
     try {
@@ -83,6 +109,14 @@ export function ThreadQuestion({ scopeKey, operation, enabled, onAnswer, onCance
       {questions.map((question, index) => {
         const answer = draft.answers[question.id] ?? { questionId: question.id, selectedOptionIds: [], text: '' };
         const fieldId = `${questionId}:${question.id}`;
+        const field = fields.get(question.id);
+        if (field) return <div key={question.id} id={fieldId} tabIndex={-1} onFocusCapture={() => { if (draft.index !== index) patch({ index }); }}>
+          <QuestionFieldControl field={field} value={answer.value as QuestionFieldValue | undefined} disabled={locked}
+            onChange={value => {
+              const { value: _value, ...current } = answer;
+              patch({ answers: { ...draft.answers, [question.id]: { ...current, ...(value === undefined ? {} : { value }) } }, error: undefined });
+            }} />
+        </div>;
         return <fieldset key={question.id} id={fieldId} tabIndex={-1} className="question-field" onFocusCapture={() => { if (draft.index !== index) patch({ index }); }}>
           <legend id={`${fieldId}:label`} className="question-field-title">{questions.length > 1 && <span className="question-field-number">{String(index + 1).padStart(2, '0')}</span>}<span>{question.question}</span>
             {(question.selection === 'multiple' || !question.required) && <span className="question-field-meta">{[question.selection === 'multiple' && t('ui.question.multiple'), !question.required && t('chat.question.optional')].filter(Boolean).join(' · ')}</span>}

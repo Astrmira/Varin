@@ -80,7 +80,7 @@ pub(super) fn read(db: &Connection, branch: &str) -> Result<Option<BranchWorkspa
     })
     .transpose()
 }
-fn write(
+pub(super) fn write(
     tx: &Transaction<'_>,
     branch: &str,
     revision: u64,
@@ -106,7 +106,10 @@ pub(super) fn requires_preparation(db: &Connection, run: &Run) -> Result<bool> {
     };
     let launch: Option<launch_content::LaunchMetadata> =
         optional_record(db, "run_launches", &run.id)?;
-    Ok(launch.is_none_or(|l| l.selection.source != default.source))
+    if let Some(launch) = launch {
+        return Ok(launch.selection.source != default.source);
+    }
+    Ok(harness_threads::binding(db, &run.thread_id)?.is_none_or(|binding| binding.source != default.source))
 }
 // A switch can occur after a Run, without appending a synthetic message. A fork at
 // that exact head inherits the confirmed choice; an older history item keeps its Run's

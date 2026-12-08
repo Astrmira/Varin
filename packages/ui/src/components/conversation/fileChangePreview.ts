@@ -43,6 +43,8 @@ export function presentFileWrite(file: FileChangePreview, target: Pick<FileChang
 export function fileChangeTargets(call: ChatToolCall, result?: ChatToolResultMessage,
   execution?: ChatToolExecutionState): Array<Pick<FileChangePreview, 'path' | 'operation'>> {
   const receipt = record(result?.details ?? execution?.result);
+  const observed = observedFileChanges(result, execution);
+  if (observed) return observed.map(({ path, operation }) => ({ path, operation }));
   const mutation = record(receipt?.mutation);
   if (Array.isArray(mutation?.results)) return mutation.results.flatMap(value => {
     const file = record(value);
@@ -168,7 +170,7 @@ const withCounts = (file: FileChangePreview): FileChangePreview => ({
   }),
 });
 
-export function projectExternalFileChanges(blocks: ExternalContentBlock[]): FileChangePreview[] {
+export function projectExternalFileChanges(blocks: readonly ExternalContentBlock[]): FileChangePreview[] {
   return blocks.flatMap(block => {
     if (block.kind === 'file_change') {
       const operation = block.beforeUnknown ? 'write' : block.before === null ? 'add' : block.after === null ? 'delete' : 'update';
@@ -189,6 +191,11 @@ export function projectExternalFileChanges(blocks: ExternalContentBlock[]): File
     }
     return lines.length || block.previousPath ? [withCounts({ path: block.path, operation: 'update', lines })] : [];
   });
+}
+
+export function observedFileChanges(result?: ChatToolResultMessage, execution?: ChatToolExecutionState): FileChangePreview[] | undefined {
+  const blocks = record(result?.details ?? execution?.result)?.fileDiffs;
+  return Array.isArray(blocks) ? projectExternalFileChanges(blocks) : undefined;
 }
 
 /** Tolerates the unfinished final line of incrementally decoded arguments.
@@ -321,7 +328,7 @@ export function paceFileChangeCall(call: ChatToolCall, budget: number): ChatTool
   return { ...call, arguments: { ...args, edits } as ChatToolCall['arguments'] };
 }
 
-export type FileChangePhase = 'generating' | 'applying' | 'applied' | 'draft' | 'branch' | 'failed' | 'partial' | 'preview';
+export type FileChangePhase = 'generating' | 'applying' | 'waiting' | 'applied' | 'draft' | 'branch' | 'failed' | 'partial' | 'preview';
 
 /** Native execution success alone does not mean a document mutation succeeded.
  * The Host may return a conflict, compensated write, or an unsaved draft.
@@ -336,6 +343,8 @@ export function fileChangePhase(
   const details = record(result?.details) ?? output;
   if (result?.isError || execution?.isError || execution?.status === 'error') return 'failed';
   if (result?.status === 'cancelled' || result?.status === 'unknown' || execution?.status === 'cancelled' || execution?.status === 'unknown') return 'preview';
+  if (execution?.status === 'waiting') return 'waiting';
+  if (result?.status === 'success' && Array.isArray(details?.fileDiffs)) return 'applied';
   const mutation = record(details?.mutation);
   if (mutation) {
     const paths = Array.isArray(mutation.results) ? mutation.results.map(record) : [];

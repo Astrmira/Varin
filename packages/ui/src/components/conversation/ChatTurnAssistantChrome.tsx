@@ -8,6 +8,7 @@ import { VarinLogo } from '@/components/ui/VarinLogo';
 import type { ChatAssistantWaitingPresentation } from './chatAssistantWaiting';
 import type { ChatTimelineTurn } from './chatTimelineProjection';
 import type { ChatAssistantMessage, ChatSessionEntry } from './types';
+import { useTimelinePresentation } from './ConversationContext';
 
 export const ChatTurnAssistantChrome: React.FC<{
   waiting?: ChatAssistantWaitingPresentation;
@@ -16,6 +17,7 @@ export const ChatTurnAssistantChrome: React.FC<{
   liveAssistant?: ChatAssistantMessage;
 }> = ({ turn, entries = turn?.entries ?? [], liveAssistant = turn?.liveAssistant, waiting }) => {
   const { t } = useI18n();
+  const assistant = useTimelinePresentation()?.assistant;
   const [now, setNow] = React.useState(Date.now);
   React.useEffect(() => {
     if (!waiting?.retry) return;
@@ -46,9 +48,10 @@ export const ChatTurnAssistantChrome: React.FC<{
       aria-live={working ? 'polite' : undefined}
       role={working ? 'status' : undefined}
     >
-      <VarinLogo width={14} height={14} className="shrink-0" isAnimated={working} decorative />
-      <span className="font-medium text-foreground/85">Varin</span>
-      {modelLabel ? <span className="flex min-w-0 items-center gap-1.5" title={modelLabel}><ModelLogo requestModelId={last?.responseModel || configured?.requestModelId} modelId={modelId} displayName={configured?.name} /><span className="truncate">{configured?.name || last?.responseModel || modelId}</span></span> : null}
+      {assistant?.icon ?? <VarinLogo width={14} height={14} className="shrink-0" isAnimated={working} decorative />}
+      <span className="font-medium text-foreground/85">{assistant?.name ?? 'Varin'}</span>
+      {modelLabel ? <span className="flex min-w-0 items-center gap-1.5" title={modelLabel}><ModelLogo requestModelId={last?.responseModel || configured?.requestModelId} modelId={modelId} displayName={last?.modelDisplayName ?? configured?.name} /><span className="truncate">{last?.modelDisplayName || configured?.name || last?.responseModel || modelId}</span></span> : null}
+      {last?.thinkingLevel && <span className="truncate">{t(`settings.agents.thinking.${last.thinkingLevel}` as import('@/lib/i18n').I18nKey)}</span>}
       {working ? (
         <span className="min-w-0 truncate text-muted-foreground/80">
           · <SwapText text={waiting?.retry

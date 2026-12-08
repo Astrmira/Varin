@@ -545,10 +545,7 @@ fn prepare_child_input(
         .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
         .child_task(&child.child_operation_id)
         .map_err(domain)?;
-    let source = p
-        .source
-        .0
-        .map(|source| {
+    let parse_source = |source: LaunchSourceParams| {
             Ok::<_, KernelError>(varin_runtime::catalog::launches::SourceSelection {
                 native_scope:source.native_scope,
                 resource_owner: source.resource_owner,
@@ -571,8 +568,9 @@ fn prepare_child_input(
                     .transpose()
                     .map_err(|_| KernelError::Protocol("source revision must be nonnegative".into()))?,
             })
-        })
-        .transpose()?;
+        };
+    let source = p.source.0.map(parse_source).transpose()?;
+    let harness_private_source = p.harness_private_source.map(parse_source).transpose()?;
     let lazy = p.lazy_work_location.map(crate::work_locations::lazy_location).transpose()?;
     let (profile, host_authority) = {
         let owner = catalog.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
@@ -605,6 +603,7 @@ fn prepare_child_input(
         .capture_child_preparation(&p.execution_id, source, proposal, basis)
         .map_err(domain)?
         .with_resources(p.context.resources)
+        .with_harness_directory(p.harness_directory, harness_private_source, p.harness_prepared_launch)
         .with_input_preparation(p.input_preparation)
         .with_expected_checkpoint(p.expected_context_checkpoint.0);
     let preparation = if let Some(tools) = workspace_directory {

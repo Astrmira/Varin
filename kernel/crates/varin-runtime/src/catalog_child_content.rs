@@ -35,7 +35,9 @@ pub struct PreparedChildAdmission {
     pub(super) input_ref: Value,
     pub(super) title: Option<String>,
     pub(super) configuration_ref: Value,
-    pub(super) launch: launch_content::LaunchSelectionMetadata,
+    pub(super) launch: Option<launch_content::LaunchSelectionMetadata>,
+    pub(super) harness: Option<harness_threads::HarnessBinding>,
+    pub(super) tool_schema_generation: u64,
     pub(super) handoff: Option<ChildSourceHandoff>,
     pub(super) work_mode: super::dispatch::ChildWorkMode,
     pub(super) selected_profile_ref: Value,
@@ -191,10 +193,12 @@ impl ChildAdmissionPreparation {
             operation_revision: operation.revision,
             call_id: Some(admitted.call.call_id),
             configuration_ref: self.content.save(&self.launch.configuration)?,
-            launch: launch_content::LaunchSelectionMetadata::stage_child_intent(
+            tool_schema_generation: launch.tool_schema_generation,
+            launch: Some(launch_content::LaunchSelectionMetadata::stage_child_intent(
                 &self.content,
                 launch,
-            )?,
+            )?),
+            harness: None,
             handoff: self.handoff,
             work_mode: self.launch.selected_profile.work_mode,
             selected_profile_ref: self
@@ -225,7 +229,7 @@ pub struct ChildTaskView {
     pub input: DispatchInput,
     pub configuration: Value,
     pub selected_profile: super::dispatch::ChildSelectedProfile,
-    pub launch: launches::LaunchSelection,
+    pub launch: Option<launches::LaunchSelection>,
     pub source: Value,
     pub code_result: ChildCodeResult,
     pub state: String,
@@ -245,7 +249,7 @@ impl ChildRead {
         let child = self.child;
         let input = serde_json::from_value(self.content.load(&child.input_ref)?)?;
         let configuration = self.content.load(&child.configuration_ref)?;
-        let launch = child.launch.load_child_intent(&self.content)?;
+        let launch = child.launch.map(|launch| launch.load_child_intent(&self.content)).transpose()?;
         Ok(ChildTaskView {
             avatar: child.avatar,
             agent_id: child.agent_id,

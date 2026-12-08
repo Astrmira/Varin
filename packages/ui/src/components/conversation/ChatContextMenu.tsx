@@ -16,7 +16,6 @@ import type { ChatTimelineProps } from './ChatTimelineEntries';
 import { captureAssistantTurn } from './chatQuoteCapture';
 import { captureChatQuoteObject, captureChatQuoteGroup, addChatObjectReference } from './chatQuoteObjects';
 import { addContentReference, beginContentReferenceInsertion } from '@/lib/agent-editor/attachments';
-import { insertDraftMarker, referenceMarkerObject } from '@/lib/agent-editor/contentReferences';
 import { ReferenceNavigationContext } from './ReferenceNavigation';
 import { fileToImageAttachment } from '@/components/chat/composer/imageAttachments';
 import { ChatFileMenu } from './ChatFileMenu';
@@ -64,20 +63,6 @@ interface MenuTurn {
   text: string;
   passages: ChatMemoryPassage[];
   streaming?: boolean;
-  fork?(): void | Promise<void>;
-}
-
-export interface ExternalChatMenuOwner {
-  id: string;
-  title: string;
-  draftKey?: string;
-  turn(id: string): MenuTurn | undefined;
-  itemTurn(id: string): string | undefined;
-  readAttachment(ref: string, signal: AbortSignal): Promise<Blob>;
-  openThread?(reference: ContentReference): Promise<void>;
-  fileTarget?(element: HTMLElement): ChatFileTarget | undefined;
-  renderHandoff?(selection: ContentReference | undefined, close: () => void): React.ReactNode;
-  renderRemember?(text: string, close: () => void): React.ReactNode;
 }
 
 interface MenuTarget {
@@ -97,8 +82,6 @@ interface MenuTarget {
   references?: ContentReference[];
   turn?: MenuTurn;
   identity?: ThreadIdentity;
-  externalSource?: Extract<ContentReference['source'], { kind: 'external' }>;
-  externalTurnSource?: Extract<ContentReference['source'], { kind: 'external' }>;
   title?: string;
   sourceRole?: 'user' | 'assistant' | 'tool';
   streaming?: boolean;
@@ -111,17 +94,15 @@ type NativeChatMenuProps = Pick<ChatTimelineProps,
   'sessionId' | 'entries' | 'onFork' | 'onOpenThread' | 'onRecover' | 'forkBusyEntryId' | 'threadBusyEntryId' | 'recoveryBusyEntryId'
 > & { projection: ChatTimelineProjection; onRevealEntry(entryId: string): void | Promise<void> };
 
-export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeChatMenuProps |
-  { sessionId: string; external: ExternalChatMenuOwner })> = (props) => {
+export const ChatContextMenu: React.FC<{ children: React.ReactNode } & NativeChatMenuProps> = (props) => {
   const { t } = useI18n();
-  const external = 'external' in props ? props.external : undefined;
-  const native = 'entries' in props ? props : undefined;
+  const native = props;
   const presentation = useOptionalConversationPresentation();
-  const identity = native ? presentation?.identity : undefined;
-  const destination = external ? external.draftKey : identity;
+  const identity = presentation?.identity;
+  const destination = identity;
   const canHandoff = identity && presentation && !presentation.readOnly
     && Boolean(presentation.snapshot && (!presentation.snapshot.thread.bot_id || presentation.snapshot.thread.parent_thread_id));
-  const revealEntry = native?.onRevealEntry;
+  const revealEntry = native.onRevealEntry;
   const navigation = React.useContext(ReferenceNavigationContext);
   React.useEffect(() => {
     if (!navigation || !revealEntry) return;
@@ -139,10 +120,8 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
   const [memorySources, setMemorySources] = React.useState<ChatMemoryPassage[] | null>(null);
   const [imagePreview, setImagePreview] = React.useState<string | null>(null);
   const [handingOff, setHandingOff] = React.useState(false);
-  const [externalHandoff, setExternalHandoff] = React.useState<{ selection?: ContentReference } | null>(null);
-  const [externalMemory, setExternalMemory] = React.useState<string>();
   const closeMemory = React.useCallback(() => setMemorySources(null), []);
-  const entries = native?.entries;
+  const entries = native.entries;
   const resolve = React.useCallback((source: ChatSourceData): ChatSourceData => {
     if (!entries) return source;
     const entry = entries.find(entry => entry.id === source.entryId
@@ -155,7 +134,7 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
     element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left, clientY: rect.bottom }));
   } }), [sources, resolve]);
   React.useEffect(() => subscribeRuntimeEndpointChanged(() => {
-    setOpen(false); setMemorySources(null); setImagePreview(null); setHandingOff(false); setExternalHandoff(null); setExternalMemory(undefined);
+    setOpen(false); setMemorySources(null); setImagePreview(null); setHandingOff(false);
   }), []);
   React.useEffect(() => {
     if (!open || !target?.selection || typeof Highlight === 'undefined' || !CSS.highlights) return;
@@ -165,30 +144,23 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
 
   const capture = (node: EventTarget | null): MenuTarget | null => {
     const element = node instanceof Element ? node : null;
-    const file = element?.closest<HTMLElement>(external ? '[data-varin-history-file],[data-varin-file-link="true"]' : '[data-varin-file-link="true"]');
+    const file = element?.closest<HTMLElement>('[data-varin-file-link="true"]');
     const sourceButton = element?.closest<HTMLButtonElement>('button[data-chat-source-url]');
     if (!element || !root.current?.contains(element)
       || element.closest('input,textarea,[contenteditable="true"],[data-interactive-ui],[data-conversation-ui-fragment]')
       || (element.closest('button') && !file && !sourceButton && !element.closest('img, [data-chat-more], [data-md-image-src], [data-chat-image], [data-chat-quote-object]'))) return null;
     const runtimeKey = getRuntimeKey();
     const common = { runtimeKey, ...(identity ? { identity: { ...identity } } : {}), capturedAt: new Date().toISOString() };
-    const resolved = native ? new Map([...sources].map(([element, source]) => [element, resolve(source)] as const)) : sources;
+    const resolved = new Map([...sources].map(([element, source]) => [element, resolve(source)] as const));
     const turnId = element.closest<HTMLElement>('[data-turn-id],[data-turn-entry]')?.getAttribute('data-turn-id')
       ?? element.closest<HTMLElement>('[data-turn-entry]')?.getAttribute('data-turn-entry');
-    const row = native?.projection.items.find(item => item.id === turnId);
-    const item = row && native && resolveChatTimelineItem(row, native.projection.liveItem);
+    const row = native.projection.items.find(item => item.id === turnId);
+    const item = row && resolveChatTimelineItem(row, native.projection.liveItem);
     const turnEntries = item?.kind === 'turn' ? item.turn.entries : item?.kind === 'entry' ? [item.entry] : [];
     const live = item?.kind === 'turn' ? item.turn.liveAssistant : item?.kind === 'live-assistant' ? item.message : undefined;
-    const turn = external ? turnId ? external.turn(turnId) : undefined : captureAssistantTurn(turnEntries, live);
-    const sourceFor = (itemIds: readonly string[]): MenuTarget['externalSource'] => {
-      if (!external) return undefined;
-      const ids = [...new Set(itemIds)];
-      const turns = new Set(ids.map(id => external.itemTurn(id)));
-      const relatedTurn = turns.size === 1 ? [...turns][0] : ids.length ? undefined : turnId;
-      return { kind: 'external', conversationId: external.id, ...(relatedTurn ? { turnId: relatedTurn } : {}), itemIds: ids };
-    };
-    const externalTurnSource = turn?.passages.length ? sourceFor(turn.passages.map(passage => passage.entryId)) : undefined;
-    const sourceTitle = (role?: string) => role === 'user' ? t('chat.context.userSource') : external?.title ?? 'Varin';
+    const turn = captureAssistantTurn(turnEntries, live);
+    const assistantName = presentation?.assistant?.name ?? 'Varin';
+    const sourceTitle = (role?: string) => role === 'user' ? t('chat.context.userSource') : assistantName;
 
     const selection = window.getSelection();
     if (!element.closest('[data-chat-more]') && selection && !selection.isCollapsed && selection.rangeCount > 0) {
@@ -201,8 +173,8 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
           const role = roles.size === 1 ? [...roles][0] : undefined;
           const sourceRole = role === 'user' || role === 'assistant' || role === 'tool' ? role : undefined;
           return { kind: 'selection', ...captured, selection: range, sourceRole,
-            title: captured.cardTitle || (sourceRole === 'user' ? t('chat.context.userSource') : sourceRole === 'assistant' ? 'Varin' : t('chat.context.quoteSelection')),
-            sourceEntryId: captured.passages[0]?.entryId, externalSource: sourceFor(captured.passages.map(passage => passage.entryId)), ...common };
+            title: captured.cardTitle || (sourceRole === 'user' ? t('chat.context.userSource') : sourceRole === 'assistant' ? assistantName : t('chat.context.quoteSelection')),
+            sourceEntryId: captured.passages[0]?.entryId, ...common };
         }
       }
     }
@@ -215,11 +187,11 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
       return { kind: 'image', text: '', href: image?.currentSrc || image?.src, element: imageElement,
         readImageOriginal: captureMarkdownImageReader(imageElement),
         reference: imageElement.closest('[data-attachment-ref],figure[data-chat-quote-object]') ? captureChatQuoteObject(imageElement) || undefined : undefined,
-        sourceEntryId, externalSource: sourceFor(sourceEntryId ? [sourceEntryId] : []), ...common };
+        sourceEntryId, ...common };
     }
     if (file) {
       const path = file.getAttribute('data-varin-file-path') || file.textContent || '';
-      const captured = external ? external.fileTarget?.(file) : fileTargets.get(file) ?? {
+      const captured = fileTargets.get(file) ?? {
         path, directory: file.getAttribute('data-varin-file-directory') || undefined, runtimeKey,
         open: () => {
           if (!file.isConnected || file.getAttribute('data-varin-file-path') !== path) throw new Error(t('chat.context.sourceUnavailable'));
@@ -237,11 +209,11 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
     const source = block?.source;
     const entry = entries?.find((row): row is ChatSessionMessageEntry => row.id === source?.entryId && row.type === 'message');
     const user = source?.role === 'user' || entry?.message.role === 'user';
-    const reply = source?.role === 'assistant' && turn?.text ? { turn, externalTurnSource } : {};
+    const reply = source?.role === 'assistant' && turn?.text ? { turn } : {};
     const body = block ? { text: block.text, passages: block.passages, sourceEntryId: source?.entryId, entry,
       sourceRole: user ? 'user' as const : source?.role === 'tool' ? 'tool' as const : 'assistant' as const,
       title: block.cardTitle || sourceTitle(source?.role ?? entry?.message.role), streaming: source?.streaming,
-      externalSource: sourceFor(source?.entryId ? [source.entryId] : []), ...common } : undefined;
+      ...common } : undefined;
     const link = element.closest<HTMLAnchorElement>('a[href]');
     if (link) return { kind: 'link', text: '', ...body, href: link.href, element: link, ...common,
       ...reply };
@@ -250,7 +222,7 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
     // explicitly named turn; a blank area must never guess the last message.
     const entryForActions = turnEntries.filter((entry): entry is ChatSessionMessageEntry => entry.type === 'message' && entry.message.role === 'assistant'
       && entry.message.content.some(part => part.type === 'text' && Boolean(part.text.trim()))).at(-1);
-    return turn?.text ? { kind: 'turn', text: '', turn, entry: entryForActions, externalTurnSource, ...common } : null;
+    return turn?.text ? { kind: 'turn', text: '', turn, entry: entryForActions, ...common } : null;
   };
   const freeze = (eventTarget: EventTarget | null) => {
     const captured = capture(eventTarget);
@@ -272,28 +244,22 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
   const textReference = (value: MenuTarget, wholeTurn = false): ContentReference | undefined => {
     const capture = wholeTurn ? value.turn : value;
     if (!capture?.text) return;
-    if (external) {
-      const source = wholeTurn ? value.externalTurnSource : value.externalSource;
-      return source ? { ref: `external-reply:${crypto.randomUUID()}`, title: external.title, label: external.title, text: capture.text, source } : undefined;
-    }
     if (!value.identity) return;
     const passages = capture.passages ?? [];
     const sourceEntryId = wholeTurn ? passages[0]?.entryId : value.sourceEntryId;
     const sourceLink = sourceEntryId ? `${SOURCE_LINK}${encodeURIComponent(props.sessionId)}:${encodeURIComponent(sourceEntryId)}` : '';
     return { ref: `chat-selection:${crypto.randomUUID()}`,
-      title: wholeTurn ? 'Varin' : value.title ?? t('chat.context.source'), text: capture.text,
+      title: wholeTurn ? presentation?.assistant?.name ?? 'Varin' : value.title ?? t('chat.context.source'), text: capture.text,
       source: { kind: 'chat', thread: value.identity, itemId: sourceEntryId, passages, href: sourceLink,
         capturedAt: value.capturedAt, streaming: capture.streaming, role: wholeTurn ? 'assistant' : value.sourceRole } };
   };
   const quoteObject = (value: MenuTarget, reference: ContentReference) => {
-    if (external?.draftKey) return insertDraftMarker(external.draftKey, referenceMarkerObject(reference));
     if (value.identity && presentation) return addChatObjectReference(value.identity, reference, presentation.api);
   };
   const quote = (value: MenuTarget, wholeTurn = false) => {
     if (value.reference) return quoteObject(value, value.reference);
     const reference = textReference(value, wholeTurn);
     if (!reference) return;
-    if (external?.draftKey) return insertDraftMarker(external.draftKey, referenceMarkerObject(reference));
     if (value.identity) addContentReference(value.identity, reference);
   };
   turnAction.current = (element, action) => {
@@ -317,7 +283,7 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
     try {
       const readImage = async () => {
         const attachment = value.reference?.attachment?.ref;
-        if (external && attachment) return external.readAttachment(attachment, controller.signal);
+        if (attachment && presentation?.readAttachment) return presentation.readAttachment(attachment, controller.signal);
         original = await value.readImageOriginal?.(controller.signal);
         if (original?.readBlob) return original.readBlob(controller.signal);
         const src = original?.src ?? value.href;
@@ -329,8 +295,8 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
       const blob = await readImage();
       if (value.runtimeKey !== getRuntimeKey()) return;
       if (action === 'quote' && insertion) {
-        const source = value.externalSource ?? (value.identity ? { kind: 'chat' as const, thread: value.identity,
-          itemId: value.sourceEntryId, passages: [], capturedAt: value.capturedAt } : undefined);
+        const source = value.identity ? { kind: 'chat' as const, thread: value.identity,
+          itemId: value.sourceEntryId, passages: [], capturedAt: value.capturedAt } : undefined;
         if (!source) return;
         const image = await fileToImageAttachment(new File([blob], 'reference', { type: blob.type }));
         if (value.runtimeKey !== getRuntimeKey()) return;
@@ -386,7 +352,7 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
           <ContextMenuItem onClick={() => perform(openTarget)}>{t('chat.context.openImage')}</ContextMenuItem>
           <ContextMenuItem onClick={() => perform((value) => imageAction(value, 'copy'))}>{t('chat.context.copyImage')}</ContextMenuItem>
           <ContextMenuItem onClick={() => perform((value) => imageAction(value, 'save'))}>{t('chat.context.saveImage')}</ContextMenuItem>
-        </> : target?.kind === 'file' && target.file ? <ChatFileMenu target={target.file} conversation={native ? presentation ?? undefined : undefined} /> : target?.kind === 'link' ? <>
+        </> : target?.kind === 'file' && target.file ? <ChatFileMenu target={target.file} conversation={presentation ?? undefined} /> : target?.kind === 'link' ? <>
           <ContextMenuItem onClick={() => perform(openTarget)}>{t('chat.context.openLink')}</ContextMenuItem>
           <ContextMenuItem onClick={() => perform((value) => copy(value.href ?? ''))}>{t('chat.context.copyLink')}</ContextMenuItem>
           {destination && target.text && <ContextMenuItem onClick={() => perform(value => quote(value))}>{t('chat.context.quoteBlock')}</ContextMenuItem>}
@@ -394,35 +360,20 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
         </> : target ? <>
           {target.text && <ContextMenuItem onClick={() => perform((value) => copy(value.copyText ?? value.text))}>{t(target.kind === 'code' ? 'chat.context.copyCode' : 'chat.context.copy')}</ContextMenuItem>}
           {destination && (target.text || target.reference) && <ContextMenuItem onClick={() => perform(value => quote(value))}>{t(target.kind === 'selection' ? 'chat.context.quoteSelection' : target.kind === 'code' ? 'chat.context.quoteCode' : target.kind === 'object'
-            ? target.reference?.source.kind === 'tool' || external && !target.reference?.attachment ? 'chat.context.quoteTool' : 'chat.context.quoteFile'
+            ? target.reference?.source.kind === 'tool' ? 'chat.context.quoteTool' : 'chat.context.quoteFile'
             : 'chat.context.quoteBlock')}</ContextMenuItem>}
           {target.kind === 'object' && target.element?.dataset.attachmentRef && <>
-            {external && <ContextMenuItem onClick={() => perform(value => value.element?.querySelector<HTMLButtonElement>('.work-file-open')?.click())}>{t('chat.context.openFile')}</ContextMenuItem>}
             <ContextMenuItem onClick={() => perform(value => value.element?.querySelector<HTMLButtonElement>('[data-chat-attachment-download]')?.click())}>{t('chat.media.download')}</ContextMenuItem>
             <ContextMenuItem onClick={() => perform(value => copy(value.element?.dataset.attachmentRef ?? ''))}>{t('chat.attachments.copyRef')}</ContextMenuItem>
           </>}
           {target.turn && <>{destination && <ContextMenuItem onClick={() => perform(value => quote(value, true))}>{t('chat.context.quoteTurn')}</ContextMenuItem>}
             <ContextMenuItem onClick={() => perform(value => copy(value.turn!.text))}>{t('chat.context.copyTurn')}</ContextMenuItem></>}
           {canHandoff && <ContextMenuItem onClick={() => setHandingOff(true)}>{t('bot.handoff.title')}</ContextMenuItem>}
-          {external?.renderHandoff && <ContextMenuItem onClick={() => perform(value => setExternalHandoff({
-            selection: value.reference?.text ? { ...value.reference, attachment: undefined, image: undefined } : textReference(value, value.kind === 'turn'),
-          }))}>{t('bot.handoff.title')}</ContextMenuItem>}
-          {target.kind === 'selection' && external?.renderRemember && <><ContextMenuSeparator />
-            <ContextMenuItem onClick={() => perform(value => setExternalMemory(value.text))}>{t('chat.context.extract')}</ContextMenuItem>
-          </>}
-          {external && (external.openThread && (target.text || target.turn?.text) || target.turn?.fork) && <>
-            <ContextMenuSeparator />
-            {external.openThread && (target.text || target.turn?.text) && <ContextMenuItem onClick={() => perform(value => {
-              const reference = textReference(value, Boolean(value.turn));
-              if (reference) return external.openThread!(reference);
-            })}>{t('chat.messageBody.actions.openThread')}</ContextMenuItem>}
-            {target.turn?.fork && <ContextMenuItem onClick={() => perform(value => value.turn?.fork?.())}>{t('external.history.forkHere')}</ContextMenuItem>}
-          </>}
-          {target.kind === 'selection' && native && presentation?.memory && presentation.head ? <>
+          {target.kind === 'selection' && presentation?.memory && presentation.head ? <>
             <ContextMenuSeparator />
             <ContextMenuItem disabled={!presentation.memory || !presentation.head || !target.complete} title={target.complete ? undefined : t('chat.context.sourceUnavailable')}
               onClick={() => perform((value) => setMemorySources(value.passages!))}>{t('chat.context.extract')}</ContextMenuItem>
-          </> : native && target.entry && (native.onFork || native.onOpenThread || (target.kind === 'user' && native.onRecover)) ? <>
+          </> : target.entry && (native.onFork || native.onOpenThread || (target.kind === 'user' && native.onRecover)) ? <>
             <ContextMenuSeparator />
             {native.onOpenThread ? <ContextMenuItem disabled={!!native.threadBusyEntryId}
               onClick={() => perform((value) => native.onOpenThread!(value.entry!, { carryBlocks: true }))}>{t('chat.messageBody.actions.openThread')}</ContextMenuItem> : null}
@@ -438,8 +389,6 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & (NativeCh
     </ContextMenu>
     {memorySources ? <ChatMemoryDialog sessionId={props.sessionId} sources={memorySources} onClose={closeMemory} /> : null}
     {handingOff && canHandoff && <React.Suspense fallback={null}><BotHandoffDialog identity={identity} onClose={() => setHandingOff(false)} /></React.Suspense>}
-    {externalHandoff && external?.renderHandoff?.(externalHandoff.selection, () => setExternalHandoff(null))}
-    {externalMemory && external?.renderRemember?.(externalMemory, () => setExternalMemory(undefined))}
     {imagePreview ? <ConversationImageViewer src={imagePreview} onClose={()=>setImagePreview(null)} /> : null}
   </ChatFileTargetsContext.Provider></ChatActionsContext.Provider>;
 };

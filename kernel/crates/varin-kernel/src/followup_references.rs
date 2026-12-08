@@ -116,7 +116,7 @@ fn occurrence(catalog:&mut Catalog, id:&str, value:&followups::FollowupOccurrenc
     let followup=reference_followup(catalog,id,holder)?;
     Ok(json!({"ref":reference,"state":value.state,"holdReason":value.hold_reason,"generation":value.generation,
         "acceptedCursor":value.accepted_cursor,"evidence":evidence(catalog,&value.evidence,holder)?,
-        "delivered":value.delivery.is_some()||value.external_delivery.is_some(),
+        "delivered":value.delivery.is_some(),
         "read":{"tool":followups::TOOL,"arguments":{"action":"occurrence","followupId":followup,"occurrenceId":reference}}}))
 }
 fn reference_followup(catalog:&mut Catalog,id:&str,holder:&str)->Result<String,ExecutionError>{reference(catalog,id,holder)}

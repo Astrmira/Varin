@@ -2,9 +2,9 @@ import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { useUIStore } from '@/stores/useUIStore';
-import { useOptionalConversationPresentation } from './ConversationContext';
+import { useTimelinePresentation } from './ConversationContext';
 import { ChatFileChangePreview } from './ChatFileChangePreview';
-import { fileChangePhase, fileChangeTargets, presentFileWrite, projectFileChanges, withFileChangePath, type FileChangePreview } from './fileChangePreview';
+import { fileChangePhase, fileChangeTargets, observedFileChanges, presentFileWrite, projectFileChanges, withFileChangePath, type FileChangePreview } from './fileChangePreview';
 import { presentInvocation } from './toolInvocation';
 import { FileLineCounts, WorkButton, WorkCard } from './WorkProcessParts';
 import type { ChatAssistantMessage, ChatToolExecutionState, ChatToolResultMessage } from './types';
@@ -19,7 +19,7 @@ type ChangedFile = {
 export function ChatTurnChangeSummary({ messages, results, executions }: {
   messages: readonly ChatAssistantMessage[]; results: ReadonlyMap<string, ChatToolResultMessage>; executions: Record<string, ChatToolExecutionState>;
 }) {
-  const conversation = useOptionalConversationPresentation();
+  const conversation = useTimelinePresentation();
   const enabled = useUIStore(state => state.showTurnChangedFiles);
   const files = React.useMemo(() => {
     const changed = new Map<string, ChangedFile>();
@@ -30,7 +30,7 @@ export function ChatTurnChangeSummary({ messages, results, executions }: {
       const result = results.get(call.id), execution = executions[call.id];
       const targets = fileChangeTargets(call, result, execution);
       if (!targets.length) continue;
-      const projected = projectFileChanges(withFileChangePath(call, targets[0]?.path));
+      const projected = observedFileChanges(result, execution) ?? projectFileChanges(withFileChangePath(call, targets[0]?.path));
       for (const [index, target] of targets.entries()) {
         if (fileChangePhase(execution, result, false, target.path) !== 'applied') continue;
         const key = JSON.stringify([execution?.operation?.resource_source?.live_root?.rootId, target.path]);
@@ -54,29 +54,6 @@ export function ChatTurnChangeSummary({ messages, results, executions }: {
     return [...changed.values()];
   }, [enabled, messages, results, executions]);
   return <WorkFileSummary files={files} onOpen={conversation ? (callId, path) => void conversation.openFile(callId, path) : undefined} />;
-}
-
-export function ObservedFileSummary({ changes, onOpen }: {
-  changes: ReadonlyArray<{ id: string; files: FileChangePreview[] }>;
-  onOpen(path: string): void;
-}) {
-  const enabled = useUIStore(state => state.showTurnChangedFiles);
-  const files = React.useMemo(() => {
-    const byPath = new Map<string, ChangedFile>();
-    if (enabled) for (const change of changes) for (const diff of change.files) {
-      const file = byPath.get(diff.path) ?? { path: diff.path, callId: change.id, deleted: false, changes: [] };
-      file.deleted = diff.operation === 'delete';
-      file.changes.push({ callId: change.id, diff });
-      if (diff.counts) {
-        file.counts ??= { added: 0, removed: 0 };
-        file.counts.added += diff.counts.added;
-        file.counts.removed += diff.counts.removed;
-      } else file.incomplete = true;
-      byPath.set(diff.path, file);
-    }
-    return [...byPath.values()];
-  }, [changes, enabled]);
-  return <WorkFileSummary files={files} onOpen={(_id, path) => onOpen(path)} />;
 }
 
 function WorkFileSummary({ files, onOpen }: { files: ChangedFile[]; onOpen?: (callId: string, path: string) => void }) {

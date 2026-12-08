@@ -4932,6 +4932,7 @@ export const dict = {
   "chat.children.filesPublished": "File result published",
   "chat.children.noChanges": "No file changes",
   "chat.children.filesUnavailable": "File result unavailable",
+  "chat.children.baselineMissing": "The original workspace baseline is missing. File retrieval and change comparison are unavailable.",
   "chat.children.previousExecutions": "Previous executions",
   "chat.script.run": "Run script",
   "chat.script.open": "Prepare script environment",

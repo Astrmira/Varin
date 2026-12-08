@@ -597,7 +597,6 @@ pub(crate) struct EventTransportKey {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FollowupSourceRoute {
-    pub(crate) external_conversation_id: Option<RequiredNullable<String>>,
     pub(crate) followup_id: String,
     pub(crate) expected_revision: i64,
     pub(crate) object_id: String,
@@ -677,7 +676,6 @@ pub(crate) struct FollowupArrangementListParams {
 pub(crate) struct FollowupArrangementPutParams {
     pub(crate) first_contact:
         Option<RequiredNullable<varin_runtime::catalog::followups::FirstContactPolicy>>,
-    pub(crate) external_conversation_id: Option<RequiredNullable<String>>,
     pub(crate) key: String,
     pub(crate) expected_revision: Option<i64>,
     pub(crate) bot_id: String,
@@ -1323,7 +1321,7 @@ pub(crate) struct CodeExchangeQueueParams {
     pub(crate) thread_id: String,
     pub(crate) branch_id: String,
     pub(crate) after_current: bool,
-    pub(crate) external_operation_id: Option<String>,
+    pub(crate) after_execution_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2308,6 +2306,7 @@ pub(crate) struct PermissionDecideParams {
     pub(crate) permission_id: String,
     pub(crate) decision: String,
     pub(crate) persisted_rule: Option<Value>,
+    pub(crate) option_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2709,7 +2708,6 @@ pub(crate) struct KernelFileCaptureBatchParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct KernelFileApplyParams {
     pub(crate) journal_binding: Option<KernelFileJournalBinding>,
-    pub(crate) external_journal_binding: Option<KernelExternalFileJournalBinding>,
     pub(crate) recovery_text_format: Option<crate::text::Format>,
     pub(crate) operation_id: String,
     pub(crate) workspace_id: String,
@@ -3762,6 +3760,10 @@ pub(crate) struct ChildPrepareParams {
     pub(crate) execution_id: String,
     #[serde(deserialize_with = "required_nullable")]
     pub(crate) source: RequiredNullable<LaunchSourceParams>,
+    pub(crate) harness_directory: Option<String>,
+    pub(crate) harness_private_source: Option<LaunchSourceParams>,
+    pub(crate) harness_prepared_launch:
+        Option<varin_runtime::catalog::harness_threads::HarnessLaunch>,
     pub(crate) context: InitialContext,
     #[serde(deserialize_with = "required_nullable")]
     pub(crate) expected_context_checkpoint: RequiredNullable<String>,
@@ -4617,6 +4619,7 @@ pub(crate) struct QuestionAnswer {
     pub(crate) selected_option_ids: Vec<String>,
     pub(crate) text: String,
     pub(crate) skipped: Option<bool>,
+    pub(crate) value: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -4639,14 +4642,6 @@ pub(crate) struct KernelFileJournalBinding {
     pub(crate) anchor: RecoveryAnchor,
     pub(crate) source_mode: varin_runtime::SourceMode,
     pub(crate) tool: String,
-    pub(crate) before_owner_id: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct KernelExternalFileJournalBinding {
-    pub(crate) conversation_id: String,
-    pub(crate) turn_id: String,
     pub(crate) before_owner_id: Option<String>,
 }
 

@@ -101,7 +101,7 @@ export function decodeManagedSourceResponse<Operation extends SourceServiceOpera
       && text(value.root) && text(value.baseRoot) && text(value.pinId) && text(value.basePinId) && typeof value.writeRevision === 'number'; break;
     case 'child_result_publish': case 'code_capture': valid = record(value) && text(value.branchId) && typeof value.resultRevision === 'number'
       && strings(value.changedPaths) && record(value.pathStates) && record(value.baseStates); break;
-    case 'integration': case 'code_apply': case 'external_code_apply': valid = record(value) && text(value.status) && strings(value.changedFiles); break;
+    case 'integration': case 'code_apply': case 'external_code_inspect': valid = record(value) && text(value.status) && strings(value.changedFiles); break;
     case 'code_release': valid = record(value) && value.released === true; break;
     case 'user_integration': valid = record(value) && ['none', 'confirmed', 'partial', 'unknown'].includes(String(value.effect))
       && typeof value.executorStopped === 'boolean' && record(value.state) && Array.isArray(value.state.operations)

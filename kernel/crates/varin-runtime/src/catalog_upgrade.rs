@@ -25,7 +25,7 @@ fn apply_before_commit(
         // 103 changed the representation for new history references. Existing
         // immutable references keep their original body and are indexed on read.
         if version < 104 {
-            external::inputs::upgrade(&tx)?;
+            harness_migration::legacy::upgrade(&tx)?;
         }
         if version < 105 {
             extension_effect_rules::initialize(&tx)?;
@@ -40,6 +40,9 @@ fn apply_before_commit(
             model_references::upgrade_conversation_scopes(&tx)?;
             upgrade_deleted_conversations(&tx)?;
         }
+        harness_migration::migrate(&tx, content)?;
+        harness_configuration::migrate(&tx)?;
+        harness_migration::legacy::drop_tables(&tx)?;
         check_catalog_schema(&tx, FORMAT)?;
         tx.pragma_update(None, "user_version", FORMAT)?;
         event(

@@ -693,7 +693,6 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       },
       recovery: (input, signal) => request('recovery', input, signal),
       externalCapture:(input,signal)=>request('externalCapture',input,signal),
-      externalChildSource: (input, signal) => request('externalChildSource', input, signal),
       projectManagement: (input, signal) => request('projectManagement', input, signal),
       externalProjectSource: (input, signal) => request('externalProjectSource', input, signal),
       externalSettings: (input, signal) => request('externalSettings', input, signal),

@@ -1,6 +1,4 @@
-import { closeManagedExternalTransport, openManagedExternalTransport, type ManagedExternalOwner } from './managed-transport.js';
-import { prepareQuoteSelections } from '../kernel/thread-quotes.js';
-import { parseAttachmentImageReferences } from '../kernel/thread-images.js';
+import { closeManagedExternalTransport, openManagedExternalTransport, type ExternalTransportReceipt, type ManagedExternalOwner } from './managed-transport.js';
 import { randomUUID, createHash, randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,29 +7,24 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   encodeManagedTerminalRef,
   ExternalAgentError,
-  isExternalInteractionValueValid,
+  harnessHistoryEntry,
+  harnessReplyText,
   type ExternalAgentConfiguration,
   type ExternalAgentSettings,
   type ExternalConversation,
   type ExternalConversationSnapshot,
-  type ExternalContextUsage,
-  type ExternalInput,
-  type ExternalSendOptions,
-  type ExternalInteraction,
-  type ExternalInteractionResponse,
   type ExternalItem,
   type ExternalNativeHistoryPage,
   type ExternalNativeHistoryTurn,
   type ExternalNativeHistorySelection,
   type ExternalNativeSessionPage,
   type ExternalNativeSessionScan,
-  type ExternalNativeAdoption,
   type ProjectEntry,
   type ExternalTurn,
   type ExternalObservation,
   type ExternalObservationChange,
 } from '@varin/application-client';
-import { captureExternalFile, releaseExternalCaptures, restoreExternalCapture } from './attachment-capture.js';
+import { releaseExternalCaptures } from './attachment-capture.js';
 import type { KernelClient } from '../kernel/kernel-client.js';
 import type { createKernelProcessService } from '../kernel/process-service.js';
 import { createPlatformEnvironmentRuntime } from '../platform/environment-runtime.js';
@@ -45,28 +38,41 @@ import { createExternalPrograms, externalProgramConfigurations, validateExternal
 import { removePrivateExternalWorkspace } from './private-workspace.js';
 import { cacheableCapabilities, capabilityConfiguration } from './capability-cache.js';
 import { connectCodex } from './codex.js';
-import { readCodexHistory } from './codex-history.js';
-import { readObservedImage } from './observed-images.js';
-import { codexGoal } from './codex-goal.js';
 import { NATIVE_SESSION_READERS, nativeSessionStore, requireNativeSessionReader, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionReader, type NativeTerminalSession } from './native-sessions.js';
 import { managedTerminalSessionId } from '../terminal/managed-owner.js';
 import { connectPi } from './pi.js';
 import { connectAcp } from './acp.js';
 import { connectClaude } from './claude.js';
-import type { ExternalChild } from '../kernel/protocol.generated.js';
-import { parseExternalAttachmentSelections, prepareHarnessInput, type AcceptedExternalInput, type ExternalAttachmentOwner } from './attachments.js';
-import type { createExternalSourceOwner } from './source.js';
+import type { QueuedInput } from '../kernel/protocol.generated.js';
+import { prepareHarnessInput, type ExternalAttachmentOwner } from './attachments.js';
 import type { ExternalAgentDeploymentPolicy } from '../deployment/policy.js';
 import type { SourceResourceOwner } from '@varin/protocol';
 import { ExternalConversationLifecycle } from './conversation-lifecycle.js';
 import { nativeSessionProject } from './native-session-projects.js';
+import { askHarnessQuestion, prepareHarnessImport, type HarnessRunInput, type HarnessThreadBinding } from './thread-owner.js';
+import type { DriverRunOutcome } from '../kernel/protocol.generated.js';
+import type { ThreadAttachmentOwner } from '../kernel/thread-attachments.js';
+import { permissionService } from '../kernel/permission-service.js';
 
+type HarnessDraftInput = { key: string; configurationId: string; source?: {resourceOwner:import("@varin/protocol").SourceResourceOwner;path:string;expectedWorkspaceId?:string}; cwd?: string; title?: string; organization?: import('@varin/application-client').ConversationOrganizationPlacement };
 type Spawn = ReturnType<typeof createKernelProcessService>['spawn'];
 type OriginalHistoryPage = Pick<ExternalNativeHistoryPage, 'turns' | 'nextCursor'>;
+function boundConversation(id: string, binding: HarnessThreadBinding): ExternalConversation {
+  return {
+    id, revision: 0, configurationId: binding.configurationId, profileId: binding.profileId, harness: binding.harness,
+    cwd: binding.cwd, title: '', createdAt: 0, updatedAt: 0, archived: false, pinned: false, deleted: false,
+    ...(binding.session ? { sessionId: binding.session.sessionId, nativeNamespace: binding.session.namespace } : {}),
+    ...(binding.source ? { executionSource: binding.source, workspaceId: binding.source.workspace_id } : {}),
+  };
+}
+interface ThreadConnection {
+  conversation: ExternalConversation;
+  bind(sessionId: string, namespace: string, capabilities: import('@varin/application-client').ExternalAgentCapabilities, cwd: string): Promise<void>;
+}
 interface Live {
-  capture?: (key:string,path:string,signal?:AbortSignal)=>Promise<import('./attachments.js').ExternalCapturedFile>;
+  cwd: string;
   attachments?: ExternalAttachmentOwner;
-  generation: string;
+  remoteAttachments?: <T extends Pick<ExternalAttachmentOwner, 'readExternal' | 'externalPath'>>(owner: T) => T;
   configuration: ExternalAgentConfiguration;
   agentVersion?: string;
   capabilityGeneration: number | null;
@@ -78,18 +84,8 @@ interface Live {
   connection: HarnessConnection;
   events: ReturnType<typeof createHarnessSessionEvents>;
   peer: HarnessTransport;
-  interactions: Map<
-    string,
-    {
-      request: ExternalInteraction;
-      resolve(value: ExternalInteractionResponse): void;
-      cleanup(): void;
-      reject(error: Error): void;
-    }
-  >;
+
 }
-const ended = (turn: ExternalTurn) =>
-  ['completed', 'failed', 'cancelled', 'interrupted'].includes(turn.status);
 const launchKey = (launch: (Pick<ExternalAgentConfiguration, 'command' | 'args'> & {configurationIdentity?:string})) =>
   JSON.stringify([launch.command, launch.args]);
 
@@ -110,8 +106,8 @@ export class ExternalAgentsService {
     const { opening, stopping, running } = this.lifecycle.counts();
     return {
       sessions: this.connections.size,
-      opening: this.connecting.size + opening + this.historyRefreshes.size,
-      running: running + this.childTasks.size,
+      opening: this.connecting.size + opening,
+      running,
       stopping,
       installations: this.installer.activeOperations(),
     };
@@ -120,14 +116,12 @@ export class ExternalAgentsService {
     return this.programs.connectProgramGateway(configuration, launch, signal);
   }
   private readonly connections = new Map<string, Live>();
+  private readonly threadSteering = new Map<string, (input: QueuedInput, signal?: AbortSignal) => Promise<void>>();
   private readonly connecting = new Map<string, Promise<Live>>();
   private readonly terminalObservers = new Map<string, AbortController>();
-  private readonly historyRefreshes = new Map<string, { controller: AbortController; work: Promise<void> }>();
   private readonly connectionControllers = new Map<string, AbortController>();
   private readonly observers = new Map<string, Set<(event: ExternalObservation) => boolean>>();
   private readonly observationEpoch = randomUUID();
-  private readonly structuralRevisions = new Map<string, number>();
-  private readonly projectedItems = new Map<string, Map<string, ExternalItem>>();
   private readonly revisions = new Map<string, number>();
   private readonly detectionGenerations = new Map<string, number>();
   private readonly detections = new Map<string, { configuration: string; result: import('@varin/application-client').ExternalAgentDetection }>();
@@ -137,59 +131,12 @@ export class ExternalAgentsService {
   private readonly cacheWrites = new Set<Promise<void>>();
   private readonly idleTimer: ReturnType<typeof setInterval>;
   private sweeping: Promise<void> | undefined;
-  private sources?: ReturnType<typeof createExternalSourceOwner>;
-  private removeChildrenListener?: () => void;
-  private readonly childTasks = new Map<
-    string,
-    { conversationId: string; controller: AbortController; work: Promise<void>; recheck: boolean }
-  >();
-  private discoveringChildren = false;
-  private childrenDirty = false;
-  private childrenVersion = '';
-  private attachments?: ExternalAttachmentOwner;
-  private readonly inputAdmissions = new Map<string, Set<{ controller: AbortController; work: Promise<unknown> }>>();
-  private readonly attachmentPreparations = new Map<string, { turnId: string; controller: AbortController }>();
-  bindAttachments(owner: ExternalAttachmentOwner) {
-    this.attachments = owner;
-    owner.bindExternalPathCapture?.(async (identity, key, selectedPath, signal) => {
-      const { conversation } = await this.read(identity.id, undefined, signal);
-      if (this.lifecycle.current(identity.id)) throw new ExternalAgentError('conversation_busy', 'The original conversation is busy');
-      if (conversation.executionSource?.resource_owner.kind === 'managed_host') {
-        return this.withLiveUse(conversation.id, async () => {
-          const live = await this.connection(conversation.id);
-          if (!live.capture) throw new Error('Original target capture owner is unavailable');
-          return live.capture(key, selectedPath, signal);
-        });
-      }
-      const retained = await restoreExternalCapture(this.deps.kernel, conversation, key, selectedPath, signal);
-      if (retained) return retained;
-      const source = await this.executionSource(conversation, signal ?? new AbortController().signal);
-      const fallback = source.admittedSource ? undefined : await this.deps.resolveWorkspace(source.executionCwd);
-      let workspace: { workspaceId: string; executionWorkspaceId: string; canonicalRoot: string } = source.admittedSource ?? {
-        workspaceId: fallback!.workspaceId, executionWorkspaceId: fallback!.workspaceId, canonicalRoot: source.executionCwd,
-      };
-      if (path.isAbsolute(selectedPath)) {
-        const relative = path.relative(workspace.canonicalRoot, selectedPath);
-        if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-          const admitted = await this.deps.resolveWorkspace(path.dirname(selectedPath));
-          workspace = { workspaceId: admitted.workspaceId, executionWorkspaceId: admitted.workspaceId, canonicalRoot: admitted.root };
-        }
-      }
-      return captureExternalFile(this.deps.kernel, conversation, key, selectedPath, workspace, signal);
-    });
-  }
-  private maintenance?: () => void;
   private nativeOrganization?: {
     projects(): Promise<ProjectEntry[]>;
     placement(principal: string | null, projectId: string, signal?: AbortSignal): Promise<import('@varin/application-client').ConversationOrganizationPlacement | undefined>;
   };
   bindNativeSessionOrganization(organization: NonNullable<ExternalAgentsService['nativeOrganization']>) {
     this.nativeOrganization = organization;
-  }
-  private cleanupWork: Promise<void> | undefined;
-  private cleanupDirty = false;
-  bindContentMaintenance(request: () => void) {
-    this.maintenance = request;
   }
   constructor(
     private readonly deps: {
@@ -206,6 +153,7 @@ export class ExternalAgentsService {
       removeProgram?: (directory: string) => Promise<void>;
       fileContext?: ReturnType<typeof createKernelProcessService>['fileContext'];
       resolveWorkspace(cwd: string): Promise<{ workspaceId: string; root: string }>;
+      prepareDraftLiveRoot?(workspaceId: string, threadId: string, signal?: AbortSignal): Promise<import('@varin/protocol').LiveRoot>;
       onError?(operationId: string, error: unknown): void;
       /** Host policy defaults, injectable without changing the durable input contract. */
       idle?: { preparedMs?: number; conversationMs?: number; sweepMs?: number };
@@ -227,288 +175,12 @@ export class ExternalAgentsService {
     }, deps.idle?.sweepMs ?? 60_000);
     this.idleTimer.unref();
   }
-  startChildren(sources: ReturnType<typeof createExternalSourceOwner>) {
-    this.sources = sources;
-    this.removeChildrenListener = this.deps.kernel.onAgentRuntimeEvent((event) => {
-      // The native stream carries a durable cursor, not the individual domain event kind.
-      if (event.stream === 'durable') { void this.reconcileChildren(); void this.reconcileArrangements(); }
-    });
-    void this.reconcileChildren();
-    void this.cleanupDeleted().catch((error) => this.deps.onError?.('external-cleanup', error));
-    // Accepted, not-yet-started turns are safe to resume; interrupted deliveries are not replayed.
-    void this.command<string[]>({ action: 'queued_conversations' })
-      .then((queued) => {
-        for (const id of queued) this.advance(id);
-      })
-      .catch(error => this.deps.onError?.('external-queue-recovery', error));
-  }
-  private reconcilingArrangements = false;
-  private arrangementsDirty = false;
-  private async reconcileArrangements() {
-    this.arrangementsDirty = true;
-    if (this.reconcilingArrangements || this.stopping) return;
-    this.reconcilingArrangements = true;
-    try {
-      while (this.arrangementsDirty && !this.stopping) {
-        this.arrangementsDirty = false;
-        const ids = await this.command<string[]>({ action: 'arrangement_pending' });
-        for (const id of ids) this.advance(id);
-      }
-    } catch (error) { this.deps.onError?.('external-arrangements', error); }
-    finally { this.reconcilingArrangements = false; }
-  }
-  async children(activeOnly = false) {
-    return this.command<ExternalChild[]>({ action: 'child_list', activeOnly });
-  }
-  /** Original parent Run owns a delegate even before its external session exists. */
-  async childPrincipal(child: ExternalChild, signal?: AbortSignal): Promise<string | null> {
-    const run = await this.deps.kernel.agentRuntimeRequest<{ principal_id: string | null }, 'runtime.run.inspect'>(
-      'runtime.run.inspect', { runId: child.parent_run_id }, signal);
-    return run.principal_id;
-  }
-  async childPresentation(operationId: string, signal?: AbortSignal) {
-    return this.command({ action: 'child_presentation', operationId }, signal);
-  }
-  private async reconcileChildren() {
-    this.childrenDirty = true;
-    if (this.discoveringChildren || this.stopping || !this.sources) return;
-    this.discoveringChildren = true;
-    try {
-      while (this.childrenDirty && !this.stopping) {
-        this.childrenDirty = false;
-        const children = await this.children(true);
-        const version = JSON.stringify(
-          children.map((c) => [c.operation_id, c.revision, c.state, c.cancel_requested]),
-        );
-        if (version !== this.childrenVersion) {
-          this.childrenVersion = version;
-          this.notify('*');
-        }
-        for (const child of children) {
-          if (child.report && child.resources_released && child.receipt_published) continue;
-          const old = this.childTasks.get(child.operation_id);
-          if (old) {
-            old.recheck = true;
-            if (child.cancel_requested) old.controller.abort(new Error('External delegation cancelled'));
-            continue;
-          }
-          const controller = new AbortController();
-          const task = { conversationId: child.conversation_id, controller, work: Promise.resolve(), recheck: false };
-          this.childTasks.set(child.operation_id, task);
-          task.work = this.advanceChild(child, controller.signal)
-            .catch((error) => {
-              this.deps.onError?.(child.operation_id, error);
-              this.notify(child.conversation_id);
-            })
-            .finally(() => {
-              this.childTasks.delete(child.operation_id);
-              if (task.recheck && !this.stopping) void this.reconcileChildren();
-            });
-        }
-      }
-    } catch (error) {
-      this.deps.onError?.('external-children', error);
-    } finally {
-      this.discoveringChildren = false;
-    }
-  }
-  private async preparePrivateChildSource(child: ExternalChild, signal: AbortSignal) {
-    const id = child.conversation_id, target = child.binding.resource_owner;
-    if (target?.kind === 'managed_host') {
-      if (!this.deps.managed) throw new Error('Managed external Source transport is unavailable');
-      const owner = this.deps.managed();
-      const configured = this.deps.defaultWorkspace
-        ? await this.deps.defaultWorkspace(await this.childPrincipal(child, signal)) : undefined;
-      const root = configured && isDeepStrictEqual(configured.resourceOwner, target) ? configured.path : undefined;
-      const prepare = async () => (await owner.source(target, signal)).externalPrepare({
-        coordinatorHostId: owner.coordinatorHostId, conversationId: id, resourceOwner: target,
-        privateDirectory: true, ...(root ? { path: root } : {}),
-      }, signal);
-      const executionSource = await (owner.withSourceUse ? owner.withSourceUse(target, prepare, signal) : prepare());
-      const cwd = executionSource.live_root?.canonicalRoot;
-      if (!cwd) throw new Error('The target Host did not prepare a private Agent directory');
-      return { cwd, kind: 'private', workspaceId: executionSource.workspace_id,
-        executionWorkspaceId: executionSource.execution_workspace_id, executionSource };
-    }
-    this.requirePlacement();
-    const cwd = path.join(this.deps.directory, 'workspaces', createHash('sha256').update(id).digest('hex'));
-    await mkdir(cwd, { recursive: true });
-    const workspace = await this.deps.resolveWorkspace(cwd);
-    return { cwd, workspaceId: workspace.workspaceId, executionWorkspaceId: workspace.workspaceId, kind: 'private' };
-  }
-  private async advanceChild(child: ExternalChild, signal: AbortSignal) {
-    const id = child.conversation_id;
-    if (child.message_kind === 'inform' && !child.turn_id && !child.cancel_requested) return;
-    if (child.report) {
-      if (!child.resources_released && (child.handoff || child.project_source)) {
-        await this.sources!.release(child, signal);
-        if (!child.turn_id) await this.sources!.remove(child, true);
-      }
-      await this.command({ action: 'child_finish', operationId: child.operation_id, released: true });
-      this.notify(id, true);
-      return;
-    }
-    if (child.turn_id) {
-      const snapshot = await this.read(id);
-      const turn = snapshot.turns.find((t) => t.id === child.turn_id);
-      if (!turn) throw new Error('The original external delegated turn is unavailable');
-      if (turn.settlementPending && !child.cancel_requested) return;
-      if (!ended(turn)) {
-        if (child.cancel_requested) {
-          // A request sharing another execution is not authority to stop it.
-          if (!turn.steering && child.message_kind !== 'inform') await this.stop(id, turn.id);
-        } else if (!(await this.steerChildInput(child, turn, signal))) this.advance(id);
-        return;
-      }
-      // The protocol ended this turn. The external conversation still owns its connection,
-      // directory and retained baseline (including any legitimate background commands).
-      // Release only the original preparation pin, not the conversation's working copy.
-      if ((child.handoff || child.project_source) && !child.resources_released) await this.sources!.release(child, signal);
-      await this.command({ action: 'child_finish', operationId: child.operation_id, released: true });
-      this.notify(id);
-      return;
-    }
-    if (child.message_kind) {
-      // Existing-session messages never create a conversation or own its source.
-      // A cancelled passive input can finish without fabricating a dispatch parent.
-      await this.command({ action: 'child_finish', operationId: child.operation_id, released: true,
-        failure: child.cancel_requested ? 'External message cancelled before input delivery' : 'Original accepted external message turn is unavailable' });
-      this.notify(id);
-      return;
-    }
-    try {
-      if (child.cancel_requested) throw new Error('External delegation cancelled before input delivery');
-      let source = record(child.source);
-      let preparedConfiguration: ExternalAgentConfiguration | undefined;
-      if (!text(source.cwd)) {
-        source = (child.handoff || child.project_source)
-          ? await this.sources!.prepare(child, signal)
-          : await this.preparePrivateChildSource(child, signal);
-        // Retain this original preparation result for failure cleanup as well.
-        child = {...child, source};
-        // Resolve the actual target configuration once, at the same original
-        // preparation boundary as its source. Never reinterpret this on replay.
-        if (!source.executionSource && source.projectSource) {
-          const project = record(source.projectSource);
-          source = {...source, executionSource: {resource_owner:project.resourceOwner,mode:project.mode,
-            workspace_id:project.workspaceId,execution_workspace_id:project.executionWorkspaceId,
-            branch_id:project.branchId??null,revision:project.revision??null,live_root:project.liveRoot??null,
-            ...(project.nativeScope?{native_scope:project.nativeScope}:{})}};
-        }
-        const executionSource = record(source.executionSource);
-        const targetOwner = record(executionSource.resource_owner);
-        if (targetOwner.kind === 'managed_host') {
-          if (!this.deps.managed) throw new Error('Managed external Source transport is unavailable');
-          const owner = this.deps.managed();
-          const client = await owner.source(targetOwner as unknown as Extract<import('@varin/protocol').SourceResourceOwner,{kind:'managed_host'}>, signal);
-          if (this.deps.deployment?.profiles) {
-            const settings = await client.externalSettings({ coordinatorHostId: owner.coordinatorHostId }, signal);
-            this.requireProfile(settings.agents.find(agent => agent.id === child.binding.configuration_id));
-          }
-          const launch = await client.externalBinding({coordinatorHostId: owner.coordinatorHostId,
-            source: executionSource as unknown as import('../kernel/protocol.generated.js').LaunchSource,
-            configurationId: child.binding.configuration_id, harness: child.binding.harness as ExternalAgentConfiguration['harness']}, signal);
-          if (launch.configuration.id !== child.binding.configuration_id || launch.configuration.harness !== child.binding.harness || !launch.configuration.enabled)
-            throw new Error('Original target external Harness configuration changed');
-          preparedConfiguration = launch.configuration;
-          this.requireProfile(preparedConfiguration);
-          source = {...source, executionBinding: {resourceOwner:targetOwner,configurationId:child.binding.configuration_id,
-            harness:child.binding.harness,configurationIdentity:launch.configurationIdentity,profileId:launch.configuration.profileId ?? launch.configuration.id,
-            launch:{command:launch.configuration.command,args:[...launch.configuration.args]}}};
-        }
-        child = await this.command<ExternalChild>({
-          action: 'child_source',
-          operationId: child.operation_id,
-          source,
-        });
-      }
-      const targetOwner = record(record(source).executionSource).resource_owner ?? child.binding.resource_owner;
-      const configuration = preparedConfiguration ?? await this.configuration(child.binding.configuration_id, targetOwner as import('@varin/protocol').SourceResourceOwner | undefined);
-      signal.throwIfAborted();
-      await this.command({
-        action: 'create',
-        key: id,
-        id,
-        configurationId: child.binding.configuration_id,
-        profileId: configuration.profileId ?? configuration.id,
-        harness: child.binding.harness,
-        title: child.name,
-        cwd: source.cwd,
-        workspaceId: source.workspaceId,
-        ...(record(source).executionSource ? {executionSource:record(source).executionSource} : record(source).projectSource ? {executionSource:(()=>{const s=record(record(source).projectSource);return {resource_owner:s.resourceOwner,mode:s.mode,
-          workspace_id:s.workspaceId,execution_workspace_id:s.executionWorkspaceId,branch_id:s.branchId??null,revision:s.revision??null,live_root:s.liveRoot??null,
-          ...(s.nativeScope?{native_scope:s.nativeScope}:{})};})()} : {}),
-        privateWorkspace: source.kind === 'private',
-        parent: {
-          threadId: child.parent_thread_id,
-          branchId: child.parent_branch_id,
-          operationId: child.operation_id,
-        },
-      });
-      let input = await this.command<ExternalInput>({
-        action: 'child_input',
-        operationId: child.operation_id,
-      });
-      // Only a new dispatch takes current target defaults; subsequent send requests
-      // preserve the existing session and their own explicitly admitted overrides.
-      input = { ...configuration.defaults, ...input };
-      signal.throwIfAborted();
-      const turn = await this.command<ExternalTurn>({ action: 'admit', id, key: child.operation_id, input });
-      await this.command({ action: 'child_link', operationId: child.operation_id, turnId: turn.id });
-      this.notify(id, true);
-      this.advance(id);
-    } catch (error) {
-      // Recover a durable admit that raced a link/observation loss before classifying failure.
-      const saved = await this.read(id).catch(() => undefined);
-      const admitted = saved?.turns.find((t) => t.key === child.operation_id);
-      if (admitted) {
-        await this.command({ action: 'child_link', operationId: child.operation_id, turnId: admitted.id });
-        this.advance(id);
-        return;
-      }
-      let cleanup: unknown;
-      if ((child.handoff || child.project_source) && !child.resources_released)
-        try {
-          await this.sources!.release(child, new AbortController().signal);
-        } catch (error) {
-          cleanup = error;
-        }
-      if (!child.turn_id && !child.message_kind && !child.dispatch_operation_id)
-        try {
-          await this.sources!.remove(child, true);
-          const source = record(child.source);
-          if (!saved && source.kind === 'private' && source.executionSource && this.deps.managed) {
-            const selected = source.executionSource as import('../kernel/protocol.generated.js').LaunchSource;
-            if (selected.resource_owner.kind === 'managed_host') {
-              const managed = this.deps.managed();
-              const client = await managed.source(selected.resource_owner);
-              await client.externalRemovePrivateSource({ coordinatorHostId: managed.coordinatorHostId, conversationId: id, source: selected });
-            }
-          }
-        } catch (error) {
-          cleanup = error;
-        }
-      await this.command({
-        action: 'child_finish',
-        operationId: child.operation_id,
-        failure: `${error instanceof Error ? error.message : String(error)}${cleanup ? `; source cleanup pending: ${String(cleanup)}` : ''}`,
-        released: !cleanup,
-      });
-      if (cleanup) throw cleanup;
-      this.notify(id);
-    }
-  }
   private command<T>(command: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    return this.deps.kernel.agentRuntimeRequest<T, 'runtime.external.command'>(
-      'runtime.external.command',
-      { command },
-      signal,
-    );
+    return this.deps.kernel.agentRuntimeRequest<T, 'runtime.external.command'>('runtime.external.command', { command }, signal);
   }
   private notify(id: string, catalog = false, change: ExternalObservationChange = { kind: 'refresh' }) {
     this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1);
     const revision = this.revisions.get(id)!;
-    if (change.kind === 'refresh') this.structuralRevisions.set(id, revision);
     if (catalog && id !== '*') this.revisions.set('*', (this.revisions.get('*') ?? 0) + 1);
     for (const listener of this.observers.get(id) ?? [])
       if (!listener({ ...change, epoch: this.observationEpoch, revision }))
@@ -524,7 +196,6 @@ export class ExternalAgentsService {
     if (!listeners?.delete(listener)) return;
     if (!listeners.size) {
       this.observers.delete(id);
-      this.historyRefreshes.get(id)?.controller.abort();
       this.touchActivity(id);
     }
   }
@@ -532,21 +203,13 @@ export class ExternalAgentsService {
     const live = this.connections.get(id);
     if (live) live.idleSince = this.observers.get(id)?.size ? undefined : Date.now();
   }
-  subscribe(id: string, listener: (event: ExternalObservation) => boolean, conversation?: ExternalConversation): () => void {
+  subscribe(id: string, listener: (event: ExternalObservation) => boolean): () => void {
     const listeners = this.observers.get(id) ?? new Set();
-    const first = !listeners.size;
     this.observers.set(id, listeners);
     listeners.add(listener);
     this.touchActivity(id);
     if (!listener({ kind: 'refresh', epoch: this.observationEpoch, revision: this.revisions.get(id) ?? 0 }))
       this.removeObserver(id, listener);
-    else if (first && conversation) this.refreshObservedHistory(conversation);
-    const sessionId = conversation?.terminalHandoff;
-    if (sessionId && !this.terminalObservers.has(sessionId)) {
-      void this.terminalOwner(conversation, sessionId)
-        .then(owner => this.watchTerminalHandoff(id, sessionId, owner))
-        .catch(error => this.deps.onError?.(id, error));
-    }
     return () => this.removeObserver(id, listener);
   }
   private async claimCapabilities(configuration: ExternalAgentConfiguration) {
@@ -587,9 +250,7 @@ export class ExternalAgentsService {
     // connection alive: automatic reclamation would otherwise destroy the only continuation.
     return Boolean(!live.connection.capabilities.resume || this.stopping || live.closing || live.failure || live.peer.disconnected || live.connection.failure ||
       this.observers.get(id)?.size || this.lifecycle.inUse(id) || this.connecting.has(id) || this.lifecycle.activeTurns(id) || this.lifecycle.current(id) ||
-      this.inputAdmissions.get(id)?.size || this.attachmentPreparations.has(id) ||
-      live.interactions.size || live.connection.backgroundTasks ||
-      [...this.childTasks.values()].some(task => task.conversationId === id));
+      live.connection.backgroundTasks);
   }
   /** Reclamation is a process-owner close, never observer cancellation or binding deletion. */
   private sweepIdle(): Promise<void> {
@@ -599,14 +260,7 @@ export class ExternalAgentsService {
         if (this.idleBlocked(id, live)) { live.idleSince = undefined; continue; }
         live.idleSince ??= Date.now();
         const idleSince = live.idleSince;
-        // Read the durable queue and delegation receipts, not just transient Host tasks.
-        const activity = await this.command<{ hasTurns: boolean; busy: boolean }>({ action: 'connection_activity', id });
-        if (activity.busy) {
-          live.idleSince = undefined;
-          continue;
-        }
-        const timeout = activity.hasTurns ? this.deps.idle?.conversationMs ?? 15 * 60_000
-          : this.deps.idle?.preparedMs ?? 5 * 60_000;
+        const timeout = this.deps.idle?.conversationMs ?? 15 * 60_000;
         // Any observation, input admission, native activity or generation change during those
         // reads defeats this candidate. The reservation below seals new Host admissions.
         if (this.connections.get(id) !== live || this.idleBlocked(id, live) || live.idleSince !== idleSince ||
@@ -624,9 +278,6 @@ export class ExternalAgentsService {
           this.connectionStates.set(id, { status: 'failed', error: error instanceof Error ? error.message : String(error) });
           this.notify(id);
           throw error;
-        }).finally(() => {
-          // Native delegations accepted while close was joining remain durable and may now advance.
-          if (!this.stopping) this.advance(id);
         });
       }
     })().finally(() => { if (this.sweeping === work) this.sweeping = undefined; });
@@ -801,17 +452,6 @@ export class ExternalAgentsService {
       ...(instructions ? { authenticationInstructions: instructions } : {}),
       ...(live ? {capabilities:live.connection.capabilities,capabilitySource:'connection'} : capabilityCache ? {capabilities:capabilityCache.capabilities,capabilitySource:'cache',capabilitiesCheckedAt:capabilityCache.cachedAt} : {capabilitySource:'unknown'}) };
   }
-  list(signal?: AbortSignal) {
-    return this.command<ExternalConversation[]>({ action: 'list' }, signal);
-  }
-  async markRead(id: string, throughCursor: number, signal?: AbortSignal) {
-    const record = await this.command<ExternalConversation>({ action: 'mark_read', id, throughCursor }, signal);
-    this.notify(id, true);
-    return record;
-  }
-  schedule(id: string, input: import('@varin/application-client').ExternalScheduleInput, signal?: AbortSignal) {
-    return this.command<import('@varin/protocol').Followup>({ action: 'schedule', id, ...input }, signal);
-  }
   private nativeReference(namespace: string, configurationId: string, principal: string | null, nativeId: string, cwd?: string) {
     const payload = Buffer.from(JSON.stringify([namespace, configurationId, principal, nativeId, cwd])).toString('base64url');
     return `${payload}.${createHmac('sha256', this.historyReferenceKey).update(payload).digest('base64url')}`;
@@ -852,7 +492,9 @@ export class ExternalAgentsService {
   }
   private async projectNativeSessions(sessions: NativeSessionMetadata[], namespace: string, configurationId: string, principal: string | null, signal?: AbortSignal) {
     if (!sessions.length) return [];
-    const bound = await this.command<Record<string, { conversationId?: string; previouslyDeleted?: true }>>({ action: 'native_bindings', namespace, sessionIds: sessions.map(v => v.nativeId), principalId: principal }, signal);
+    type Bindings = Record<string, { conversationId?: string; previouslyDeleted?: true }>;
+    const requested = { namespace, sessionIds: sessions.map(v => v.nativeId), principalId: principal };
+    const bound = await this.command<Bindings>({ action: 'harness_thread_lookup', ...requested }, signal);
     return sessions.map(({ nativeId, ...session }) => ({
       ...session, reference: this.nativeReference(namespace, configurationId, principal, nativeId, session.cwd),
       ...(Object.hasOwn(bound, nativeId) ? bound[nativeId] : {}),
@@ -893,45 +535,6 @@ export class ExternalAgentsService {
       throw new Error('The original Agent history binding changed');
     return page;
   }
-  private async refreshSavedImages(c: ExternalConversation, turns: ExternalNativeHistoryTurn[], signal?: AbortSignal) {
-    if (!c.nativeNamespace || !c.sessionId) return c.revision;
-    const media = turns.flatMap(turn => {
-      const items = turn.items.filter(item => item.images?.length);
-      return items.length ? [{ ...turn, items }] : [];
-    });
-    if (!media.length) return c.revision;
-    const updated = await this.command<ExternalConversation>({
-      action: 'sync_native_history', id: c.id,
-      nativeHistory: { namespace: c.nativeNamespace, sessionId: c.sessionId, turns: media, mediaOnly: true },
-    }, signal);
-    return updated.revision;
-  }
-  private async refreshEarlierSavedImages(
-    { conversation: c, items, turns }: Pick<ExternalConversationSnapshot, 'conversation' | 'items' | 'turns'>,
-    signal?: AbortSignal,
-  ) {
-    if (c.harness !== 'codex' || !c.nativeNamespace || !c.sessionId) return false;
-    const legacy = new Set(items.filter(item => item.kind === 'user' && !item.images?.length &&
-      /(?:^|\n)\[Image(?:: [^\r\n]+)?\](?=\r?\n|$)/.test(item.text)).map(item => item.turnId));
-    const pending = new Set(turns.flatMap(turn => turn.origin === 'native_history' && turn.nativeId && legacy.has(turn.id) ? [turn.nativeId] : []));
-    if (!pending.size) return false;
-    const seen = new Set<string | undefined>();
-    let cursor: string | undefined, revision = c.revision;
-    try {
-      while (pending.size && !seen.has(cursor)) {
-        seen.add(cursor);
-        const page = await this.readOriginalHistory(c, c.nativeNamespace, c.sessionId, cursor, signal);
-        const matches = page.turns.filter(turn => pending.delete(turn.nativeId));
-        revision = await this.refreshSavedImages({ ...c, revision }, matches, signal);
-        cursor = page.nextCursor;
-        if (!cursor) break;
-      }
-    } catch {
-      signal?.throwIfAborted();
-      // Cached history remains readable when the original Agent or file is gone.
-    }
-    return revision !== c.revision;
-  }
   async nativeHistory(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeHistoryPage> {
     const { session, namespace, turns, nextCursor } = await this.readNativeSelection(input, principal, signal);
     return { turns, nextCursor, session: (await this.projectNativeSessions([session], namespace, input.configurationId, principal, signal))[0]! };
@@ -946,38 +549,35 @@ export class ExternalAgentsService {
       throw new ExternalAgentError('native_rename_unconfirmed', 'Refresh the original Agent session to verify its title', 409);
     return (await this.projectNativeSessions([result.session], namespace, input.configurationId, principal))[0]!;
   }
-  async adoptNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; rejoinDeleted?: true }, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeAdoption> {
+  async importNativeThread(input: ExternalNativeHistorySelection & { reference: string; key: string; rejoinDeleted?: true }, principal: string | null, signal?: AbortSignal) {
     const history = await this.readNativeSelection(input, principal, signal);
-    return this.bindNativeSession(input, history, principal, signal);
-  }
-  private async bindNativeSession(input: ExternalNativeHistorySelection & { key: string; rejoinDeleted?: true }, history: Extract<import('./native-sessions.js').NativeSessionResult, { action: 'read' }>, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeAdoption> {
-    const { session, turns, namespace, nextCursor } = history;
+    const { session, namespace } = history;
+    if (session.state === 'active' || session.canResume === false)
+      throw new ExternalAgentError('native_session_unavailable', 'Stop the original Agent and choose a session it can resume', 409);
     const config = await this.configuration(input.configurationId, input.resourceOwner);
-    requireNativeSessionReader(config);
-    const id = `external:${createHash('sha256').update(JSON.stringify(['adopt', principal, input.key])).digest('hex')}`;
-    const [existing] = await this.projectNativeSessions([session], namespace, config.id, principal, signal);
-    if (existing?.conversationId) {
-      const saved = await this.inspect(existing.conversationId, signal);
-      const revision = await this.refreshSavedImages(saved, turns, signal);
-      if (revision !== saved.revision) this.notify(saved.id);
-      return { ...saved, revision, adoptionStatus: existing.conversationId === id ? 'added' : 'existing' };
-    }
-    if (session.canResume === false)
-      throw new ExternalAgentError('resume_unsupported', 'This Agent lists its saved sessions but does not allow continuing them', 409);
-    if (session.state === 'active') throw new ExternalAgentError('native_session_busy', 'Stop the original Agent execution before continuing this session', 409);
-    const placement = await this.prepareNativeSessionSource(id, session.cwd, input.resourceOwner, signal);
+    const harness = requireNativeSessionReader(config);
+    const digest = createHash('sha256').update(JSON.stringify(['harness-thread', principal, input.key])).digest('hex');
+    const threadId = 'thread:' + digest;
+    const branchId = 'branch:' + digest;
+    const placement = await this.prepareNativeSessionSource(threadId, session.cwd, input.resourceOwner, signal);
+    const source = 'executionSource' in placement ? placement.executionSource
+      : placement.nativeWorkspace as HarnessThreadBinding['source'] ?? null;
+    const binding: HarnessThreadBinding = {
+      configurationId: config.id, profileId: config.profileId ?? config.id, harness, cwd: session.cwd, source,
+      session: { namespace, sessionId: session.nativeId }, capabilities: null,
+    };
+    const turns = await prepareHarnessImport(binding, history,
+      cursor => this.readNativeSelection({ ...input, cursor }, principal, signal), signal);
     const project = this.nativeOrganization && nativeSessionProject(await this.nativeOrganization.projects(), session.cwd, input.resourceOwner);
     const organization = project && await this.nativeOrganization?.placement(principal, project.id, signal);
-    const result = await this.command<ExternalConversation>({
-      action: 'create', key: `adopt:${input.key}`, id, configurationId: config.id, profileId: config.profileId ?? config.id,
-      harness: config.harness, cwd: session.cwd, ...placement, title: session.title, principalId: principal,
-      ...(organization ? { organization } : {}), ...(input.rejoinDeleted ? { rejoinDeleted: true } : {}),
-      nativeHistory: { namespace, sessionId: session.nativeId, turns, nextCursor },
+    const imported = await this.command<{ threadId: string; branchId: string; head: string | null; created: boolean }>({
+      action: 'harness_thread_import', input: { threadId, branchId, principalId: principal, title: session.title, binding, turns,
+        ...(organization ? { organization } : {}),
+        ...(input.rejoinDeleted ? { rejoinDeleted: true } : {}) },
     }, signal);
-    this.notify(result.id, true);
-    return { ...result, adoptionStatus: result.id === id ? 'added' : 'existing' };
+    return { ...imported, title: session.title };
   }
-  async forkNativeSession(input: ExternalNativeHistorySelection & { key: string; reference: string; checkpoint?: string }, principal: string | null, signal?: AbortSignal) {
+  private async forkNativeSnapshot(input: ExternalNativeHistorySelection & { key: string; reference: string; checkpoint?: string }, principal: string | null, signal?: AbortSignal) {
     const selected = this.resolveNativeReference(input.reference, input.configurationId, principal);
     const config = await this.configuration(input.configurationId, input.resourceOwner);
     const harness = requireNativeSessionReader(config);
@@ -1019,26 +619,12 @@ export class ExternalAgentsService {
     ) }, signal);
     if (history.action !== 'read' || history.namespace !== selected.namespace || history.session.nativeId !== nativeId)
       throw new Error('The copied history belongs to another binding');
-    return this.bindNativeSession({ ...input, key: `fork:${key}` }, history, principal, signal);
+    return { history, key: `fork:${key}` };
   }
-  async forkConversation(id: string, turnId: string, key: string, principal: string | null, signal?: AbortSignal) {
-    const c = await this.inspect(id, signal);
-    const turn = await this.inspectTurn(id, turnId);
-    const checkpoint = turn?.forkCheckpoint ?? (c.harness === 'codex' ? turn?.nativeId : undefined);
-    if (!c.nativeNamespace || !c.sessionId || !turn || !checkpoint ||
-        !['completed', 'failed', 'cancelled'].includes(turn.status) || turn.consumedByTurnId || turn.steering)
-      throw new ExternalAgentError('native_checkpoint_unavailable', 'The selected reply has no original Agent checkpoint', 409);
-    return this.forkNativeSession({
-      key, checkpoint, configurationId: c.configurationId,
-      reference: this.nativeReference(c.nativeNamespace, c.configurationId, principal, c.sessionId, c.cwd),
-      ...(c.executionSource ? { resourceOwner: c.executionSource.resource_owner } : {}),
-    }, principal, signal);
-  }
-  async compact(id: string, key: string, signal?: AbortSignal) {
-    const receipt = await this.command<ExternalTurn>({ action: 'admit_compaction', id, key }, signal);
-    this.notify(id, true);
-    this.advance(id);
-    return receipt;
+  async forkNativeThread(input: ExternalNativeHistorySelection & { key: string; reference: string; checkpoint?: string }, principal: string | null, signal?: AbortSignal) {
+    const { history, key } = await this.forkNativeSnapshot(input, principal, signal);
+    const reference = this.nativeReference(history.namespace, input.configurationId, principal, history.session.nativeId, history.session.cwd);
+    return this.importNativeThread({ ...input, key, reference }, principal, signal);
   }
   async nativeTerminalLaunch(session: NativeTerminalSession, hostId: string) {
     return this.programs.terminalLaunch(await this.configuration(session.configurationId), session, hostId);
@@ -1101,126 +687,85 @@ export class ExternalAgentsService {
       },
     };
   }
-  private async releaseTerminalHandoff(id: string, sessionId: string) {
-    await this.command({ action: 'end_terminal_handoff', id, sessionId });
-    this.notify(id, true);
-    this.advance(id);
-    if (this.observers.get(id)?.size) void this.inspect(id).then(conversation => {
-      if (this.observers.get(id)?.size) this.refreshObservedHistory(conversation);
-    }).catch(error => this.deps.onError?.(id, error));
-  }
-  private watchTerminalHandoff(id: string, sessionId: string, owner: ExternalTerminalOwner) {
+  private watchTerminalHandoff(id: string, sessionId: string, owner: ExternalTerminalOwner, release: () => Promise<void>) {
     if (this.terminalObservers.has(sessionId) || this.stopping) return;
     const controller = new AbortController();
     this.terminalObservers.set(sessionId, controller);
     void owner.waitForExit(controller.signal).then(async stopped => {
-      if (stopped && !controller.signal.aborted) await this.releaseTerminalHandoff(id, sessionId);
+      if (stopped && !controller.signal.aborted) await release();
     }).catch(error => {
       if (!controller.signal.aborted) this.deps.onError?.(id, error);
     }).finally(() => this.terminalObservers.delete(sessionId));
   }
-  private async checkTerminalHandoff(conversation: ExternalConversation, sessionId: string, signal?: AbortSignal) {
-    const owner = await this.terminalOwner(conversation, sessionId, signal);
-    const terminal = await owner.inspect(signal);
-    if (terminal?.status === 'exited' && await owner.waitForExit(signal)) {
-      await this.releaseTerminalHandoff(conversation.id, sessionId);
-      return;
-    }
-    if (terminal?.status === 'running') {
-      this.watchTerminalHandoff(conversation.id, sessionId, owner);
-      throw new ExternalAgentError('session_in_terminal', 'This session is open in a terminal. Exit the CLI to continue here.', 409);
-    }
-    throw new ExternalAgentError('terminal_handoff_unconfirmed', 'The original terminal exit is unconfirmed', 409);
-  }
-  async openNativeTerminal(id: string, key: string, mode: 'resume' | 'copy', principal: string | null, signal?: AbortSignal) {
-    const original = await this.inspect(id, signal);
-    if (!original.sessionId || !original.nativeNamespace ||
-        (original.harness !== 'codex' && original.harness !== 'claude'))
+  async openThreadTerminal(identity: import('@varin/application-client').ThreadIdentity, key: string, mode: 'resume' | 'copy', principal: string | null, signal?: AbortSignal) {
+    const readBinding = (threadId: string) => this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId }, signal);
+    const original = await readBinding(identity.threadId);
+    if (!original?.session || (original.harness !== 'codex' && original.harness !== 'claude'))
       throw new ExternalAgentError('terminal_handoff_unavailable', 'This Agent session has no supported terminal handoff', 409);
-    const resourceOwner = original.executionSource?.resource_owner;
-    const target = mode === 'resume' ? original : await this.forkNativeSession({
-      key: `terminal:${key}`, configurationId: original.configurationId,
-      reference: this.nativeReference(original.nativeNamespace, original.configurationId, principal, original.sessionId, original.cwd),
-      ...(resourceOwner ? { resourceOwner } : {}),
-    }, principal, signal);
-    if (!target.sessionId || !target.nativeNamespace || target.harness !== original.harness)
-      throw new Error('The terminal session belongs to another Agent configuration');
-    const sessionId = `external-terminal:${createHash('sha256').update(JSON.stringify([target.id, key])).digest('hex')}`;
-    const owner = await this.terminalOwner(target, sessionId, signal);
-    const result = (cwd: string) => ({ id: target.id, sessionId: owner.reference, cwd });
+    const selection = (binding: HarnessThreadBinding) => ({ configurationId: binding.configurationId,
+      ...(binding.source ? { resourceOwner: binding.source.resource_owner } : {}),
+      reference: this.nativeReference(binding.session!.namespace, binding.configurationId, principal, binding.session!.sessionId, binding.cwd),
+    });
+    const target = mode === 'copy' ? await this.forkNativeThread({ ...selection(original), key: `terminal:${key}` }, principal, signal) : identity;
+    const binding = target.threadId === identity.threadId ? original : await readBinding(target.threadId);
+    if (!binding?.session || (binding.harness !== 'codex' && binding.harness !== 'claude'))
+      throw new ExternalAgentError('terminal_handoff_unavailable', 'The copied session has no supported terminal handoff', 409);
+    const id = target.threadId;
+    const sessionId = binding.terminalSessionId ?? `external-terminal:${createHash('sha256').update(JSON.stringify([id, key])).digest('hex')}`;
+    const owner = await this.terminalOwner({ ...boundConversation(id, binding), principalId: principal }, sessionId, signal);
+    const release = () => this.command<void>({ action: 'harness_thread_terminal_release', threadId: id, sessionId });
+    const settle = () => this.settleThreadTerminal(id, binding, sessionId, principal);
+    const result = (cwd: string) => ({ threadId: id, branchId: target.branchId, cwd, sessionId: owner.reference });
     const previous = await owner.inspect(signal);
-    if (previous?.status === 'exited') {
-      await this.checkTerminalHandoff(target, sessionId, signal);
+    if (previous?.status === 'exited' && await owner.waitForExit(signal)) {
+      if (binding.terminalSessionId === sessionId) await settle();
       return result(previous.cwd);
     }
-    const started = await this.command<{ began: boolean }>({ action: 'begin_terminal_handoff', id: target.id, sessionId }, signal);
-    if (!started.began) {
+    const claimed = await this.command<boolean>({ action: 'harness_thread_terminal_claim', threadId: id, sessionId }, signal);
+    if (!claimed) {
       if (previous?.status === 'running') {
-        this.watchTerminalHandoff(target.id, sessionId, owner);
+        this.watchTerminalHandoff(id, sessionId, owner, settle);
         return result(previous.cwd);
       }
-      throw new ExternalAgentError('terminal_handoff_unconfirmed', 'The original terminal launch is still being checked', 409);
+      throw new ExternalAgentError('terminal_handoff_unconfirmed', 'The original terminal launch has not been confirmed', 409);
     }
-    this.notify(target.id, true);
     try {
-      await this.disconnect(target.id);
+      await this.lifecycle.transition(id, 'disconnect', async () => {
+        const live = this.connections.get(id);
+        if (!live) return;
+        live.closing = true;
+        await live.connection.close();
+        for (const dispose of live.dispose) dispose();
+        if (this.connections.get(id) === live) this.connections.delete(id);
+      });
     } catch (error) {
-      await this.releaseTerminalHandoff(target.id, sessionId);
+      await release();
       throw error;
     }
     try {
-      const cwd = await owner.launch({ configurationId: target.configurationId, harness: target.harness,
-        nativeId: target.sessionId, namespace: target.nativeNamespace });
-      this.watchTerminalHandoff(target.id, sessionId, owner);
+      const cwd = await owner.launch({ configurationId: binding.configurationId, harness: binding.harness,
+        nativeId: binding.session.sessionId, namespace: binding.session.namespace });
+      this.watchTerminalHandoff(id, sessionId, owner, settle);
       return result(cwd);
     } catch (error) {
-      if (error instanceof ExternalAgentError && error.code === 'terminal_not_started')
-        await this.releaseTerminalHandoff(target.id, sessionId);
-      else this.watchTerminalHandoff(target.id, sessionId, owner);
+      if (error instanceof ExternalAgentError && error.code === 'terminal_not_started') await release();
+      else this.watchTerminalHandoff(id, sessionId, owner, settle);
       throw error;
     }
   }
-  async sessionGoal(id: string, request: import('@varin/application-client').ExternalSessionGoalCommand, signal?: AbortSignal) {
-    return this.withLiveUse(id, async () => {
-      const conversation = await this.inspect(id, signal);
-      if (conversation.harness !== 'codex' || !conversation.sessionId || conversation.deleted)
-        throw new ExternalAgentError('native_goal_unsupported', 'Open a Codex session before managing its goal', 409);
-      const session = conversation.sessionId;
-      const live = await this.connection(id);
-      if (live.connection.sessionId !== session) throw new Error('The original session identity changed');
-      if (request.action === 'get') return codexGoal(live.peer, session, request, signal);
-      const intent = { conversationId: id, session, action: request.action, ...(request.action === 'set' ?
-        { objectiveHash: createHash('sha256').update(request.objective).digest('hex'), tokenBudget: request.tokenBudget } : {}) };
-      const key = createHash('sha256').update(JSON.stringify(['goal', id, request.key])).digest('hex');
-      type Goal = import('@varin/application-client').ExternalSessionGoal;
-      type Receipt = { state: 'begin' | 'dispatched' } | { state: 'confirmed'; goal: Goal | null } |
-        { state: 'rejected'; message: string };
-      const current = await this.command<Receipt>({ action: 'begin_native_operation', key, intent }, signal);
-      const finish = async (receipt: Exclude<Receipt, { state: 'begin' | 'dispatched' }>) =>
-        this.command({ action: 'finish_native_operation', key, intent, receipt: { conversationId: id, ...receipt } });
-      if (current.state === 'confirmed') return current.goal;
-      if (current.state === 'rejected') throw new ExternalAgentError('native_goal_unsupported', current.message, 409);
-      const matches = (goal: Goal | null) => request.action === 'clear' ? goal === null
-        : goal?.objective === request.objective && (request.tokenBudget === undefined || (goal.tokenBudget ?? null) === request.tokenBudget);
-      if (current.state === 'dispatched') {
-        const goal = await codexGoal(live.peer, session, { action: 'get' }, signal);
-        if (!matches(goal)) throw new ExternalAgentError('native_goal_unconfirmed', 'The original goal change is unconfirmed. Check the current goal before changing it again.', 409);
-        await finish({ state: 'confirmed', goal });
-        return goal;
-      }
-      try {
-        const goal = await codexGoal(live.peer, session, request);
-        if (!matches(goal)) throw new Error('Codex returned a different goal state');
-        await finish({ state: 'confirmed', goal });
-        return goal;
-      } catch (error) {
-        if (error instanceof ExternalAgentError && error.code === 'native_goal_unsupported')
-          await finish({ state: 'rejected', message: error.message });
-        throw error;
-      }
-    });
+  private async settleThreadTerminal(threadId: string, binding: HarnessThreadBinding, terminalId: string, principalId: string | null) {
+    if (!binding.session) throw new Error('Native session binding is unavailable');
+    await this.importNativeThread({ configurationId: binding.configurationId,
+      ...(binding.source ? { resourceOwner: binding.source.resource_owner } : {}),
+      reference: this.nativeReference(binding.session.namespace, binding.configurationId, principalId, binding.session.sessionId, binding.cwd),
+      key: `terminal-history:${terminalId}`,
+    }, principalId);
+    await this.command({ action: 'harness_thread_terminal_release', threadId, sessionId: terminalId });
   }
-  private async prepareNativeSessionSource(id: string, cwd: string, resourceOwner?: SourceResourceOwner, signal?: AbortSignal) {
+
+  private async prepareNativeSessionSource(id: string, cwd: string, resourceOwner?: SourceResourceOwner, signal?: AbortSignal): Promise<{
+    workspaceId: string; nativeWorkspace?: import('@varin/protocol').LaunchSource; executionSource?: import('@varin/protocol').LaunchSource;
+  }> {
     if (resourceOwner?.kind === 'managed_host' && this.deps.managed) {
       const owner = this.deps.managed();
       const prepare = async () => {
@@ -1239,181 +784,11 @@ export class ExternalAgentsService {
   async defaultResourceOwner(principal: string | null): Promise<SourceResourceOwner | undefined> {
     return (await this.deps.defaultWorkspace?.(principal))?.resourceOwner;
   }
-  async create(input: { key: string; configurationId: string; source?: {resourceOwner:import("@varin/protocol").SourceResourceOwner;path:string;expectedWorkspaceId?:string}; cwd?: string; title?: string; organization?: import('@varin/application-client').ConversationOrganizationPlacement }, principalId?: string | null) {
-    const accepted=await this.command<ExternalConversation|null>({action:'create_receipt',key:input.key,configurationId:input.configurationId,
-      ...(input.cwd===undefined?{}:{cwd:input.cwd}),...(input.title===undefined?{}:{title:input.title}),
-      ...(input.source===undefined?{}:{source:input.source}),...(input.organization===undefined?{}:{organization:input.organization}),
-      ...(principalId===undefined?{}:{principalId})});
-    if(accepted)return accepted;
-    const id = `external:${createHash('sha256').update(principalId == null ? input.key : `${principalId}\0${input.key}`).digest('hex')}`;
-    const privateWorkspace = !input.source && input.cwd === undefined
-      ? await this.deps.defaultWorkspace?.(principalId ?? null) : undefined;
-    const requested = input.source ?? privateWorkspace;
-    if (requested?.resourceOwner.kind === 'managed_host') {
-      if (!this.deps.managed) throw new Error('Managed external Source transport is unavailable');
-      const owner = this.deps.managed(), resourceOwner = requested.resourceOwner;
-      const create = async () => {
-        const client = await owner.source(resourceOwner);
-        const settings = await client.externalSettings({ coordinatorHostId: owner.coordinatorHostId });
-        const selected = this.requireProfile(settings.agents.find(agent => agent.id === input.configurationId));
-        if (!selected.enabled) throw new ExternalAgentError('agent_disabled', 'Enable this external Agent before starting a conversation');
-        const source = await client.externalPrepare({ coordinatorHostId: owner.coordinatorHostId, conversationId: id,
-          path: requested.path, resourceOwner, ...(input.source?.expectedWorkspaceId ? { expectedWorkspaceId: input.source.expectedWorkspaceId } : {}),
-          ...(privateWorkspace ? { privateDirectory: true } : {}) });
-        const target = await client.externalBinding({ coordinatorHostId: owner.coordinatorHostId, source, configurationId: input.configurationId, harness: selected.harness });
-        this.requireProfile(target.configuration);
-        const cwd = privateWorkspace ? source.live_root?.canonicalRoot : requested.path;
-        if (!cwd) throw new Error('The original external private directory is unavailable');
-        const result = await this.command<ExternalConversation>({ action: 'create', key: input.key, id, configurationId: input.configurationId,
-          harness: target.configuration.harness, profileId: target.configuration.profileId ?? target.configuration.id,
-          cwd, workspaceId: source.workspace_id, executionSource: source, title: input.title || target.configuration.name,
-          ...(privateWorkspace ? { privateWorkspace: true } : {}), ...(input.organization ? { organization: input.organization } : {}),
-          ...(principalId === undefined ? {} : { principalId }) });
-        this.notify(id, true);
-        return result;
-      };
-      return owner.withSourceUse ? owner.withSourceUse(resourceOwner, create) : create();
-    }
-    const config = await this.configuration(input.configurationId);
-    if (!config.enabled) throw new ExternalAgentError('agent_disabled','Enable this external Agent before starting a conversation');
-    let cwd = input.source?.path ?? input.cwd;
-    if (!cwd) {
-      cwd = path.join(this.deps.directory, 'workspaces', id.slice(9));
-      await mkdir(cwd, { recursive: true });
-    }
-    if (!path.isAbsolute(cwd))
-      throw new ExternalAgentError('invalid_directory', 'Choose an absolute working directory');
-    const source = await this.deps.resolveWorkspace(cwd);
-    const native=await this.deps.kernel.nativeWorkspaces?.resolvePath(cwd);
-    const result = await this.command<ExternalConversation>({
-      action: 'create',
-      key:input.key,...(input.organization?{organization:input.organization}:{}),
-      ...(principalId === undefined ? {} : { principalId }),
-      id,
-      configurationId: config.id,
-      profileId: config.profileId ?? config.id,
-      harness: config.harness,
-      cwd,
-      workspaceId: source.workspaceId,
-      ...(native?{nativeWorkspace:{...native.reference,resource_owner:{kind:'local'},mode:'native_workspace',revision:null,live_root:null}}:{}),
-      privateWorkspace: !input.cwd && !input.source,
-      title: input.title || config.name,
-    });
-    this.notify(id, true);
-    return result;
-  }
-  async read(id: string, before?: number, signal?: AbortSignal): Promise<ExternalConversationSnapshot> {
-    let value: Omit<
-      ExternalConversationSnapshot,
-      'connected' | 'interactions' | 'observationEpoch' | 'observationRevision' | 'contextUsage' | 'contextUsageSource' | 'nativeActivity'
-    > & { lastContextUsage?: ExternalContextUsage };
-    const seenCursors = new Set<string>();
-    for (;;) {
-      const revision = this.structuralRevisions.get(id) ?? 0;
-      value = await this.command({ action: 'read', id, ...(before === undefined ? {} : { before }) }, signal);
-      if (revision !== (this.structuralRevisions.get(id) ?? 0)) continue;
-      const c = value.conversation;
-      const cursor = c.nativeHistoryBefore;
-      if (before === undefined || value.items.length || !cursor || !c.nativeNamespace || !c.sessionId) break;
-      if (seenCursors.has(cursor)) throw new Error('The native session repeated its history cursor');
-      seenCursors.add(cursor);
-      const page = await this.readOriginalHistory(c, c.nativeNamespace, c.sessionId, cursor, signal);
-      await this.command({ action: 'sync_native_history', id, nativeHistory: {
-        namespace: page.namespace, sessionId: c.sessionId, turns: page.turns, before: cursor, nextCursor: page.nextCursor,
-      } }, signal);
-      this.notify(id);
-    }
-    if (before !== undefined && !seenCursors.size && await this.refreshEarlierSavedImages(value, signal)) {
-      value = await this.command({ action: 'read', id, before }, signal);
-    }
-    const live = this.connections.get(id);
-    const items = new Map(value.items.map((v) => [v.id, v]));
-    if (before === undefined)
-      for (const item of this.projectedItems.get(id)?.values() ?? []) items.set(item.id, item);
-    const connected = Boolean(live && !live.closing && !live.failure && !live.peer.disconnected && !live.connection.failure);
-    const cached = connected || value.conversation.executionSource?.resource_owner.kind === 'managed_host' ? undefined : (await this.settings(signal)).capabilityCache?.[value.conversation.configurationId];
-    const state = this.connectionStates.get(id);
-    const { lastContextUsage, ...snapshot } = value;
-    const liveContextUsage = connected ? live!.connection.contextUsage : undefined;
-    const contextUsage = liveContextUsage ?? lastContextUsage;
-    return {
-      ...snapshot,
-      observationEpoch: this.observationEpoch,
-      observationRevision: this.revisions.get(id) ?? 0,
-      items: [...items.values()],
-      connected,
-      capabilities: connected ? live!.connection.capabilities : cached?.capabilities,
-      ...(connected || cached ? { capabilitiesSource: connected ? 'live' as const : 'cached' as const } : {}),
-      connection: connected ? { status: 'connected' } : state?.status === 'connected' ? { status: 'disconnected' } : state ?? { status: 'disconnected' },
-      ...(contextUsage ? { contextUsage, ...(!liveContextUsage ? { contextUsageSource: 'recorded' as const } : {}) } : {}),
-      ...(connected && live!.connection.nativeActivity?.length ? { nativeActivity: live!.connection.nativeActivity } : {}),
-      interactions: [...(live?.interactions.values() ?? [])].map((v) => v.request),
-    };
-  }
-  async connect(id: string) {
-    return this.withLiveUse(id, async () => {
-      const previous = this.connections.get(id);
-      const live = await this.connection(id);
-      if (previous === live && live.connection.capabilities.modelsError && live.connection.capabilities.modelsRefresh) {
-        await live.connection.refreshCapabilities?.();
-        await this.cacheCapabilities(live);
-      }
-      this.notify(id, true);
-      return live.connection.capabilities;
-    });
-  }
-  disconnect(id: string): Promise<void> {
-    const pending = this.lifecycle.current(id);
-    if (pending?.kind === 'disconnect') return pending.done.then(() => undefined);
-    if (pending || this.stopping) return Promise.reject(new ExternalAgentError('conversation_busy', 'This conversation is closing or authenticating'));
-    return this.lifecycle.transition(id, 'disconnect', async () => {
-      const snapshot = await this.read(id);
-      if (this.lifecycle.inUse(id)) throw new ExternalAgentError('conversation_busy', 'Wait for the active external connection operation before disconnecting');
-      if (snapshot.conversation.activeTurn || snapshot.turns.some((turn) => !ended(turn)) || this.inputAdmissions.get(id)?.size)
-        throw new ExternalAgentError('turn_active', 'Stop active or queued turns before disconnecting');
-      this.connectionControllers.get(id)?.abort(new ExternalAgentError('connection_cancelled', 'External connection preparation cancelled'));
-      await this.connecting.get(id)?.catch(() => {});
-      const live = this.connections.get(id);
-      if (live) {
-        if (snapshot.conversation.terminalHandoff && live.connection.backgroundTasks)
-          throw new ExternalAgentError('turn_active', 'Wait for the Agent’s background work before moving this session to a terminal', 409);
-        this.cancelInteractions(live);
-        live.closing = true;
-        await live.connection.close();
-        for (const dispose of live.dispose) dispose();
-        if (this.connections.get(id) === live) this.connections.delete(id);
-      }
-      if(this.deps.managed)await closeManagedExternalTransport(this.deps.managed(),snapshot.conversation,input=>this.command(input));
-      this.connectionStates.set(id, { status: 'disconnected' });
-      this.notify(id);
-    });
-  }
-  async continueConversation(id: string) {
-    await this.withLiveUse(id, async () => {
-      const live = await this.connection(id);
-      await this.command({ action: 'reconnected', id, sessionId: live.connection.sessionId });
-      this.advance(id);
-      this.notify(id, true);
-    });
-  }
-  async authenticate(id: string, methodId: string) {
-    if (this.lifecycle.current(id) || this.lifecycle.inUse(id) || this.lifecycle.activeTurns(id) || this.stopping)
-      throw new ExternalAgentError('conversation_busy', 'Wait for active conversation work before authenticating');
-    return this.lifecycle.transition(id, 'authenticate', async () => {
-      const snapshot = await this.read(id);
-      if (snapshot.conversation.activeTurn || snapshot.turns.some((turn) => turn.status === 'queued'))
-        throw new ExternalAgentError('turn_active', 'Stop active or queued turns before authenticating');
-      if (snapshot.conversation.harness !== 'acp')
-        throw new ExternalAgentError('authentication_unsupported', 'Use this harness’s own sign-in command');
-      const live = await this.connection(id, undefined, methodId);
-      this.notify(id, true);
-      return live.connection.capabilities;
-    }).finally(() => this.advance(id));
-  }
   private async connection(
     id: string,
-    launch?: (Pick<ExternalAgentConfiguration, 'command' | 'args'> & {configurationIdentity?:string}),
-    authMethodId?: string,
+    launch: (Pick<ExternalAgentConfiguration, 'command' | 'args'> & {configurationIdentity?:string}) | undefined,
+    authMethodId: string | undefined,
+    thread: ThreadConnection,
   ): Promise<Live> {
     const pendingTransition = this.lifecycle.current(id);
     if (pendingTransition?.kind === 'reclaim') await pendingTransition.done;
@@ -1423,9 +798,8 @@ export class ExternalAgentsService {
     const pending = this.connecting.get(id);
     if (pending) {
       await pending;
-      return this.connection(id, launch, authMethodId);
+      return this.connection(id, launch, authMethodId, thread);
     }
-    this.historyRefreshes.get(id)?.controller.abort();
     const controller = new AbortController();
     this.connectionControllers.set(id, controller);
     const opening = Promise.resolve()
@@ -1441,7 +815,7 @@ export class ExternalAgentsService {
           if (this.connections.get(id) === live) this.connections.delete(id);
         }
         controller.signal.throwIfAborted();
-        return this.open(id, controller.signal, launch, authMethodId);
+        return this.open(id, controller.signal, launch, authMethodId, thread);
       })
       .catch(error => {
         this.connectionStates.set(id, {
@@ -1474,47 +848,38 @@ export class ExternalAgentsService {
     let admittedSource:
       { workspaceId: string; executionWorkspaceId: string; canonicalRoot: string } | undefined;
     let executionCwd=c.cwd;
-    if (c.parent && this.sources && this.deps.spawnAdmitted) {
-      const child = (await this.children()).find(
-        (child) => child.operation_id === c.parent!.operationId && child.conversation_id === c.id,
-      );
-      if (!child) throw new Error('The original external delegation is unavailable');
-      const source = (child.handoff || child.project_source)
-        ? await this.sources.prepare(child, signal)
-        : { ...(await this.deps.resolveWorkspace(c.cwd)), cwd: c.cwd };
-      if (source.cwd !== c.cwd && record(record(source).nativeSource).mode!=='native_workspace') throw new Error('The external conversation source changed');
-      executionCwd=source.cwd;
-      admittedSource = {
-        workspaceId: source.workspaceId,
-        executionWorkspaceId: text(record(source).executionWorkspaceId) || source.workspaceId,
-        canonicalRoot: source.cwd,
-      };
-    } else if(c.nativeWorkspace){
-      const owner=this.deps.kernel.nativeWorkspaces;if(!owner||!this.deps.spawnAdmitted)throw new Error('Native external workspace admission is unavailable');
-      const entry=await owner.open(c.nativeWorkspace,signal),view=await owner.acquire(c.nativeWorkspace,entry.grant,signal);
-      executionCwd=view.path;admittedSource={workspaceId:c.nativeWorkspace.workspace_id,executionWorkspaceId:c.nativeWorkspace.execution_workspace_id,canonicalRoot:view.path};
-    }else await this.deps.resolveWorkspace(c.cwd);
+    const source = c.executionSource;
+    const native = c.nativeWorkspace ?? (source?.mode === 'native_workspace' && source.resource_owner.kind === 'local' ? source : undefined);
+    if (!native) {
+      await this.deps.resolveWorkspace(c.cwd);
+      return { executionCwd, admittedSource };
+    }
+    const owner=this.deps.kernel.nativeWorkspaces;if(!owner||!this.deps.spawnAdmitted)throw new Error('Native external workspace admission is unavailable');
+    const entry=await owner.open(native,signal),view=await owner.acquire(native,entry.grant,signal);
+    executionCwd=view.path;admittedSource={workspaceId:native.workspace_id,executionWorkspaceId:native.execution_workspace_id,canonicalRoot:view.path};
     return { executionCwd, admittedSource };
   }
   private async open(
     id: string,
     signal: AbortSignal,
-    frozenLaunch?: (Pick<ExternalAgentConfiguration, 'command' | 'args'> & {configurationIdentity?:string}),
-    authMethodId?: string,
+    frozenLaunch: (Pick<ExternalAgentConfiguration, 'command' | 'args'> & {configurationIdentity?:string}) | undefined,
+    authMethodId: string | undefined,
+    thread: ThreadConnection,
   ): Promise<Live> {
     if (this.stopping) throw new Error('External Agent service is stopping');
-    const { conversation: c } = await this.read(id);
-    if (c.terminalHandoff) await this.checkTerminalHandoff(c, c.terminalHandoff, signal);
+    const c = thread.conversation;
     const prepared = await (async () => {
       if (c.executionSource?.resource_owner.kind === 'managed_host') {
         if (!this.deps.managed) throw new Error('Managed external Source transport is unavailable');
         if (this.deps.deployment?.profiles) await this.configuration(c.configurationId, c.executionSource.resource_owner);
-        const remote = await openManagedExternalTransport(this.deps.managed(),c,input=>this.command(input),error=>this.deps.onError?.(id,error),signal, undefined,
+        const remote = await openManagedExternalTransport(this.deps.managed(),c,input=>this.command({ ...input, action: `harness_thread_${input.action}` }),error=>this.deps.onError?.(id,error),signal, frozenLaunch,
           this.deps.deployment?.profiles ? configuration => { this.requireProfile(configuration); } : undefined);
         return {config:remote.launch.configuration, capabilityGeneration:null, launch:remote.launch, namespace:remote.launch.nativeNamespace,
-          version:remote.launch.version,child:remote.child,executionCwd:remote.executionCwd,start:remote.start,close:remote.close,capture:remote.capture,files:remote.files,attachments:this.attachments ? remote.attachmentOwner(this.attachments) : undefined};
+          version:remote.launch.version,child:remote.child,executionCwd:remote.executionCwd,start:remote.start,close:remote.close,files:remote.files,remoteAttachments:remote.attachmentOwner};
       }
       const config = await this.configuration(c.configurationId);
+    if (frozenLaunch && !isDeepStrictEqual({ command: config.command, args: config.args }, { command: frozenLaunch.command, args: frozenLaunch.args }))
+      throw new ExternalAgentError('backend_changed', 'The original delegated Agent launch changed');
     if (!config.enabled)
       throw new ExternalAgentError('agent_disabled', 'Enable this external Agent to reconnect');
     if (config.harness !== c.harness)
@@ -1574,7 +939,7 @@ export class ExternalAgentsService {
       await child.release();
       await gateway.release();
     })().catch(error => { closing = undefined; throw error; });
-      return {config, capabilityGeneration, launch, version, child, executionCwd, namespace, start:async()=>{},close,capture:undefined,files,attachments:this.attachments};
+      return {config, capabilityGeneration, launch, version, child, executionCwd, namespace, start:async()=>{},close,files};
     })();
     const {config, capabilityGeneration, launch, version, child, executionCwd, namespace} = prepared;
     const peer = new HarnessTransport(child, config.harness === 'pi' ? 'pi' : 'rpc',prepared.close);
@@ -1590,29 +955,12 @@ export class ExternalAgentsService {
               : await connectAcp(peer, executionCwd, c.sessionId, { profile: getExternalAgentProfile(config.profileId ?? config.id), authMethodId, files: prepared.files });
       const agentVersion = version ?? connection.capabilities.protocol?.agentVersion;
       signal.throwIfAborted();
-      await this.command({ action: 'bind', id, sessionId: connection.sessionId, ...(namespace ? { namespace } : {}) });
-      if (namespace && c.sessionId && (config.harness === 'codex' || config.harness === 'claude')) {
-        try {
-          const nativeId = c.sessionId;
-          const remote = c.executionSource?.resource_owner.kind === 'managed_host';
-          await this.catchUpNativeHistory(c, namespace, nativeId, signal,
-            config.harness === 'codex'
-              ? (cursor, metadataOnly) => remote && !metadataOnly
-                ? this.readOriginalHistory(c, namespace, nativeId, cursor, signal)
-                : readCodexHistory(peer, nativeId, cursor, signal, metadataOnly ? 'notLoaded' : 'full',
-                  remote ? undefined : filename => readObservedImage(filename, async () => true, signal))
-              : async cursor => await peer.request('history/read', {
-                nativeId, cwd: executionCwd, cursor,
-              }, { signal }) as unknown as OriginalHistoryPage);
-        } catch (error) {
-          if (signal.aborted || peer.disconnected) throw error;
-          if (!(error instanceof ExternalAgentError && error.code === 'native_history_unsupported'))
-            this.deps.onError?.(id, new Error('Could not synchronize the original native session history'));
-        }
-      }
+      if (!namespace) throw new Error('The native session store could not be identified');
+      await thread.bind(connection.sessionId, namespace, connection.capabilities, executionCwd);
       if (this.stopping) throw new Error('External Agent service stopped during connection');
-      const live: Live = { ...(prepared.capture?{capture:prepared.capture}:{}), ...(prepared.attachments ? {attachments:prepared.attachments} : {}), generation: randomUUID(), configuration: config, capabilityGeneration, ...(agentVersion ? { agentVersion } : {}),
-        dispose: [], connection, events: createHarnessSessionEvents(connection), peer, interactions: new Map(), launchKey: launchKey(config) };
+      const live: Live = { cwd: executionCwd,
+        ...(prepared.remoteAttachments ? { remoteAttachments: prepared.remoteAttachments } : {}), configuration: config, capabilityGeneration, ...(agentVersion ? { agentVersion } : {}),
+        dispose: [], connection, events: createHarnessSessionEvents(connection), peer, launchKey: launchKey(config) };
       await this.cacheCapabilities(live);
       signal.throwIfAborted();
       if (this.stopping) throw new Error('External Agent service stopped during connection');
@@ -1625,7 +973,6 @@ export class ExternalAgentsService {
         live.failure = error;
         this.connectionStates.set(id, { status: 'failed', error: error.message });
         // A fatal protocol/session failure also owns the process tree until it is joined.
-        this.cancelInteractions(live, undefined, error);
         void connection.close().then(() => {
           for (const dispose of live.dispose) dispose();
           if (this.connections.get(id) === live) this.connections.delete(id);
@@ -1672,790 +1019,542 @@ export class ExternalAgentsService {
       throw error;
     }
   }
-  private refreshObservedHistory(c: ExternalConversation) {
-    const { id, sessionId, nativeNamespace: namespace } = c;
-    if (this.stopping || c.deleted || c.activeTurn || c.terminalHandoff || !sessionId || !namespace ||
-        (c.harness !== 'codex' && c.harness !== 'claude') || this.connections.has(id) || this.connecting.has(id)) return;
-    const previous = this.historyRefreshes.get(id);
-    if (previous && !previous.controller.signal.aborted) return;
-    const controller = new AbortController();
-    const work = (previous?.work ?? Promise.resolve()).then(async () => {
-      const signal = controller.signal;
-      signal.throwIfAborted();
-      const changed = await this.catchUpNativeHistory(c, namespace, sessionId, signal,
-        cursor => this.readOriginalHistory(c, namespace, sessionId, cursor, signal));
-      if (changed) this.notify(id);
-    }).catch(error => {
-      if (!controller.signal.aborted) this.deps.onError?.(id, error);
-    }).finally(() => {
-      if (this.historyRefreshes.get(id)?.controller === controller) this.historyRefreshes.delete(id);
-    });
-    this.historyRefreshes.set(id, { controller, work });
+
+  executeThreadRun(input: HarnessRunInput, instanceId: string, signal: AbortSignal,
+    attachments: Pick<ThreadAttachmentOwner, 'read' | 'path'>): Promise<DriverRunOutcome> {
+    return this.withLiveUse(input.threadId, () => this.runThreadInput(input, instanceId, signal, attachments));
   }
-  private async catchUpNativeHistory(c: ExternalConversation, namespace: string, sessionId: string, signal: AbortSignal,
-    read: (cursor?: string, metadataOnly?: boolean) => Promise<OriginalHistoryPage>) {
-    const head = await this.command<{ turnId: string; nativeId: string; status: ExternalTurn['status'] } | null>({
-      action: 'native_history_head', id: c.id,
-    }, signal);
-    const reconcile = head?.status === 'interrupted' ? { turnId: head.turnId, nativeId: head.nativeId } : undefined;
-    const anchorIndex = (turns: ExternalNativeHistoryTurn[]) =>
-      turns.findIndex(turn => turn.nativeId === head?.nativeId);
-    let revision = c.revision;
-    const commit = async (page: OriginalHistoryPage) => {
-      const anchor = anchorIndex(page.turns);
-      const turns = anchor < 0 ? page.turns : page.turns.slice(reconcile ? anchor : anchor + 1);
-      if (turns.length) {
-        const result = await this.command<ExternalConversation>({
-          action: 'sync_native_history', id: c.id, nativeHistory: { namespace, sessionId, turns, reconcile },
-        }, signal);
-        revision = result.revision;
-      }
-      if (anchor >= 0) revision = await this.refreshSavedImages({ ...c, revision }, page.turns.slice(0, anchor + 1), signal);
+
+  async steerThreadRun(runId: string, input: QueuedInput, signal?: AbortSignal) {
+    const steer = this.threadSteering.get(runId);
+    if (!steer) throw new HarnessSteeringRejected('This turn is no longer accepting supplements. The message is still in the queue.');
+    await steer(input, signal);
+  }
+
+  async createThreadDraft(input: HarnessDraftInput, principalId: string | null, signal?: AbortSignal) {
+    const digest = createHash('sha256').update(JSON.stringify([principalId, input.key])).digest('hex');
+    const threadId = `thread:harness:${digest}`;
+    const branchId = `${threadId}:main`;
+    const defaultWorkspace = !input.source && input.cwd === undefined
+      ? await this.deps.defaultWorkspace?.(principalId) : undefined;
+    const requested = input.source ?? defaultWorkspace;
+    const save = async (config: ExternalAgentConfiguration, cwd: string, source: HarnessThreadBinding['source'], privateWorkspaceId?: string) => {
+      if (!config.enabled) throw new ExternalAgentError('agent_disabled', 'Enable this external Agent before starting a conversation');
+      const binding: HarnessThreadBinding = { configurationId: config.id, profileId: config.profileId ?? config.id,
+        harness: config.harness, cwd, source, session: null, capabilities: null, ...(privateWorkspaceId ? { privateWorkspaceId } : {}) };
+      await this.command({ action: 'harness_thread_draft_create', input: { threadId, branchId, principalId,
+        key: input.key, title: input.title || config.name, binding, organization: input.organization ?? null } }, signal);
+      return { ...boundConversation(threadId, binding), title: input.title || config.name, principalId };
     };
-    const newest = await read();
-    if (head && anchorIndex(newest.turns) < 0) {
-      // For a long gap, find the recorded turn using metadata first. Keep only
-      // cursors between it and the recent page, then commit content in order.
-      const pages = new Set<string>();
-      let cursor = newest.nextCursor;
-      while (cursor) {
-        if (pages.has(cursor)) throw new Error('The native session repeated its history cursor');
-        pages.add(cursor);
-        const metadata = await read(cursor, true);
-        if (anchorIndex(metadata.turns) >= 0) {
-          const anchored = await read(cursor);
-          if (anchorIndex(anchored.turns) < 0) throw new Error('The native session history changed during synchronization');
-          await commit(anchored);
-          pages.delete(cursor);
-          for (const between of [...pages].reverse()) await commit(await read(between));
-          break;
-        }
-        cursor = metadata.nextCursor;
-      }
+    if (requested?.resourceOwner.kind === 'managed_host') {
+      const managed = this.deps.managed?.();
+      if (!managed) throw new Error('Managed external Source transport is unavailable');
+      const resourceOwner = requested.resourceOwner;
+      const prepare = async () => {
+        const client = await managed.source(resourceOwner, signal);
+        const settings = await client.externalSettings({ coordinatorHostId: managed.coordinatorHostId }, signal);
+        const config = this.requireProfile(settings.agents.find(agent => agent.id === input.configurationId));
+        if (!config.enabled) throw new ExternalAgentError('agent_disabled', 'Enable this external Agent before starting a conversation');
+        const source = await client.externalPrepare({ coordinatorHostId: managed.coordinatorHostId, conversationId: threadId,
+          path: requested.path, resourceOwner,
+          ...(input.source?.expectedWorkspaceId ? { expectedWorkspaceId: input.source.expectedWorkspaceId } : {}),
+          ...(defaultWorkspace ? { privateDirectory: true } : {}) }, signal);
+        const target = await client.externalBinding({ coordinatorHostId: managed.coordinatorHostId, source,
+          configurationId: config.id, harness: config.harness }, signal);
+        return save(this.requireProfile(target.configuration), source.live_root?.canonicalRoot ?? requested.path, source, defaultWorkspace ? source.workspace_id : undefined);
+      };
+      return managed.withSourceUse ? managed.withSourceUse(resourceOwner, prepare, signal) : prepare();
     }
-    await commit(newest);
-    return revision !== c.revision;
+    const config = await this.configuration(input.configurationId);
+    const cwd = requested?.path ?? input.cwd ?? path.join(this.deps.directory, 'workspaces', digest);
+    if (!path.isAbsolute(cwd)) throw new ExternalAgentError('invalid_directory', 'Choose an absolute working directory');
+    if (!requested && input.cwd === undefined) await mkdir(cwd, { recursive: true });
+    const location = await this.prepareNativeSessionSource(threadId, cwd, undefined, signal);
+    if (input.source?.expectedWorkspaceId && input.source.expectedWorkspaceId !== location.workspaceId)
+      throw new ExternalAgentError('workspace_changed', 'The selected workspace changed', 409);
+    const workspaceId = location.workspaceId;
+    const source = location.nativeWorkspace ?? (requested || input.cwd !== undefined
+      ? await this.deps.prepareDraftLiveRoot?.(workspaceId, threadId, signal).then(liveRoot => ({
+        workspace_id: workspaceId, execution_workspace_id: workspaceId, resource_owner: { kind: 'local' as const },
+        mode: 'live_root' as const, branch_id: null, revision: null, live_root: liveRoot,
+      })) : undefined);
+    return save(config, cwd, source ?? null, !requested && input.cwd === undefined ? workspaceId : undefined);
   }
-  async send(id: string, key: string, input: ExternalInput, options: ExternalSendOptions = {}): Promise<ExternalTurn> {
-    if (!options || typeof options !== 'object' || Array.isArray(options) ||
-        Object.keys(options).some(key => !['mode', 'expectedTurnId'].includes(key)) ||
-        (options.mode !== undefined && !['steer', 'next_turn'].includes(options.mode)) ||
-        (options.expectedTurnId !== undefined && (typeof options.expectedTurnId !== 'string' || !options.expectedTurnId.trim())) ||
-        (options.mode === 'steer' && !options.expectedTurnId) ||
-        (options.mode !== 'steer' && options.expectedTurnId !== undefined))
-      throw new ExternalAgentError('invalid_delivery', 'Select next turn, or supplement with the exact active turn identity');
-    const delivery = options.mode === 'steer' ? { mode: 'steer', expectedTurnId: options.expectedTurnId } : undefined;
-    const transition = this.lifecycle.current(id);
-    if (transition?.kind === 'reclaim') await transition.done;
-    if (this.lifecycle.current(id) || this.stopping) throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
-    if (!input || typeof input !== 'object' || Array.isArray(input))
-      throw new ExternalAgentError('invalid_input', 'Invalid external Agent input');
-    if (
-      typeof input.text !== 'string' || Object.keys(input).some((key) => !['text', 'images', 'attachments', 'attachmentImageReferences', 'model', 'thinking', 'mode', 'config', 'permissionProfile', 'contentReferences', 'contentReferenceOccurrences'].includes(key)) ||
-      (input.config !== undefined && (!input.config || typeof input.config !== 'object' || Array.isArray(input.config) || Object.values(input.config).some((v) => typeof v !== 'string'))) ||
-      ['model', 'thinking', 'mode', 'permissionProfile'].some(
-        (key) =>
-          input[key as keyof ExternalInput] !== undefined &&
-          typeof input[key as keyof ExternalInput] !== 'string',
-      ) ||
-      (input.images !== undefined &&
-        (!Array.isArray(input.images) ||
-          input.images.some(
-            (i) =>
-              !i ||
-              typeof i.data !== 'string' ||
-              !/^[A-Za-z0-9+/]*={0,2}$/.test(i.data) ||
-              !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(i.mimeType),
-          )))
-    )
-      throw new ExternalAgentError('invalid_input', 'Invalid external Agent input');
-    const quoted = prepareQuoteSelections(input);
-    input = { ...input, ...quoted.quotes, ...(quoted.images === undefined ? {} : { images: quoted.images }), ...(quoted.attachments.length ? { attachments: quoted.attachments } : {}) };
-    parseAttachmentImageReferences(input.attachmentImageReferences);
-    const selections = parseExternalAttachmentSelections(input.attachments);
-    if (!input || typeof input.text !== 'string' || (!input.text.trim() && !input.images?.length && !selections?.length && !input.contentReferences?.length))
-      throw new ExternalAgentError('empty_input', 'Enter a message');
-    const snapshot = await this.read(id);
-    if (input.permissionProfile !== undefined && snapshot.conversation.harness !== 'codex')
-      throw new ExternalAgentError('invalid_input', 'Permission profiles apply to Codex conversations');
-    const previous = snapshot.turns.find((turn) => turn.key === key);
-    if (previous) {
-      const { _launch: _frozen, _delivery, _attachmentSelections, attachments: frozenAttachments, ...saved } = await this.command<AcceptedExternalInput & { _launch?: unknown; _delivery?: unknown }>({
-        action: 'input',
-        id,
-        turnId: previous.id,
-        original: true,
+
+  private async threadDraft(id: string, principalId: string | null, signal?: AbortSignal) {
+    const { binding, title } = await this.command<{ binding: HarnessThreadBinding; title: string }>({
+      action: 'harness_thread_draft_read', threadId: id, principalId,
+    }, signal);
+    const conversation = { ...boundConversation(id, binding), title, principalId, transport: binding.transport };
+    return { binding, conversation };
+  }
+
+  async readThreadDraft(id: string, principalId: string | null, signal?: AbortSignal): Promise<ExternalConversationSnapshot> {
+    const { binding, conversation } = await this.threadDraft(id, principalId, signal);
+    const live = this.connections.get(id);
+    const connected = Boolean(live && !live.closing && !live.failure && !live.peer.disconnected && !live.connection.failure);
+    const capabilities = connected ? live!.connection.capabilities : binding.capabilities ?? undefined;
+    return { conversation, items: [], turns: [], interactions: [], connected, capabilities,
+      observationEpoch: this.observationEpoch, observationRevision: this.revisions.get(id) ?? 0,
+      ...(capabilities ? { capabilitiesSource: connected ? 'live' : 'cached' } : {}),
+      connection: connected ? { status: 'connected' } : this.connectionStates.get(id) ?? { status: 'disconnected' },
+    };
+  }
+
+  async connectThreadDraft(id: string, principalId: string | null, methodId?: string) {
+    const open = async () => {
+      const { conversation } = await this.threadDraft(id, principalId);
+      if (methodId !== undefined && conversation.harness !== 'acp')
+        throw new ExternalAgentError('authentication_unsupported', 'Use this harness’s own sign-in command');
+      const previous = this.connections.get(id);
+      const live = await this.connection(id, undefined, methodId, {
+        conversation,
+        bind: (sessionId, namespace, capabilities, cwd) => this.command({ action: 'harness_thread_draft_bind',
+          threadId: id, principalId, session: { sessionId, namespace }, capabilities: cacheableCapabilities(capabilities), cwd }),
       });
-      const original = { ...saved, ...(_attachmentSelections !== undefined ? { attachments: _attachmentSelections } : frozenAttachments !== undefined ? { attachments: frozenAttachments } : {}) };
-      if (original.contentReferences) original.contentReferences = original.contentReferences.map(({ attachmentRef: _prepared, ...reference }) => reference);
-      if (!isDeepStrictEqual(original, input) || !isDeepStrictEqual(_delivery, delivery))
-        throw new ExternalAgentError(
-          'input_changed',
-          'This request key already belongs to another input',
-          409,
-        );
-      return previous;
-    }
-    if (delivery) {
-      const live = this.connections.get(id);
-      if (!live || !live.connection.capabilities.steering || !live.connection.steer)
-        throw new ExternalAgentError('steering_unsupported', 'This connection cannot supplement the current turn; choose next turn instead');
-      if (snapshot.conversation.activeTurn !== delivery.expectedTurnId)
-        throw new ExternalAgentError('steering_target_ended', 'The selected execution ended; the input was not queued or resent', 409);
-      if (input.model !== undefined || input.thinking !== undefined || input.mode !== undefined || input.permissionProfile !== undefined || Object.keys(input.config ?? {}).length)
-        throw new ExternalAgentError('steering_options', 'Current-turn supplements keep the active model and settings; choose next turn to change them');
-    }
-    const config = await this.configuration(snapshot.conversation.configurationId,snapshot.conversation.executionSource?.resource_owner);
-    if (!config.enabled)
-      throw new ExternalAgentError('agent_disabled', 'Enable this external Agent before sending');
-    if (config.harness !== snapshot.conversation.harness)
-      throw new ExternalAgentError(
-        'backend_changed',
-        'This conversation uses another harness; start a new conversation for the new backend',
-      );
-    return this.withInputAdmission(id, async signal => {
-      if (snapshot.conversation.deleted) throw new ExternalAgentError('conversation_deleted', 'This conversation no longer accepts input');
-      const prepared = selections?.length ? await this.requireAttachments().prepareExternal(snapshot.conversation, key, selections, signal) : undefined;
-      signal.throwIfAborted();
-      const { attachments: _selectedAttachments, ...content } = input;
-      const admitted = { ...content, ...quoted.bind(prepared ?? []), ...(selections ? { attachments: prepared ?? [], _attachmentSelections: selections } : {}), _launch: { command: config.command, args: config.args }, ...(delivery ? { _delivery: delivery } : {}) };
-      const receipt = await this.command<ExternalTurn>({
-        action: delivery ? 'steer_admit' : 'admit', id, key,
-        ...(delivery ? { targetTurnId: delivery.expectedTurnId } : {}), input: admitted,
-      });
+      if (previous === live && live.connection.capabilities.modelsError && live.connection.capabilities.modelsRefresh) {
+        await live.connection.refreshCapabilities?.();
+        await this.cacheCapabilities(live);
+      }
       this.notify(id, true);
-      if (delivery) return this.deliverSteering(snapshot.conversation, receipt, admitted, signal);
-      this.advance(id);
-      return receipt;
+      return live.connection.capabilities;
+    };
+    return methodId === undefined ? this.withLiveUse(id, open) : this.lifecycle.transition(id, 'authenticate', open);
+  }
+
+  async disconnectThreadDraft(id: string, principalId: string | null, discard = false) {
+    return this.lifecycle.transition(id, discard ? 'retire' : 'disconnect', async () => {
+      const { conversation } = await this.threadDraft(id, principalId);
+      if (discard) await this.command({ action: 'harness_thread_draft_discard', threadId: id, principalId });
+      this.connectionControllers.get(id)?.abort(new ExternalAgentError('connection_cancelled', 'External connection preparation cancelled'));
+      await this.connecting.get(id)?.catch(() => {});
+      const live = this.connections.get(id);
+      if (live) {
+        live.closing = true;
+        await live.connection.close();
+        for (const dispose of live.dispose) dispose();
+        if (this.connections.get(id) === live) this.connections.delete(id);
+      } else if (this.deps.managed && conversation.transport) {
+        await closeManagedExternalTransport(this.deps.managed(), { ...conversation, deleted: discard }, <T>(input: Record<string, unknown>) =>
+          input.action === 'inspect' ? Promise.resolve({ ...conversation, deleted: discard } as T)
+            : this.command<T>({ ...input, action: `harness_thread_${input.action}` }));
+      }
+      this.connectionStates.set(id, { status: 'disconnected' });
+      this.notify(id);
     });
   }
-  private loadQueuedInput(id: string, turnId: string, signal?: AbortSignal) {
-    return this.command<AcceptedExternalInput>({ action: 'queued_input', id, turnId }, signal);
-  }
-  async queuedInput(id: string, turnId: string, signal?: AbortSignal) {
-    const input = await this.loadQueuedInput(id, turnId, signal);
-    return { text: input.text, attachments: input.attachments ?? [] };
-  }
-  async editQueuedInput(id: string, turnId: string, revision: number, body: string, attachments?: string[], signal?: AbortSignal) {
-    const original = await this.loadQueuedInput(id, turnId, signal);
-    const input = { ...original, text: body };
-    const occurrences = original.contentReferenceOccurrences;
-    if (occurrences?.length && body !== original.text) {
-      const old = original.text;
-      let start = 0, oldEnd = old.length, newEnd = body.length;
-      while (start < Math.min(oldEnd, newEnd) && old[start] === body[start]) start++;
-      while (oldEnd > start && newEnd > start && old[oldEnd - 1] === body[newEnd - 1]) { oldEnd--; newEnd--; }
-      const displacement = newEnd - oldEnd;
-      input.contentReferenceOccurrences = occurrences.map(occurrence => {
-        if (occurrence.end <= start) return occurrence;
-        if (occurrence.start >= oldEnd) return { ...occurrence, start: occurrence.start + displacement, end: occurrence.end + displacement };
-        throw new ExternalAgentError('queued_reference_changed', 'Edit around the original quoted references, or withdraw and send a new message', 409);
-      });
+
+  async prepareDelegatedDirectory(child: import('../kernel/protocol.generated.js').DelegatedExecution, signal: AbortSignal): Promise<import('../kernel/thread-collaboration.js').HarnessChildDirectory> {
+    const id = child.child_thread_id;
+    const source = child.source?.kind === 'ready' || child.source?.kind === 'shared' ? child.source.selection : undefined;
+    const binding = await this.command<HarnessThreadBinding>({ action: 'harness_thread_binding', threadId: id }, signal);
+    const resolveManagedLaunch = async (selected: import('@varin/protocol').LaunchSource) => {
+      const owner = this.deps.managed?.();
+      if (!owner || selected.resource_owner.kind !== 'managed_host') throw new Error('External managed Source is unavailable');
+      if (binding.preparedLaunch) return binding.preparedLaunch;
+      const client = await owner.source(selected.resource_owner, signal);
+      const resolved = await client.externalBinding({ coordinatorHostId: owner.coordinatorHostId, source: selected,
+        configurationId: binding.configurationId, harness: binding.harness, ...(binding.session ? { sessionId: binding.session.sessionId } : {}) }, signal);
+      if (resolved.configuration.id !== binding.configurationId || resolved.configuration.harness !== binding.harness || !resolved.configuration.enabled)
+        throw new Error('Original target Agent configuration changed');
+      this.requireProfile(resolved.configuration);
+      return { command: resolved.configuration.command, args: resolved.configuration.args, configurationIdentity: resolved.configurationIdentity };
+    };
+    if (source?.resource_owner.kind === 'managed_host' && source.mode !== 'fixed_branch') {
+      return { cwd: source.live_root?.canonicalRoot ?? source.native_scope ?? '.', preparedLaunch: await resolveManagedLaunch(source) };
     }
-    if (attachments) {
-      const refs = new Set(attachments);
-      const retainedQuotes = (original.contentReferences ?? []).some(ref => ref.attachmentRef && !refs.has(ref.attachmentRef));
-      const retainedImages = Object.keys(original.attachmentImageReferences ?? {}).some(ref => !refs.has(ref));
-      if (retainedQuotes || retainedImages)
-        throw new ExternalAgentError('queued_reference_changed', 'Keep the files referenced in the text, or withdraw and send a new message', 409);
-      const existing = new Map((original.attachments ?? []).map(file => [file.ref, file]));
-      const added = [...refs].filter(ref => !existing.has(ref));
-      if (added.length) {
-        const editKey = createHash('sha256').update(JSON.stringify([turnId, revision, added])).digest('hex');
-        const conversation = await this.inspect(id, signal);
-        const captured = await this.requireAttachments().prepareExternal(conversation, `queue-edit:${editKey}`, added.map(ref => ({ ref })), signal);
-        for (const file of captured) existing.set(file.ref, file);
-      }
-      input.attachments = [...refs].map(ref => {
-        const file = existing.get(ref);
-        if (!file) throw new Error('The queued attachment could not be retained');
-        return file;
-      });
+    if (source?.live_root) return { cwd: source.live_root.canonicalRoot };
+    if (source?.mode === 'native_workspace') {
+      const owner = this.deps.kernel.nativeWorkspaces;
+      if (!owner) throw new Error('Native workspace admission is unavailable');
+      const entry = await owner.open(source, signal);
+      return { cwd: (await owner.acquire(source, entry.grant, signal)).path };
     }
-    const result = await this.command<ExternalTurn>({ action: 'edit_queued_input', id, turnId, revision, input }, signal);
-    this.notify(id, true);
-    return result;
-  }
-  async withdrawQueuedInput(id: string, turnId: string, revision: number, signal?: AbortSignal) {
-    const result = await this.command<ExternalTurn>({ action: 'withdraw_queued_input', id, turnId, revision }, signal);
-    this.notify(id, true);
-    this.advance(id);
-    return result;
-  }
-  private async steerChildInput(child: ExternalChild, turn: ExternalTurn, signal: AbortSignal): Promise<boolean> {
-    if (child.message_kind !== 'request' || turn.status !== 'queued' || turn.steering) return false;
-    const id = child.conversation_id, live = this.connections.get(id);
-    if (!live?.connection.capabilities.steering || !live.connection.steer) return false;
-    const input = await this.command<AcceptedExternalInput & { _preferSteering?: boolean }>({ action: 'input', id, turnId: turn.id, original: true });
-    if (input._preferSteering !== true) return false;
-    const snapshot = await this.read(id), target = snapshot.conversation.activeTurn;
-    if (!target || snapshot.conversation.needsReview) return false;
+    if (source?.mode === 'materialized' && source.resource_owner.kind === 'local') {
+      const { admitMaterializedRoot, originalMaterializationLocation } = await import('../kernel/source-launch.js');
+      const handshake = this.deps.kernel.handshake ?? await this.deps.kernel.start();
+      const location = await originalMaterializationLocation(handshake.storageRoot, source.workspace_id, source.environment_run_id ?? child.parent_run_id);
+      return { cwd: await admitMaterializedRoot(location.targetPath, signal) };
+    }
+    if (source) throw new Error('The delegated source has no physical harness directory');
+    const target = binding.delegation?.resource_owner;
+    const originalDirectory = child.code_result.kind === 'unavailable'
+      && child.code_result.code === 'original_workspace_baseline_missing' ? binding.cwd : undefined;
+    if (target?.kind === 'managed_host') {
+      if (binding.source?.live_root) return { cwd: binding.source.live_root.canonicalRoot, privateSource: binding.source };
+      if (!this.deps.managed) throw new Error('Original remote delegate directory is unavailable');
+      const owner = this.deps.managed();
+      const parent = await this.deps.kernel.agentRuntimeRequest<{ principal_id: string | null }, 'runtime.run.inspect'>(
+        'runtime.run.inspect', { runId: child.parent_run_id }, signal);
+      const configured = await this.deps.defaultWorkspace?.(parent.principal_id);
+      const root = configured && isDeepStrictEqual(configured.resourceOwner, target) ? configured.path : undefined;
+      const prepare = async () => (await owner.source(target, signal)).externalPrepare({
+        coordinatorHostId: owner.coordinatorHostId, conversationId: id, resourceOwner: target,
+        ...(originalDirectory ? { path: originalDirectory } : { privateDirectory: true, ...(root ? { path: root } : {}) }),
+      }, signal);
+      const privateSource = await (owner.withSourceUse ? owner.withSourceUse(target, prepare, signal) : prepare());
+      const cwd = privateSource.live_root?.canonicalRoot;
+      if (!cwd) throw new Error('The target Host did not prepare a private Agent directory');
+      return { cwd, privateSource, preparedLaunch: await resolveManagedLaunch(privateSource) };
+    }
+    this.requirePlacement();
+    if (originalDirectory) {
+      return { cwd: (await this.deps.resolveWorkspace(originalDirectory)).root };
+    }
+    const cwd = path.join(this.deps.directory, 'workspaces', createHash('sha256').update(id).digest('hex'));
+    await mkdir(cwd, { recursive: true });
     signal.throwIfAborted();
-    let receipt: ExternalTurn;
-    try {
-      receipt = await this.command<ExternalTurn>({ action: 'steer_prepare', id, turnId: turn.id, targetTurnId: target });
-    } catch {
-      // Definitive Catalog non-admission is still the original queue entry.
-      // A lost command response may have committed: never turn it back to queued.
-      const current = (await this.read(id)).turns.find(candidate => candidate.id === turn.id);
-      if (current?.steering) return true;
-      return false;
-    }
-    await this.withInputAdmission(id, active => this.deliverSteering(snapshot.conversation, receipt, input, active), signal);
-    return true;
+    await this.deps.resolveWorkspace(cwd);
+    return { cwd };
   }
-  private async deliverSteering(conversation: ExternalConversation, receipt: ExternalTurn, input: AcceptedExternalInput & { senderThreadId?: string; task?: string }, signal: AbortSignal): Promise<ExternalTurn> {
-    const id = conversation.id, targetTurnId = receipt.steering!.targetTurnId;
+
+  async closeDelegatedWorkspace(id: string, signal: AbortSignal): Promise<void> {
+    const binding = await this.command<HarnessThreadBinding>({ action: 'harness_thread_binding', threadId: id }, signal);
     const live = this.connections.get(id);
-    let dispatched = false;
-    const observe = async (state: string, error?: string, nativeId?: string) => {
-      const result = await this.command<ExternalTurn>({ action: 'steer_receipt', id, turnId: receipt.id, state,
-        ...(error ? { error } : {}), ...(nativeId ? { nativeId } : {}) });
-      this.notify(id, true);
-      this.advance(id);
-      return result;
-    };
-    try {
-      if (!live || !live.connection.capabilities.steering || !live.connection.steer)
-        throw new HarnessSteeringRejected('The original connection no longer supports current-turn supplements');
-      const harnessInput = await prepareHarnessInput(input, conversation, live.connection.capabilities, live.attachments ?? this.attachments, signal);
-      signal.throwIfAborted();
-      await this.command({ action: 'item', id, turnId: receipt.id, itemId: 'user', content: {
-        id: `${receipt.id}:user`, turnId: receipt.id, kind: 'user', text: input.task ?? input.text,
-        ...(input.senderThreadId ? { senderThreadId: input.senderThreadId } : {}),
-        ...(input.images?.length ? { images: input.images } : {}),
-        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-        ...(input.contentReferences === undefined ? {} : { contentReferences: input.contentReferences }),
-        ...(input.contentReferenceOccurrences === undefined ? {} : { contentReferenceOccurrences: input.contentReferenceOccurrences }),
-        ...(input.attachmentImageReferences === undefined ? {} : { attachmentImageReferences: input.attachmentImageReferences }),
-      } });
-      const target = (await this.read(id)).turns.find(turn => turn.id === targetTurnId);
-      const native = await live.connection.steer(harnessInput, {
-        inputId: receipt.id,
-        ...(target?.nativeId ? { expectedNativeId: target.nativeId } : {}),
-        beforeDispatch: async nativeId => {
-          signal.throwIfAborted();
-          if (this.connections.get(id) !== live || live.connection.failure)
-            throw new HarnessSteeringRejected('The original external connection ended before supplement delivery');
-          if (nativeId) await this.command({ action: 'native_turn', id, turnId: targetTurnId, nativeId });
-          await this.command({ action: 'steer_dispatch', id, turnId: receipt.id });
-          dispatched = true;
-        },
+    if (live) {
+      await this.lifecycle.transition(id, 'reclaim', async () => {
+        live.closing = true;
+        await live.connection.close();
+        for (const dispose of live.dispose) dispose();
+        if (this.connections.get(id) === live) this.connections.delete(id);
       });
-      if (native.inputId !== receipt.id) throw new Error('The native supplement receipt has a different input identity');
-      return await observe(native.disposition, undefined, native.nativeId);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      // No fallback queue, cancellation of another input, or automatic retry.
-      // Once the pipe may have received input, only an explicit negative native
-      // receipt proves rejection. A persistence failure also leaves it unknown.
-      return await observe(!dispatched || error instanceof HarnessSteeringRejected ? 'rejected' : 'unknown', message);
+    } else if (this.deps.managed && binding.transport && binding.source?.resource_owner.kind === 'managed_host') {
+      const conversation = { ...boundConversation(id, binding), transport: binding.transport };
+      await closeManagedExternalTransport(this.deps.managed(), conversation, <T>(input: Record<string, unknown>) =>
+        input.action === 'inspect' ? Promise.resolve(conversation as T) :
+          this.command<T>({ ...input, action: `harness_thread_${input.action}` }));
     }
   }
-  private withInputAdmission<T>(id: string, action: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (this.lifecycle.current(id) || this.stopping) return Promise.reject(new ExternalAgentError('conversation_busy', 'This conversation is closing or authenticating'));
-    const pending = this.inputAdmissions.get(id) ?? new Set();
-    this.inputAdmissions.set(id, pending);
-    const controller = new AbortController();
-    const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    const entry = { controller, work: Promise.resolve() as Promise<unknown> };
-    const work = Promise.resolve().then(() => { active.throwIfAborted(); return action(active); }).finally(() => {
-      pending.delete(entry);
-      if (!pending.size && this.inputAdmissions.get(id) === pending) this.inputAdmissions.delete(id);
-    });
-    entry.work = work; pending.add(entry);
-    return work;
+
+  async releaseDeletedThread(id: string, signal?: AbortSignal): Promise<void> {
+    const binding = await this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId: id }, signal);
+    if (!binding) return;
+    this.connectionControllers.get(id)?.abort(new Error('Thread deleted'));
+    await this.connecting.get(id)?.catch(() => {});
+    if (this.connections.has(id)) await this.closeDelegatedWorkspace(id, signal ?? new AbortController().signal);
+    if (binding.transport) {
+      const managed = this.deps.managed?.();
+      if (!managed) throw new Error('Original managed harness transport is unavailable');
+      const conversation = { ...boundConversation(id, binding), transport: binding.transport, deleted: true };
+      await closeManagedExternalTransport(managed, conversation, <T>(input: Record<string, unknown>) =>
+        input.action === 'inspect' ? Promise.resolve(conversation as T) :
+          this.command<T>({ ...input, action: `harness_thread_${input.action}` }, signal));
+    }
+    const workspaceReleased = Boolean(binding.privateWorkspaceId) &&
+      await this.command<boolean>({ action: 'harness_thread_workspace_releasable', threadId: id }, signal);
+    if (workspaceReleased && binding.privateWorkspaceId) {
+      if (binding.source?.resource_owner.kind === 'managed_host') {
+        const managed = this.deps.managed?.();
+        if (!managed) throw new Error('Original managed harness workspace is unavailable');
+        const client = await managed.source(binding.source.resource_owner, signal);
+        await client.externalRemovePrivateSource({ coordinatorHostId: managed.coordinatorHostId, conversationId: id, source: binding.source }, signal);
+      } else {
+        const directory = path.resolve(binding.cwd);
+        if (path.dirname(directory) !== path.resolve(this.deps.directory, 'workspaces'))
+          throw new Error('Private conversation directory has changed');
+        await removePrivateExternalWorkspace(this.deps.kernel, binding.privateWorkspaceId, directory, id, signal);
+      }
+    }
+    if (binding.materialOwner) await releaseExternalCaptures(this.deps.kernel, id);
+    if (binding.transport || workspaceReleased || binding.materialOwner) {
+      await this.command({ action: 'harness_thread_retirement_finish', threadId: id, workspaceReleased }, signal);
+    }
   }
-  private async drainInputAdmissions(id: string): Promise<void> {
-    const pending = [...this.inputAdmissions.get(id) ?? []];
-    for (const entry of pending) entry.controller.abort(new Error('The original conversation is closing'));
-    await Promise.allSettled(pending.map(entry => entry.work));
-  }
-  private requireAttachments() {
-    if (!this.attachments) throw new ExternalAgentError('attachments_unavailable', 'The original attachment owner is unavailable');
-    return this.attachments;
-  }
-  async uploadAttachment(id: string, metadata: { key: string; filename: string; mimeType: string; byteLength: number }, chunks: AsyncIterable<Uint8Array>, signal?: AbortSignal) {
-    return this.withInputAdmission(id, async active => {
-      const snapshot = await this.read(id, undefined, active);
-      if (snapshot.conversation.deleted) throw new ExternalAgentError('conversation_deleted', 'This conversation no longer accepts files');
-      return this.requireAttachments().uploadExternal(snapshot.conversation, metadata, chunks, active);
+
+  async reconcileThreadRun(threadId: string, runId: string, signal?: AbortSignal) {
+    const [binding, target] = await Promise.all([
+      this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId }, signal),
+      this.command<{ nativeId: string; session: NonNullable<HarnessThreadBinding['session']>; epoch: number } | null>({
+        action: 'harness_thread_recovery_target', runId,
+      }, signal),
+    ]);
+    if (!binding?.session || !target || binding.session.namespace !== target.session.namespace ||
+        binding.session.sessionId !== target.session.sessionId) return false;
+    const conversation = boundConversation(threadId, binding);
+    let cursor: string | undefined;
+    let matched: ExternalNativeHistoryTurn | undefined;
+    const visited = new Set<string>();
+    do {
+      const page = await this.readOriginalHistory(conversation, target.session.namespace, target.session.sessionId, cursor, signal);
+      matched = page.turns.find(turn => turn.nativeId === target.nativeId);
+      cursor = page.nextCursor;
+      if (matched || !cursor) break;
+      if (visited.has(cursor)) return false;
+      visited.add(cursor);
+    } while (cursor);
+    if (!matched || matched.status === 'running' || matched.status === 'recorded') return false;
+    return this.command<boolean>({
+      action: 'harness_thread_reconcile', runId, target,
+      state: matched.status,
+      entries: matched.items.filter(item => item.kind !== 'user').map(item => harnessHistoryEntry(binding.harness, item, binding.cwd)),
     }, signal);
   }
-  async readAttachment(id: string, ref: string, signal?: AbortSignal) {
-    const snapshot = await this.read(id, undefined, signal);
-    if (snapshot.conversation.deleted) throw new ExternalAgentError('conversation_deleted', 'This conversation was deleted');
-    return this.requireAttachments().readExternal(snapshot.conversation, ref, signal);
-  }
-  private nextQueuedTurn(id: string) {
-    return this.command<{ conversation: ExternalConversation; turn: ExternalTurn } | null>({ action: 'next_queued_turn', id });
-  }
-  private inspectTurn(id: string, turnId: string) {
-    return this.command<ExternalTurn>({ action: 'inspect_turn', id, turnId });
-  }
-  private advance(id: string) {
-    if (this.stopping || this.lifecycle.current(id)) return;
-    this.lifecycle.wakeTurns(id, () => this.drain(id), () => this.notify(id));
-  }
-  private async drain(id: string) {
-    while (!this.stopping) {
-      const next = await this.nextQueuedTurn(id);
-      if (!next || this.stopping || this.lifecycle.current(id)) return;
-      const { conversation, turn } = next;
-      await this.command({ action: 'begin', id, turnId: turn.id });
-      this.notify(id);
-      let live: Live | undefined;
-      let dispatched = false;
-      let includesArrangements = Boolean(turn.arrangementOccurrenceId);
-      let usage: ExternalTurn['usage'];
-      let execution: NonNullable<ExternalTurn['execution']> = {};
-      let persistence = Promise.resolve();
-      const changed = new Map<string, ExternalItem>();
-      const visible = new Map<string, ExternalItem>();
-      this.projectedItems.set(id, visible);
-      const flush = () => {
-        const items = [...changed.values()];
-        changed.clear();
-        persistence = persistence.then(async () => {
-          for (const item of items)
-            await this.command({ action: 'item', id, turnId: turn.id, itemId: item.id, content: item });
-        });
-        void persistence.catch(() => {});
-        return persistence;
-      };
-      const publish = (item: Omit<ExternalItem, 'turnId'>) => {
-        const value = { ...item, id: `${turn.id}:${item.id}`, turnId: turn.id };
-        const previous = visible.get(value.id);
-        let progress: ExternalObservationChange = { kind: 'item', item: value };
-        if (
-          previous &&
-          (value.kind === 'assistant' || value.kind === 'reasoning') &&
-          isDeepStrictEqual({ ...previous, text: '', complete: undefined }, { ...value, text: '', complete: undefined }) &&
-          value.text.startsWith(previous.text)
-        )
-          progress = {
-            kind: 'text_delta',
-            id: value.id,
-            turnId: turn.id,
-            text: value.text.slice(previous.text.length),
-            complete: value.complete,
-          };
-        else if (previous?.tool && value.tool &&
-          isDeepStrictEqual({ ...previous, tool: undefined }, { ...value, tool: undefined }))
-          for (const field of ['input', 'output'] as const) {
-            const old = previous.tool[field],
-              next = value.tool[field];
-            if (
-              typeof old === 'string' &&
-              typeof next === 'string' &&
-              next.startsWith(old) &&
-              isDeepStrictEqual(
-                { ...previous.tool, [field]: undefined },
-                { ...value.tool, [field]: undefined },
-              )
-            ) {
-              progress = {
-                kind: 'tool_delta',
-                id: value.id,
-                turnId: turn.id,
-                field,
-                text: next.slice(old.length),
-              };
-              break;
-            }
-          }
-        visible.set(value.id, value);
-        changed.set(value.id, value);
-        this.notify(id, false, progress);
-        // Keep streaming in memory; persist real completed items and the last observed
-        // snapshot on turn end/disconnect. Rewriting a growing body on every timer creates
-        // quadratic temporary storage for long answers and file writes.
-        if (!previous || item.complete || (item.tool && item.tool.status !== 'running')) void flush().catch(() => {});
-      };
-      try {
-        const input = await this.command<
-          AcceptedExternalInput & {
-            task?: string;
-            _arrangement?: boolean;
-            _eventHistory?: unknown;
-            _userInput?: boolean;
-            senderThreadId?: string;
-            senderBranchId?: string;
-            _preferSteering?: boolean;
-            messages?: Array<{ task: string; senderThreadId?: string; _arrangement?: boolean; attachments?: import('@varin/protocol').Attachment[] }>;
-            _launch?: (Pick<ExternalAgentConfiguration, 'command' | 'args'> & {configurationIdentity?:string});
-          }
-        >({ action: 'input', id, turnId: turn.id });
-        includesArrangements ||= Boolean(input.messages?.some(message => message._arrangement));
-        for (const [index, message] of (input.messages ?? []).entries())
-          publish({
-            id: `inform:${index}`,
-            kind: 'notice',
-            text: message.task,
-            ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
-            ...(message.attachments?.length ? { attachments: message.attachments } : {}),
-          });
-        if (!turn.control) publish({
-          id: 'user',
-          kind: turn.arrangementOccurrenceId && !input._userInput ? 'notice' : 'user',
-          text: input.task ?? input.text,
-          ...(input.senderThreadId ? { senderThreadId: input.senderThreadId } : {}),
-          ...(input.images?.length ? { images: input.images } : {}),
-          ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-          ...(input.contentReferences === undefined ? {} : { contentReferences: input.contentReferences }),
-          ...(input.contentReferenceOccurrences === undefined ? {} : { contentReferenceOccurrences: input.contentReferenceOccurrences }),
-          ...(input.attachmentImageReferences === undefined ? {} : { attachmentImageReferences: input.attachmentImageReferences }),
-        });
-        await flush();
-        if ((await this.inspectTurn(id, turn.id)).status === 'stopping')
-          throw new Error('External Agent startup cancelled');
-        live = await this.connection(id, turn.arrangementLaunch ?? input._launch);
-        if ((await this.inspectTurn(id, turn.id)).status === 'stopping')
-          throw new Error('External Agent startup cancelled');
-        if (input.images?.length && !live.connection.capabilities.images)
-          throw new ExternalAgentError('images_unsupported', 'This Agent does not accept image input');
-        const { _launch: _launch, _arrangement: _arrangement, _eventHistory: _eventHistory, _userInput: _userInput, messages: _messages, task: _task, senderThreadId: _sender, senderBranchId: _senderBranch, _preferSteering: _steeringPreference, ...admitted } = input;
-        const preparation = { turnId: turn.id, controller: new AbortController() };
-        this.attachmentPreparations.set(id, preparation);
-        let harnessInput: Awaited<ReturnType<typeof prepareHarnessInput>>;
-        try {
-          harnessInput = await prepareHarnessInput({ ...admitted, attachments: [...(input.messages ?? []).flatMap(message => message.attachments ?? []), ...(input.attachments ?? [])] }, conversation, live.connection.capabilities, live.attachments ?? this.attachments, preparation.controller.signal);
-        } finally {
-          if (this.attachmentPreparations.get(id) === preparation) this.attachmentPreparations.delete(id);
-        }
-        const generation = live.generation;
-        const result = await observeHarnessInput(live.events, turn.id, { ...harnessInput, ...(turn.control ? { control: turn.control } : {}) }, {
-          beforeDispatch: async () => {
-            if (dispatched) throw new Error('This external input has already been dispatched');
-            if (this.connections.get(id)?.generation !== generation || live!.connection.failure)
-              throw new Error('The external connection changed before delivery');
-            const current = await this.inspectTurn(id, turn.id);
-            if (current?.status === 'stopping') throw new Error('External Agent startup cancelled');
-            await this.command({ action: 'observe', id, turnId: turn.id, status: 'running' });
-            dispatched = true;
-          },
-          started: (nativeId) => {
-            // Serialize binding with body persistence so a fast final receipt cannot
-            // overtake the original turn identity.
-            persistence = persistence.then(() =>
-              this.command<void>({ action: 'native_turn', id, turnId: turn.id, nativeId }),
-            );
-            void persistence.catch(() => {});
-          },
-          execution: (value) => {
-            if (isDeepStrictEqual(execution, value)) return;
-            execution = value;
-            persistence = persistence.then(async () => {
-              await this.command({ action: 'turn_execution', id, turnId: turn.id, execution: value });
-              this.notify(id);
-            });
-            void persistence.catch(() => {});
-          },
-          item: publish,
-          usage: (value) => {
-            usage = value;
-          },
-          interaction: (request, signal) => new Promise<ExternalInteractionResponse>((resolve, reject) => {
-            if (signal?.aborted || this.connections.get(id)?.generation !== generation) {
-              resolve({ cancelled: true });
-              return;
-            }
-            const publicId = `${generation}:${turn.id}:${randomUUID()}`;
-            const abort = () => {
-              const waiter = live!.interactions.get(publicId);
-              if (!waiter) return;
-              live!.interactions.delete(publicId);
-              waiter.cleanup();
-              waiter.resolve({ cancelled: true });
-              // A native-withdrawn callback is no longer waiting for the user.
-              // Catalog rejects this observation if stop/end already won.
-              void this.command({ action: 'wait_user', id, turnId: turn.id, interactionId: publicId }).then(
-                () => this.notify(id, true), () => this.notify(id),
-              );
-            };
-            live!.interactions.set(publicId, {
-              request: { ...request, id: publicId, turnId: turn.id }, resolve, reject,
-              cleanup: () => signal?.removeEventListener('abort', abort),
-            });
-            signal?.addEventListener('abort', abort, { once: true });
-            void this.command({ action: 'wait_user', id, turnId: turn.id, interactionId: publicId, kind: request.kind }).then(
-              () => this.notify(id, true),
-              () => abort(),
-            );
-          }),
-        });
-        await flush();
-        const recorded = await this.command<ExternalTurn>({
-          action: 'observe',
-          id,
-          turnId: turn.id,
-          status: result.status,
-          error: result.error,
-          nativeId: result.nativeId,
-          usage,
-          contextUsage: live.connection.contextUsage,
-        });
-        this.confirmInterruptedTurn(id, recorded, live);
-      } catch (error) {
-        await flush().catch(() => {});
-        const current = await this.inspectTurn(id, turn.id);
-        const stoppedPreparation =
-          !dispatched && current?.status === 'stopping' && !(error instanceof AggregateError);
-        if (current && ended(current)) return;
-        if (!dispatched && includesArrangements && !stoppedPreparation) {
-          await this.command({ action: 'defer', id, turnId: turn.id, reason: error instanceof Error ? error.message : String(error) });
-          return;
-        }
-        const recorded = await this.command<ExternalTurn>({
-          action: 'observe',
-          id,
-          turnId: turn.id,
-          status: stoppedPreparation ? 'cancelled' : dispatched ? 'interrupted' : 'failed',
-          error: error instanceof Error ? error.message : String(error),
-          contextUsage: dispatched ? live?.connection.contextUsage : undefined,
-        });
-        this.confirmInterruptedTurn(id, recorded, live);
-        return;
-      } finally {
-        if (live) this.cancelInteractions(live, turn.id);
-        this.projectedItems.delete(id);
-        this.notify(id, true);
-        this.maintenance?.();
-      }
-    }
-  }
-  private confirmInterruptedTurn(id: string, turn: ExternalTurn, live: Live | undefined) {
-    if (!turn.settlementPending || !live) return;
-    // Closing joins the exact original process (and checks its stop receipt on a
-    // managed Host). A stream disconnect alone cannot settle the report.
-    void live.connection.close().then(async () => {
-      await this.command({ action: 'confirm_interrupted', id, turnId: turn.id });
-      this.notify(id, true);
-      this.maintenance?.();
-    }).catch(error => this.deps.onError?.(id, error));
-  }
-  async stop(id: string, turnId: string, force = false) {
-    const snapshot = await this.read(id);
-    const turn = snapshot.turns.find((t) => t.id === turnId);
-    if (!turn) throw new ExternalAgentError('turn_missing', 'External turn is unavailable');
-    if (ended(turn)) return;
-    if (turn.steering) throw new ExternalAgentError('steering_not_withdrawable', 'A delivered supplement cannot be withdrawn individually; stop its original execution instead');
-    if (turn.status === 'queued' || turn.status === 'awaiting_input') {
-      await this.command({ action: 'observe', id, turnId, status: 'cancelled' });
-      this.notify(id);
+
+  async refreshThreadHistory(identity: import('@varin/application-client').ThreadIdentity, principalId: string | null, signal?: AbortSignal) {
+    const { threadId, branchId } = identity;
+    const [binding, known] = await Promise.all([
+      this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId }, signal),
+      this.command<{ anchor: string | null } | null>({ action: 'harness_thread_refresh_anchor', threadId }, signal),
+    ]);
+    if (!binding?.session) return;
+    const conversation = { ...boundConversation(threadId, binding), principalId };
+    if (binding.terminalSessionId) {
+      const session = binding.terminalSessionId;
+      const owner = await this.terminalOwner(conversation, session, signal);
+      const original = await owner.inspect(signal);
+      const settle = () => this.settleThreadTerminal(threadId, binding, session, principalId);
+      if (original?.status === 'running') this.watchTerminalHandoff(threadId, session, owner, settle);
+      else if (original?.status === 'exited' && await owner.waitForExit(signal)) await settle();
       return;
     }
-    const live = this.connections.get(id);
-    if (!live && (this.connectionControllers.has(id) || turn.status === 'preparing')) {
-      const controller = this.connectionControllers.get(id);
-      await this.command({ action: 'observe', id, turnId, status: 'stopping' });
-      const latest = await this.read(id);
-      const active = latest.turns.find((candidate) => candidate.id === turnId);
-      if (!active || ended(active)) return;
-      const currentController = this.connectionControllers.get(id);
-      if (latest.conversation.activeTurn !== turnId || (controller && currentController !== controller))
-        throw new ExternalAgentError('turn_changed', 'The original external preparation is no longer active');
-      currentController?.abort(new Error('External Agent startup was cancelled'));
-      this.notify(id);
-      return;
-    }
-    if (!live) throw new ExternalAgentError('not_connected', 'Reconnect before controlling this Agent');
-    await this.command({ action: 'observe', id, turnId, status: 'stopping' });
-    // Catalog observation is asynchronous. A completed old turn must never let
-    // a late control request stop its successor on this reusable connection.
-    const latest = await this.read(id);
-    const active = latest.turns.find((candidate) => candidate.id === turnId);
-    if (!active || ended(active)) return;
-    if (latest.conversation.activeTurn !== turnId || this.connections.get(id) !== live)
-      throw new ExternalAgentError('turn_changed', 'The original external turn is no longer active');
-    const preparing = this.attachmentPreparations.get(id);
-    if (preparing?.turnId === turnId) {
-      preparing.controller.abort(new Error('External attachment preparation was cancelled'));
-      this.notify(id);
-      return;
-    }
-    this.cancelInteractions(live, turnId);
-    if (force) {
-      // Explicit termination joins the Rust-owned process tree. It does not claim that
-      // already-performed effects were rolled back or that the interrupted input may replay.
-      await live.connection.close();
-      await this.lifecycle.activeTurns(id);
-    } else await live.connection.stop();
-    this.notify(id);
-  }
-  private cancelInteractions(live: Live, turnId?: string, error?: Error) {
-    for (const [id, waiter] of live.interactions) {
-      if (turnId && waiter.request.turnId !== turnId) continue;
-      live.interactions.delete(id);
-      waiter.cleanup();
-      // Cancellation is a protocol response, not an abandoned permission callback.
-      if (error && live.peer.disconnected) waiter.reject(error);
-      else waiter.resolve({ cancelled: true });
-    }
-  }
-  async respond(
-    id: string,
-    requestId: string,
-    response: ExternalInteractionResponse,
-  ) {
-    const dictionary = (value: unknown): value is Record<string, unknown> =>
-      Boolean(value && typeof value === 'object' && !Array.isArray(value));
-    if (!dictionary(response) ||
-      Object.keys(response).some((key) => !['optionId', 'answers', 'text', 'cancelled', 'values'].includes(key)) ||
-      (response.optionId !== undefined && typeof response.optionId !== 'string') ||
-      (response.text !== undefined && typeof response.text !== 'string') ||
-      (response.cancelled !== undefined && typeof response.cancelled !== 'boolean') ||
-      (response.answers !== undefined && (!dictionary(response.answers) || Object.values(response.answers).some((value) => !Array.isArray(value) || value.some((entry) => typeof entry !== 'string')))) ||
-      (response.values !== undefined && (!dictionary(response.values) || Object.values(response.values).some((value) =>
-        typeof value !== 'string' && typeof value !== 'boolean' &&
-        !(typeof value === 'number' && Number.isFinite(value)) &&
-        !(Array.isArray(value) && value.every((entry) => typeof entry === 'string'))))))
-      throw new ExternalAgentError('invalid_answer', 'Invalid external Agent answer');
-    const live = this.connections.get(id),
-      waiter = live?.interactions.get(requestId);
-    if (!live || !waiter)
-      throw new ExternalAgentError('interaction_expired', 'This request has already ended');
-    const current = (await this.read(id)).turns.find((t) => t.id === waiter.request.turnId);
-    if (!current || current.status === 'stopping' || ended(current))
-      throw new ExternalAgentError('interaction_expired', 'This turn is stopping or has ended');
-    if (!response.cancelled && waiter.request.options.length && !waiter.request.options.some((v) => v.id === response.optionId))
-      throw new ExternalAgentError('invalid_answer', 'Select an available answer');
-    if (!response.cancelled && waiter.request.fields) {
-      const values = response.values as ExternalInteractionResponse['values'];
-      const field = waiter.request.fields.find((field) => !isExternalInteractionValueValid(field, values?.[field.id]));
-      if (field || Object.keys(response.values ?? {}).some((id) => !waiter.request.fields!.some((field) => field.id === id)))
-        throw new ExternalAgentError('invalid_answer', field ? `Invalid value for ${field.label}` : 'Unexpected answer field');
-    }
+    if (!known) return;
+    const { namespace, sessionId } = binding.session;
+    const first = await this.readOriginalHistory(conversation, namespace, sessionId, undefined, signal);
+    if (first.session.state === 'active') return;
+    const turns = await prepareHarnessImport(binding, first,
+      cursor => this.readOriginalHistory(conversation, namespace, sessionId, cursor, signal), signal, known.anchor);
+    if (!turns.length) return;
     await this.command({
-      action: 'wait_user',
-      id,
-      turnId: waiter.request.turnId,
-      interactionId: requestId,
-    });
-    if (live.interactions.get(requestId) !== waiter)
-      throw new ExternalAgentError('interaction_expired', 'This request has already ended');
-    live.interactions.delete(requestId);
-    waiter.cleanup();
-    waiter.resolve(response);
-    this.notify(id, true);
+      action: 'harness_thread_import', input: { threadId, branchId, principalId, binding, title: first.session.title, turns },
+    }, signal);
   }
-  /** Original metadata includes tombstones for authorization and admission receipt lookup. */
-  inspect(id: string, signal?: AbortSignal): Promise<ExternalConversation> {
-    return this.command({ action: 'inspect', id }, signal);
-  }
-  async update(
-    id: string,
-    expectedRevision: number,
-    patch: { title?: string; pinned?: boolean; archived?: boolean; deleted?: boolean },
-    key?: string,
-  ) {
-    if (key !== undefined) {
-      const receipt = await this.command<ExternalConversation | null>({ action: 'update_receipt', command: { action: 'update', id, key, expectedRevision, ...patch } });
-      if (receipt !== null) {
-        // A replay confirms the original metadata commit, but does not abandon its cleanup owner.
-        if (patch.deleted) { await this.cleanupDeleted(); this.maintenance?.(); }
-        return receipt;
-      }
-    }
-    if (!patch.deleted) {
-      const value = await this.command<ExternalConversation>({
-        action: 'update',
-        ...(key === undefined ? {} : { key }),
-        id,
-        expectedRevision,
-        ...patch,
-      });
-      this.notify(id, true);
-      return value;
-    }
-    return this.retireConversation(id, () => this.command<ExternalConversation>({
-      action: 'update',
-      ...(key === undefined ? {} : { key }),
-      id,
-      expectedRevision,
-      ...patch,
-    }), false);
-  }
-  async discardDraft(id: string): Promise<void> {
-    await this.retireConversation(id, () => this.command<ExternalConversation>({ action: 'discard_draft', id }), true);
-  }
-  private async retireConversation(id: string, commit: () => Promise<ExternalConversation>, draftOnly: boolean) {
-    if (this.lifecycle.current(id) || this.stopping) throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
-    return this.lifecycle.transition(id, 'retire', async () => {
-      if (draftOnly) {
-        if (this.inputAdmissions.get(id)?.size) throw new ExternalAgentError('conversation_busy', 'Wait for the first input to be accepted before discarding this draft', 409);
-        await this.connecting.get(id)?.catch(() => {});
+
+  private async runThreadInput(input: HarnessRunInput, instanceId: string, signal: AbortSignal,
+    attachments: Pick<ThreadAttachmentOwner, 'read' | 'path'>): Promise<DriverRunOutcome> {
+    const { binding, runId, threadId: id, branchId } = input;
+    const progress = <T>(action: string, fields: Record<string, unknown> = {}) =>
+      this.command<T>({ action: 'harness_thread_' + action, instanceId, ...fields });
+    const identity = { runtime: 'agent' as const, threadId: id, branchId };
+    const conversation = boundConversation(id, binding);
+    let live: Live | undefined;
+    let closing: Promise<void> | undefined;
+    const stop = () => {
+      if (live) {
+        // Wait for the native stop, or join the process tree when its protocol fails.
+        closing ??= live.connection.stop().catch(() => live!.connection.close());
+        void closing.catch(() => {});
       } else {
-        await this.drainInputAdmissions(id);
-        if ((await this.read(id)).conversation.activeTurn)
-          throw new ExternalAgentError('turn_active', 'Stop this turn before deleting the conversation');
-        await this.connecting.get(id);
+        this.connectionControllers.get(id)?.abort(signal.reason);
       }
-      // Confirm draft ownership in the Catalog before touching the transport.
-      // A first input accepted by another owner must leave that transport intact.
-      const discarded = draftOnly ? await commit() : undefined;
-      const live = this.connections.get(id);
-      await live?.connection.close();
-      for (const dispose of live?.dispose ?? []) dispose();
-      this.connections.delete(id);
-      const value = discarded ?? await commit();
-      this.notify(id, true);
-      await this.cleanupDeleted();
-      this.maintenance?.();
-      return value;
-    });
-  }
-  private cleanupDeleted(): Promise<void> {
-    this.cleanupDirty = true;
-    if (this.cleanupWork) return this.cleanupWork;
-    const work = (async () => {
-      while (this.cleanupDirty) {
-        this.cleanupDirty = false;
-        for (const c of await this.command<ExternalConversation[]>({ action: 'cleanup_list' })) {
-          if(this.deps.managed)await closeManagedExternalTransport(this.deps.managed(),c,input=>this.command(input));
-          const child = c.parent
-            ? (await this.children()).find((v) => v.conversation_id === c.id)
-            : undefined;
-          if (child && record(child.source).kind === 'isolated') {
-            if (!this.sources) throw new Error('External source owner is unavailable');
-            await this.sources.remove(child);
-          } else if (c.privateWorkspace && c.executionSource?.resource_owner.kind === 'managed_host') {
-            const managed = this.deps.managed?.();
-            if (!managed) throw new Error('Managed external Source transport is unavailable');
-            const client = await managed.source(c.executionSource.resource_owner);
-            await client.externalRemovePrivateSource({ coordinatorHostId: managed.coordinatorHostId, conversationId: c.id, source: c.executionSource });
-          } else if (c.privateWorkspace && c.workspaceId) {
-            const directory = path.resolve(c.cwd),
-              container = path.resolve(this.deps.directory, 'workspaces');
-            if (path.dirname(directory) !== container)
-              throw new Error('Private conversation directory has changed');
-            await removePrivateExternalWorkspace(this.deps.kernel, c.workspaceId, directory, c.id);
-          }
-          if (this.attachments) {
-            await this.attachments.releaseExternal(c);
-            await releaseExternalCaptures(this.deps.kernel, c.id);
-          }
-          await this.command({ action: 'cleaned', id: c.id });
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    let dispatched = false;
+    let startedAtMs = 0;
+    let turnUsage: ExternalTurn['usage'];
+    const supplements = new Set<Promise<void>>();
+    const finishSteering = async () => {
+      this.threadSteering.delete(runId);
+      await Promise.allSettled(supplements);
+    };
+    try {
+      signal.throwIfAborted();
+      live = await this.connection(id, binding.preparedLaunch ?? binding.delegation?.launch, undefined, {
+        conversation,
+        bind: (sessionId, namespace, capabilities, cwd) => progress<void>('bind', { session: { sessionId, namespace }, capabilities, cwd }),
+      });
+      signal.throwIfAborted();
+      const connection = live.connection;
+      const cwd = live.cwd;
+      const permissions = {
+        readExternal: (_conversation, ref, requestSignal) => attachments.read(identity, ref, requestSignal),
+        externalPath: (_conversation, ref, requestSignal) => attachments.path(identity, ref, runId, requestSignal, binding.source),
+      } satisfies Pick<ExternalAttachmentOwner, 'readExternal' | 'externalPath'>;
+      const attachmentOwner = live.remoteAttachments?.(permissions) ?? permissions;
+      const prepare = async (materials: Record<string, unknown>[], configuration: Record<string, unknown>, active: AbortSignal) => {
+        const prepared = [];
+        for (const body of materials) {
+          prepared.push(await prepareHarnessInput({
+          ...body,
+          text: text(body.text) ?? '',
+          images: Array.isArray(body.attachments) ? body.attachments.flatMap(value => {
+            const media = record(value);
+            return typeof media.media_type === 'string' && typeof media.data_base64 === 'string'
+              ? [{ mimeType: media.media_type, data: media.data_base64, ...(typeof media.reference === 'number' ? { reference: media.reference } : {}) }] : [];
+          }) : [],
+          attachments: Array.isArray(body.fileAttachments) ? body.fileAttachments as import('@varin/protocol').Attachment[] : [],
+        }, conversation, connection.capabilities, attachmentOwner, active));
         }
+        return {
+          ...configuration,
+          text: prepared.map(input => input.text).filter(Boolean).join('\n\n'),
+          images: prepared.flatMap(input => input.images ?? []),
+          files: prepared.flatMap(input => input.files ?? []),
+        };
+      };
+      const prepared = await prepare(input.inputs.map(item => record(item.content)), input.configuration, signal);
+      let publication = Promise.resolve();
+      const pending = new Map<string, Omit<ExternalItem, 'turnId'>>();
+      const written = new Set<string>();
+      const streamText = new Map<string, { kind: 'text_delta' | 'reasoning_delta'; item_id: string; text: string }>();
+      let progressWake: NodeJS.Immediate | undefined;
+      const flushProgress = () => {
+        if (progressWake) clearImmediate(progressWake);
+        progressWake = undefined;
+        for (const [itemId, event] of streamText) {
+          publication = publication.then(() => progress<void>('progress', { itemId, events: [event] }));
+        }
+        streamText.clear();
+        void publication.catch(() => {});
+      };
+      const append = (complete: boolean) => {
+        const entries: ReturnType<typeof harnessHistoryEntry>[] = [];
+        for (const [id, item] of pending) {
+          if (!complete && !item.complete && (!item.tool || item.tool.status === 'running')) break;
+          pending.delete(id);
+          written.add(id);
+          entries.push(harnessHistoryEntry(binding.harness, item, cwd));
+        }
+        if (entries.length) {
+          publication = publication.then(() => progress<void>('append', { entries }));
+          void publication.catch(() => {});
+        }
+      };
+      const lastInput = input.inputs.at(-1);
+      const recoveryAnchor = binding.harness === 'acp' && lastInput ? {
+        threadId: input.threadId, branchId: input.branchId, runId,
+        executionId: `${runId}:${lastInput.id}`, entryId: lastInput.id, epoch: input.epoch,
+      } : undefined;
+      const result = await observeHarnessInput(live.events, runId, { ...prepared, ...(recoveryAnchor ? { recoveryAnchor } : {}) }, {
+        beforeDispatch: async () => {
+          signal.throwIfAborted();
+          await progress('dispatch');
+          dispatched = true;
+          startedAtMs = Date.now();
+          const steer = connection.steer?.bind(connection);
+          if (!connection.capabilities.steering || !steer) return;
+          this.threadSteering.set(runId, (queued, requestSignal) => {
+            const active = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+            const send = async () => {
+              const message = await prepare([record(queued.content)], {}, active);
+              let operationId: string | undefined;
+              let failure: unknown;
+              try {
+                const receipt = await steer(message, {
+                  inputId: queued.id,
+                  beforeDispatch: async nativeId => {
+                    active.throwIfAborted();
+                    await publication;
+                    operationId = await progress<string>('steer_begin', { inputId: queued.id, revision: queued.revision, nativeId });
+                  },
+                });
+                if (receipt.inputId !== queued.id) throw new Error('The native supplement receipt has a different input identity');
+                if (receipt.disposition === 'retry_next') throw new HarnessSteeringRejected('The harness could not add this message to the current turn');
+              } catch (error) {
+                if (!operationId) throw error;
+                failure = error;
+              }
+              await progress<void>('steer_settle', { operationId, result: failure === undefined ? { kind: 'accepted' } : {
+                kind: failure instanceof HarnessSteeringRejected ? 'rejected' : 'unknown',
+                reason: failure instanceof Error ? failure.message : String(failure),
+              } });
+              if (failure !== undefined) throw failure;
+            };
+            const work = send().finally(() => { supplements.delete(work); });
+            supplements.add(work);
+            return work;
+          });
+        },
+        started: nativeId => {
+          publication = publication.then(() => progress<void>('turn', { nativeId }));
+          void publication.catch(() => {});
+        },
+        item: item => {
+          if (item.kind === 'user' || written.has(item.id)) return;
+          const previous = pending.get(item.id);
+          if (!previous?.tool && item.tool?.status === 'running') {
+            const mapped = harnessHistoryEntry(binding.harness, item, cwd);
+            if (mapped.kind === 'tool') {
+              flushProgress();
+              publication = publication.then(() => progress<void>('progress', { itemId: item.id, events: [
+                { kind: 'tool_call_started', request_id: `harness/${runId}/${item.id}`, call_id: mapped.call_id, name: mapped.name },
+                { kind: 'tool_arguments_delta', call_id: mapped.call_id, delta: JSON.stringify(mapped.arguments) },
+              ] }));
+              void publication.catch(() => {});
+            }
+          }
+          if (item.kind === 'assistant' || item.kind === 'reasoning') {
+            const text = harnessReplyText(item);
+            const before = previous ? harnessReplyText(previous) : '';
+            if (text.length > before.length && text.startsWith(before)) {
+              const current = streamText.get(item.id);
+              const delta = text.slice(before.length);
+              if (current) current.text += delta;
+              else streamText.set(item.id, { kind: item.kind === 'assistant' ? 'text_delta' : 'reasoning_delta', item_id: item.id, text: delta });
+              progressWake ??= setImmediate(flushProgress);
+            }
+          }
+          pending.set(item.id, item);
+          if (item.complete) flushProgress();
+          append(false);
+        },
+        interaction: async (request, withdrawn) => {
+          const active = withdrawn ? AbortSignal.any([signal, withdrawn]) : signal;
+          if (request.kind === 'question') {
+            const operationId = 'harness:question:' + randomUUID();
+            return askHarnessQuestion(this.deps.kernel, request, active, {
+              open: arguments_ => progress<void>('question', { operationId, arguments: arguments_ }),
+              read: withdraw => progress('question_read', { operationId, withdraw }),
+            });
+          }
+          const preview = request.preview?.tool ? harnessHistoryEntry(binding.harness, {
+            id: request.id, kind: 'tool', text: request.detail ?? '', tool: request.preview.tool,
+            ...(request.preview.blocks ? { blocks: request.preview.blocks } : {}),
+          }, cwd) : undefined;
+          const optionId = await permissionService(this.deps.kernel).requestHarnessDecision(runId, active, {
+            open: (operationId, permissionId) => progress<void>('permission', { operationId, permissionId,
+              call: preview?.kind === 'tool' ? { name: preview.name, arguments: preview.arguments }
+                : { name: 'harness.permission', arguments: { request: request.detail } },
+              scope: { reason: request.title, confirmation: 'always', detail: request.detail,
+                options: request.options.map(option => ({ ...option, decision: option.decision ?? 'select' })),
+                ...(preview?.kind === 'tool' && Array.isArray(preview.result.fileDiffs)
+                  ? { fileDiffs: preview.result.fileDiffs } : {}) },
+            }),
+            settle: (operationId, permissionId) => progress<{ optionId: string | null }>('permission_settle', { operationId, permissionId }),
+          });
+          return optionId === null ? { cancelled: true } : { optionId };
+        },
+        usage: usage => { if (usage.scope === 'turn') turnUsage = usage; },
+      }).catch(async error => {
+        await finishSteering();
+        flushProgress();
+        append(true);
+        await publication;
+        throw error;
+      });
+      await finishSteering();
+      flushProgress();
+      append(true);
+      await publication;
+      if (dispatched) {
+        const completeInputTokens = turnUsage?.input === undefined ? null
+          : turnUsage.input + (turnUsage.inputIncludesCache === false ? (turnUsage.cachedInput ?? 0) + (turnUsage.cacheCreated ?? 0) : 0);
+        await progress<void>('append', { entries: [], metrics: {
+          startedAtMs, elapsedMs: Date.now() - startedAtMs,
+          contextTokens: live.connection.contextUsage?.used ?? null, completeInputTokens,
+          usage: { measurement: turnUsage ? 'actual' : 'missing', inputTokens: turnUsage?.input ?? null,
+            outputTokens: turnUsage?.output ?? null, cachedInputTokens: turnUsage?.cachedInput ?? null,
+            cacheWriteTokens: turnUsage?.cacheCreated ?? null },
+        } });
       }
-      this.maintenance?.();
-    })().finally(() => {
-      if (this.cleanupWork === work) this.cleanupWork = undefined;
-    });
-    this.cleanupWork = work;
-    return work;
+      if (signal.aborted) await closing;
+      if (signal.aborted || result.status === 'completed') return { kind: 'complete' };
+      return { kind: 'fail', error: { code: 'harness_turn_failed', message: result.error ?? 'The harness did not complete the turn' } };
+    } catch (error) {
+      if (signal.aborted && (!dispatched || live && !live.failure && !live.peer.disconnected)) {
+        await closing;
+        return { kind: 'complete' };
+      }
+      const reason = error instanceof Error ? error.message : String(error);
+      return dispatched ? { kind: 'pause', reason } : { kind: 'fail', error: { code: 'harness_preparation_failed', message: reason } };
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
   }
   async close() {
     this.stopping = true;
-    for (const refresh of this.historyRefreshes.values()) refresh.controller.abort();
-    await Promise.allSettled([...this.historyRefreshes.values()].map(refresh => refresh.work));
     await this.installer.close();
     await this.programs.close();
     clearInterval(this.idleTimer);
-    await Promise.all([...this.inputAdmissions.keys()].map(id => this.drainInputAdmissions(id)));
-    for (const preparation of this.attachmentPreparations.values()) preparation.controller.abort(new Error('Application Host is stopping'));
-    this.removeChildrenListener?.();
-    for (const task of this.childTasks.values()) task.controller.abort();
     for (const controller of this.terminalObservers.values()) controller.abort();
     for (const controller of this.connectionControllers.values())
       controller.abort(new Error('Application Host is stopping'));
@@ -2469,8 +1568,6 @@ export class ExternalAgentsService {
     if (this.sweeping) await this.sweeping;
     await Promise.allSettled([...this.cacheWrites]);
     const results = await closing;
-    await Promise.allSettled([...this.childTasks.values()].map((task) => task.work));
-    if (this.cleanupWork) await this.cleanupWork;
     for (const live of this.connections.values()) for (const dispose of live.dispose) dispose();
     this.connections.clear();
     const errors = results.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));

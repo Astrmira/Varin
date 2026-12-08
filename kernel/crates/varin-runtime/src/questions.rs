@@ -22,6 +22,7 @@ pub struct Question {
     pub selection: Selection,
     #[serde(default = "required")]
     pub required: bool,
+    pub field: Option<QuestionField>,
 }
 fn required() -> bool { true }
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
@@ -30,6 +31,23 @@ pub enum Selection { #[default] Single, Multiple }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuestionOption { pub id: String, pub label: String }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionField {
+    #[serde(rename = "type")]
+    kind: FieldKind,
+    #[serde(default)]
+    integer: bool,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    min_length: Option<usize>,
+    max_length: Option<usize>,
+    min_items: Option<usize>,
+    max_items: Option<usize>,
+}
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FieldKind { Text, Number, Boolean, Select, Multiselect }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuestionAnswer {
@@ -38,6 +56,46 @@ pub struct QuestionAnswer {
     pub text: String,
     #[serde(default)]
     pub skipped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
+impl QuestionField {
+    fn validate(&self, q: &Question, answer: &mut QuestionAnswer) -> Result<String> {
+        let invalid = || RuntimeError::Invalid(format!("invalid value for question {}", q.id));
+        if !answer.selected_option_ids.is_empty() || !answer.text.is_empty() { return Err(invalid()); }
+        let Some(value) = answer.value.as_ref() else {
+            if q.required { return Err(invalid()); }
+            answer.skipped = true;
+            return Ok("(skipped optional question)".into());
+        };
+        if answer.skipped { return Err(invalid()); }
+        match self.kind {
+            FieldKind::Text if value.as_str().is_some_and(|text| {
+                let length = text.chars().count();
+                self.min_length.is_none_or(|min| length >= min) && self.max_length.is_none_or(|max| length <= max)
+            }) => Ok(value.as_str().unwrap().to_owned()),
+            FieldKind::Number if value.as_f64().is_some_and(|number|
+                (!self.integer || number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0)
+                && self.minimum.is_none_or(|min| number >= min) && self.maximum.is_none_or(|max| number <= max)
+            ) => Ok(value.to_string()),
+            FieldKind::Boolean if value.is_boolean() => Ok(value.to_string()),
+            FieldKind::Select => q.options.iter().find(|option| value.as_str() == Some(option.id.as_str()))
+                .map(|option| option.label.clone()).ok_or_else(invalid),
+            FieldKind::Multiselect => {
+                let values = value.as_array().ok_or_else(invalid)?;
+                let choices = values.iter().filter_map(Value::as_str).collect::<BTreeSet<_>>();
+                if choices.len() != values.len() || self.min_items.is_some_and(|min| values.len() < min)
+                    || self.max_items.is_some_and(|max| values.len() > max) { return Err(invalid()); }
+                let ordered = q.options.iter().filter(|option| choices.contains(option.id.as_str())).collect::<Vec<_>>();
+                if ordered.len() != choices.len() { return Err(invalid()); }
+                let labels = ordered.iter().map(|option| option.label.as_str()).collect::<Vec<_>>().join(", ");
+                answer.value = Some(json!(ordered.iter().map(|option| &option.id).collect::<Vec<_>>()));
+                Ok(labels)
+            }
+            _ => Err(invalid()),
+        }
+    }
 }
 impl QuestionSet {
     pub fn parse(value: Value) -> Result<Self> {
@@ -75,6 +133,15 @@ impl QuestionSet {
         let mut text = Vec::new();
         for (index, q) in self.questions.iter().enumerate() {
             let mut answer = answers.remove(&q.id).expect("question identities checked");
+            if let Some(field) = &q.field {
+                let shown = field.validate(q, &mut answer)?;
+                text.push(format!("{}: {}", q.question, shown));
+                ordered.push(answer);
+                continue;
+            }
+            if answer.value.is_some() {
+                return Err(RuntimeError::Invalid(format!("question {} expects a choice or text", q.id)));
+            }
             let ids: BTreeSet<_> = answer.selected_option_ids.iter().collect();
             if ids.len() != answer.selected_option_ids.len()
                 || ids.iter().any(|id| !q.options.iter().any(|option| &option.id == *id))

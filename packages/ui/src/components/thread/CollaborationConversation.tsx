@@ -113,8 +113,9 @@ export function CollaborationConversation({
                     key={operation.id}
                     operation={operation}
                     enabled={!history.connecting && operation.run_id === run?.id && !run?.cancel_requested}
-                    onDecide={(permissionId, decision) =>
-                      api.decidePermission({ ...identity, operationId: operation.id, permissionId, decision })
+                    onDecide={(permissionId, decision, optionId) =>
+                      api.decidePermission({ ...identity, operationId: operation.id, permissionId, decision,
+                        ...(optionId === undefined ? {} : { optionId }) })
                     }
                   />
                 ))}
