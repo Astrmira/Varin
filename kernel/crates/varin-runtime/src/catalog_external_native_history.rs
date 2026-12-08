@@ -11,6 +11,8 @@ pub struct NativeHistory {
     pub before: Option<String>,
     pub next_cursor: Option<String>,
     pub reconcile: Option<ReconcileTurn>,
+    #[serde(default)]
+    pub media_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +124,7 @@ impl NativeHistory {
             let repair = self.reconcile.as_ref().filter(|r| r.native_id == turn.native_id);
             let turn_id = repair.map(|r| Ok(r.turn_id.clone())).unwrap_or_else(|| product_turn(id, &turn.native_id))?;
             turn.items.iter().map(|item| {
+                if self.media_only && !has_images(item) { return Ok(Value::Null); }
                 if repair.is_some() && item["kind"] == "user" { return Ok(Value::Null); }
                 let native_id = item["id"].as_str().unwrap_or_default();
                 super::required(native_id)?;
@@ -133,9 +136,13 @@ impl NativeHistory {
         }).collect()
     }
 
-    pub(super) fn merge(&self, tx: &Transaction<'_>, conversation: &mut Value, refs: &[Vec<Value>]) -> Result<bool> {
+    pub(super) fn merge(&self, tx: &Transaction<'_>, conversation: &mut Value, refs: &[Vec<Value>],
+        content: &crate::content::ContentStore) -> Result<bool> {
         if conversation["nativeNamespace"] != self.namespace || conversation["sessionId"] != self.session_id {
             return Err(RuntimeError::Conflict("native history belongs to another binding".into()));
+        }
+        if self.media_only {
+            return self.merge_media(tx, conversation["id"].as_str().unwrap(), refs, content);
         }
         if let Some(before) = &self.before {
             if conversation["nativeHistoryBefore"] != *before { return Ok(false); }
@@ -213,4 +220,32 @@ impl NativeHistory {
         }
         Ok(changed)
     }
+
+    fn merge_media(&self, tx: &Transaction<'_>, id: &str, refs: &[Vec<Value>],
+        content: &crate::content::ContentStore) -> Result<bool> {
+        let mut changed = false;
+        for (turn, items) in self.turns.iter().zip(refs) {
+            let turn_id = product_turn(id, &turn.native_id)?;
+            for (item, reference) in turn.items.iter().zip(items) {
+                if reference.is_null() { continue; }
+                let item_id = format!("{turn_id}:{}", item["id"].as_str().unwrap());
+                let saved: Option<String> = tx.query_row(
+                    "SELECT i.body FROM external_items i JOIN external_turns t ON t.id=i.turn_id
+                     WHERE i.id=?1 AND i.conversation_id=?2 AND i.kind=?3
+                     AND json_extract(t.body,'$.origin')='native_history'",
+                    params![item_id,id,item["kind"].as_str()], |r| r.get(0),
+                ).optional()?;
+                let Some(saved) = saved else { continue; };
+                let previous: Value = serde_json::from_str(&saved)?;
+                if &previous == reference || has_images(&content.load(&previous)?) { continue; }
+                tx.execute("UPDATE external_items SET body=?2 WHERE id=?1", params![item_id,encode(reference)?])?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+}
+
+fn has_images(item: &Value) -> bool {
+    item["images"].as_array().is_some_and(|images| !images.is_empty())
 }

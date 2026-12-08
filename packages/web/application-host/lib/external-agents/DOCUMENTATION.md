@@ -32,6 +32,15 @@ Bridges external coding-agent CLIs and harnesses (Codex, Claude Code, Pi RPC, an
   references scoped to the principal, configuration and native store. Catalog
   inserts the binding and first page together. Older pages commit both content
   and cursor, and a recovered native turn keeps its original product identity.
+  History projects image content into the same media field used by live
+  observations. Codex data images and readable local image files become
+  snapshots on the original execution device. Desktop attachment instructions
+  for those images are removed from the displayed request. Missing images keep
+  their placeholder; re-reading can fill missing media on existing imported
+  items by their original identity, without adding turns or replacing saved images.
+  Claude Code, Pi and ACP use the same presentation for the media they record,
+  including structured tool results. Scan previews and conversations share the
+  image viewer.
 - **Native session scanning**. The user selects a device and scans one Agent at
   a time. A scan drains the original directory cursor within a single reader
   lifetime. Managed reads keep the target Host's directory checks. OpenCode uses

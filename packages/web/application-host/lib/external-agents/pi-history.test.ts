@@ -8,9 +8,11 @@ it('pages the active Pi branch across byte boundaries and invalidates offsets wh
   const directory = await mkdtemp(path.join(tmpdir(), 'varin-pi-history-'));
   try {
     const root = await realpath(directory), nativeId = path.join(root, 'session.jsonl');
-    const message = (id: string, parentId: string | null, value: string) =>
-      ({ type: 'message', id, parentId, message: { role: 'user', content: [{ type: 'text', text: value }] } });
-    const first = message('u0', null, '你好'.repeat(30000));
+    const image = { type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' };
+    const message = (id: string, parentId: string | null, value: string, attachment?: typeof image) =>
+      ({ type: 'message', id, parentId, message: { role: 'user', content: [{ type: 'text', text: value }, ...(attachment ? [attachment] : [])] } });
+    const firstText = '你好'.repeat(30000);
+    const first = message('u0', null, firstText, image);
     const turns = Array.from({ length: 23 }, (_, index) => message(`u${index + 1}`, `u${index}`, '相同输入'));
     const encode = (entries: unknown[]) => entries.map(entry => JSON.stringify(entry)).join('\n') + '\n';
     await writeFile(nativeId, encode([
@@ -28,7 +30,8 @@ it('pages the active Pi branch across byte boundaries and invalidates offsets wh
     expect(latest.turns.map(turn => turn.nativeId)).toEqual(turns.slice(3).map(turn => turn.id));
     const earlier = await read(latest.nextCursor);
     expect(earlier.turns.map(turn => turn.nativeId)).toEqual(['u0', 'u1', 'u2', 'u3']);
-    expect(earlier.turns[0]?.items[0]?.text).toBe(first.message.content[0]?.text);
+    expect(earlier.turns[0]?.items[0]?.text).toBe(firstText);
+    expect(earlier.turns[0]?.items[0]?.images).toEqual([{ data: image.data, mimeType: image.mimeType }]);
     await appendFile(nativeId, encode([message('branch-tip', 'u1', '切回原分支')]));
     const branched = await read();
     expect(branched.turns.map(turn => turn.nativeId)).toEqual(['u0', 'u1', 'branch-tip']);

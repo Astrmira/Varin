@@ -1538,7 +1538,7 @@ impl Catalog {
                     if let Some(mut existing) = existing {
                         if !already_published {
                             existing["nativeHistoryBefore"] = json!(history.next_cursor);
-                            history.merge(&tx, &mut existing, &p.native_items)?;
+                            history.merge(&tx, &mut existing, &p.native_items, &self.content)?;
                             touch(&tx, &mut existing)?;
                             super::organization::publish_external(&tx, owner.as_deref(), existing["id"].as_str().unwrap())?;
                         }
@@ -1564,7 +1564,7 @@ impl Catalog {
                 super::organization::admit(&tx,owner.as_deref(),&super::organization::ConversationRef::External{id:id.clone()},organization.as_ref(),organization_parent.as_ref(),&format!("external-create:{id}"))?;
                 super::model_references::admit_external_agent(&tx,&id)?;
                 if let Some(history) = &native_history {
-                    history.merge(&tx, &mut v, &p.native_items)?;
+                    history.merge(&tx, &mut v, &p.native_items, &self.content)?;
                 }
                 event(
                     &tx,
@@ -1683,7 +1683,7 @@ impl Catalog {
             ExternalCommand::SyncNativeHistory { id, native_history } => {
                 let mut value = conversation(&tx, &id)?;
                 let was_published = published(&tx, &id)?;
-                if native_history.merge(&tx, &mut value, &p.native_items)? {
+                if native_history.merge(&tx, &mut value, &p.native_items, &self.content)? {
                     touch(&tx, &mut value)?;
                     if !was_published && published(&tx, &id)? {
                         super::organization::publish_external(&tx, value["principalId"].as_str(), &id)?;

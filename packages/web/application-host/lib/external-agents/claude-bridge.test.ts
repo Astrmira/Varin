@@ -4,11 +4,34 @@ import { query as installedQuery } from '@anthropic-ai/claude-agent-sdk/core';
 import { expect, it, vi } from 'vitest';
 import type { query, Query, Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk/core';
 import { ClaudeBridge } from './claude-bridge.js';
+import { claudeHistoryRequest } from './claude-history.js';
 import { record, type RecordValue } from './transport.js';
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
 const first = '22222222-2222-4222-8222-222222222222';
 const second = '33333333-3333-4333-8333-333333333333';
+
+it('keeps saved Claude user and tool images as history media', async () => {
+  const media = { mimeType: 'image/png', data: 'aW1hZ2U=' };
+  const image = { type: 'image', source: { type: 'base64', media_type: media.mimeType, data: media.data } };
+  const sdk = {
+    getSessionMessages: async () => [
+      { type: 'user', session_id: sessionId, uuid: first, message: { content: [image] } },
+      { type: 'assistant', session_id: sessionId, uuid: second, message: {
+        id: 'reply', content: [{ type: 'tool_use', id: 'tool', name: 'Read', input: {} }],
+      } },
+      { type: 'user', session_id: sessionId, uuid: 'result', message: {
+        content: [{ type: 'tool_result', tool_use_id: 'tool', content: [image] }],
+      } },
+    ],
+  } as unknown as Parameters<typeof claudeHistoryRequest>[0];
+  const history = await claudeHistoryRequest(sdk, 'history/read', { nativeId: sessionId, cwd: '/workspace' });
+  expect(history).toMatchObject({ turns: [{ items: [
+    { kind: 'user', text: '', images: [media] },
+    { kind: 'tool', images: [media], tool: { status: 'completed' } },
+  ] }] });
+});
+
 function fixture() {
   let wake: (() => void) | undefined,
     failure: Error | undefined,

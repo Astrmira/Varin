@@ -45,6 +45,7 @@ it.each([true, false])('discovers authorized ACP sessions with optional replay (
       }
       if (message.method === 'session/load') {
         f.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Question' } });
+        f.update({ sessionUpdate: 'user_message_chunk', content: { type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' } });
         f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First ' } });
         f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply' } });
         f.update({ sessionUpdate: 'plan', entries: [{ content: 'Review files', status: 'in_progress' }] });
@@ -59,7 +60,8 @@ it.each([true, false])('discovers authorized ACP sessions with optional replay (
   expect(list).toMatchObject({ sessions: [{ nativeId: 'native-session', historyAvailable, canResume: true }] });
   const read = await queryAcpSessions(f.peer, 'test-store', { action: 'read', nativeId: 'native-session', namespace: 'test-store' }, allowed);
   expect(read).toMatchObject({ turns: historyAvailable
-    ? [{ status: 'recorded', items: [{ kind: 'user', text: 'Question' }, { kind: 'assistant', text: 'First reply' },
+    ? [{ status: 'recorded', items: [{ kind: 'user', text: 'Question', images: [{ data: 'aW1hZ2U=', mimeType: 'image/png' }] },
+        { kind: 'assistant', text: 'First reply' },
         { kind: 'plan', blocks: [{ kind: 'plan', steps: [{ text: 'Review files', status: 'in_progress' }] }] }] }]
     : [] });
   expect(f.sent.some(value => value.method === 'session/load')).toBe(historyAvailable);

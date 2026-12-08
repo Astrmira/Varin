@@ -21,6 +21,7 @@ import {
   type ExternalInteractionResponse,
   type ExternalItem,
   type ExternalNativeHistoryPage,
+  type ExternalNativeHistoryTurn,
   type ExternalNativeHistorySelection,
   type ExternalNativeSessionPage,
   type ExternalNativeSessionScan,
@@ -45,6 +46,7 @@ import { removePrivateExternalWorkspace } from './private-workspace.js';
 import { cacheableCapabilities, capabilityConfiguration } from './capability-cache.js';
 import { connectCodex } from './codex.js';
 import { readCodexHistory } from './codex-history.js';
+import { readObservedImage } from './observed-images.js';
 import { codexGoal } from './codex-goal.js';
 import { NATIVE_SESSION_READERS, nativeSessionStore, requireNativeSessionReader, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionReader, type NativeTerminalSession } from './native-sessions.js';
 import { managedTerminalSessionId } from '../terminal/managed-owner.js';
@@ -60,6 +62,7 @@ import { ExternalConversationLifecycle } from './conversation-lifecycle.js';
 import { nativeSessionProject } from './native-session-projects.js';
 
 type Spawn = ReturnType<typeof createKernelProcessService>['spawn'];
+type OriginalHistoryPage = Pick<ExternalNativeHistoryPage, 'turns' | 'nextCursor'>;
 interface Live {
   capture?: (key:string,path:string,signal?:AbortSignal)=>Promise<import('./attachments.js').ExternalCapturedFile>;
   attachments?: ExternalAttachmentOwner;
@@ -881,6 +884,54 @@ export class ExternalAgentsService {
       throw new Error('The native session history belongs to another binding');
     return page;
   }
+  private async readOriginalHistory(c: ExternalConversation, namespace: string, sessionId: string, cursor?: string, signal?: AbortSignal) {
+    const resourceOwner = c.executionSource?.resource_owner;
+    const page = await this.queryNativeSessions({
+      configurationId: c.configurationId, ...(resourceOwner ? { resourceOwner } : {}),
+    }, { action: 'read', namespace, nativeId: sessionId, cwd: c.cwd, ...(cursor ? { cursor } : {}) }, signal);
+    if (page.action !== 'read' || page.namespace !== namespace || page.session.nativeId !== sessionId)
+      throw new Error('The original Agent history binding changed');
+    return page;
+  }
+  private async refreshSavedImages(c: ExternalConversation, turns: ExternalNativeHistoryTurn[], signal?: AbortSignal) {
+    if (!c.nativeNamespace || !c.sessionId) return c.revision;
+    const media = turns.flatMap(turn => {
+      const items = turn.items.filter(item => item.images?.length);
+      return items.length ? [{ ...turn, items }] : [];
+    });
+    if (!media.length) return c.revision;
+    const updated = await this.command<ExternalConversation>({
+      action: 'sync_native_history', id: c.id,
+      nativeHistory: { namespace: c.nativeNamespace, sessionId: c.sessionId, turns: media, mediaOnly: true },
+    }, signal);
+    return updated.revision;
+  }
+  private async refreshEarlierSavedImages(
+    { conversation: c, items, turns }: Pick<ExternalConversationSnapshot, 'conversation' | 'items' | 'turns'>,
+    signal?: AbortSignal,
+  ) {
+    if (c.harness !== 'codex' || !c.nativeNamespace || !c.sessionId) return false;
+    const legacy = new Set(items.filter(item => item.kind === 'user' && !item.images?.length &&
+      /(?:^|\n)\[Image(?:: [^\r\n]+)?\](?=\r?\n|$)/.test(item.text)).map(item => item.turnId));
+    const pending = new Set(turns.flatMap(turn => turn.origin === 'native_history' && turn.nativeId && legacy.has(turn.id) ? [turn.nativeId] : []));
+    if (!pending.size) return false;
+    const seen = new Set<string | undefined>();
+    let cursor: string | undefined, revision = c.revision;
+    try {
+      while (pending.size && !seen.has(cursor)) {
+        seen.add(cursor);
+        const page = await this.readOriginalHistory(c, c.nativeNamespace, c.sessionId, cursor, signal);
+        const matches = page.turns.filter(turn => pending.delete(turn.nativeId));
+        revision = await this.refreshSavedImages({ ...c, revision }, matches, signal);
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+    } catch {
+      signal?.throwIfAborted();
+      // Cached history remains readable when the original Agent or file is gone.
+    }
+    return revision !== c.revision;
+  }
   async nativeHistory(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeHistoryPage> {
     const { session, namespace, turns, nextCursor } = await this.readNativeSelection(input, principal, signal);
     return { turns, nextCursor, session: (await this.projectNativeSessions([session], namespace, input.configurationId, principal, signal))[0]! };
@@ -905,7 +956,12 @@ export class ExternalAgentsService {
     requireNativeSessionReader(config);
     const id = `external:${createHash('sha256').update(JSON.stringify(['adopt', principal, input.key])).digest('hex')}`;
     const [existing] = await this.projectNativeSessions([session], namespace, config.id, principal, signal);
-    if (existing?.conversationId) return { ...await this.inspect(existing.conversationId, signal), adoptionStatus: existing.conversationId === id ? 'added' : 'existing' };
+    if (existing?.conversationId) {
+      const saved = await this.inspect(existing.conversationId, signal);
+      const revision = await this.refreshSavedImages(saved, turns, signal);
+      if (revision !== saved.revision) this.notify(saved.id);
+      return { ...saved, revision, adoptionStatus: existing.conversationId === id ? 'added' : 'existing' };
+    }
     if (session.canResume === false)
       throw new ExternalAgentError('resume_unsupported', 'This Agent lists its saved sessions but does not allow continuing them', 409);
     if (session.state === 'active') throw new ExternalAgentError('native_session_busy', 'Stop the original Agent execution before continuing this session', 409);
@@ -1261,16 +1317,14 @@ export class ExternalAgentsService {
       if (before === undefined || value.items.length || !cursor || !c.nativeNamespace || !c.sessionId) break;
       if (seenCursors.has(cursor)) throw new Error('The native session repeated its history cursor');
       seenCursors.add(cursor);
-      const resourceOwner = c.executionSource?.resource_owner;
-      const page = await this.queryNativeSessions({
-        configurationId: c.configurationId, ...(resourceOwner ? { resourceOwner } : {}),
-      }, { action: 'read', namespace: c.nativeNamespace, nativeId: c.sessionId, cursor }, signal);
-      if (page.action !== 'read' || page.namespace !== c.nativeNamespace || page.session.nativeId !== c.sessionId)
-        throw new Error('The native session history belongs to another binding');
+      const page = await this.readOriginalHistory(c, c.nativeNamespace, c.sessionId, cursor, signal);
       await this.command({ action: 'sync_native_history', id, nativeHistory: {
         namespace: page.namespace, sessionId: c.sessionId, turns: page.turns, before: cursor, nextCursor: page.nextCursor,
       } }, signal);
       this.notify(id);
+    }
+    if (before !== undefined && !seenCursors.size && await this.refreshEarlierSavedImages(value, signal)) {
+      value = await this.command({ action: 'read', id, before }, signal);
     }
     const live = this.connections.get(id);
     const items = new Map(value.items.map((v) => [v.id, v]));
@@ -1540,12 +1594,16 @@ export class ExternalAgentsService {
       if (namespace && c.sessionId && (config.harness === 'codex' || config.harness === 'claude')) {
         try {
           const nativeId = c.sessionId;
+          const remote = c.executionSource?.resource_owner.kind === 'managed_host';
           await this.catchUpNativeHistory(c, namespace, nativeId, signal,
             config.harness === 'codex'
-              ? (cursor, metadataOnly) => readCodexHistory(peer, nativeId, cursor, signal, metadataOnly ? 'notLoaded' : 'full')
+              ? (cursor, metadataOnly) => remote && !metadataOnly
+                ? this.readOriginalHistory(c, namespace, nativeId, cursor, signal)
+                : readCodexHistory(peer, nativeId, cursor, signal, metadataOnly ? 'notLoaded' : 'full',
+                  remote ? undefined : filename => readObservedImage(filename, async () => true, signal))
               : async cursor => await peer.request('history/read', {
                 nativeId, cwd: executionCwd, cursor,
-              }, { signal }) as unknown as Awaited<ReturnType<typeof readCodexHistory>>);
+              }, { signal }) as unknown as OriginalHistoryPage);
         } catch (error) {
           if (signal.aborted || peer.disconnected) throw error;
           if (!(error instanceof ExternalAgentError && error.code === 'native_history_unsupported'))
@@ -1615,7 +1673,7 @@ export class ExternalAgentsService {
     }
   }
   private refreshObservedHistory(c: ExternalConversation) {
-    const { id, sessionId, nativeNamespace: namespace, executionSource } = c;
+    const { id, sessionId, nativeNamespace: namespace } = c;
     if (this.stopping || c.deleted || c.activeTurn || c.terminalHandoff || !sessionId || !namespace ||
         (c.harness !== 'codex' && c.harness !== 'claude') || this.connections.has(id) || this.connecting.has(id)) return;
     const previous = this.historyRefreshes.get(id);
@@ -1624,14 +1682,8 @@ export class ExternalAgentsService {
     const work = (previous?.work ?? Promise.resolve()).then(async () => {
       const signal = controller.signal;
       signal.throwIfAborted();
-      const changed = await this.catchUpNativeHistory(c, namespace, sessionId, signal, async cursor => {
-        const result = await this.queryNativeSessions({
-          configurationId: c.configurationId, ...(executionSource ? { resourceOwner: executionSource.resource_owner } : {}),
-        }, { action: 'read', namespace, nativeId: sessionId, cwd: c.cwd, ...(cursor ? { cursor } : {}) }, signal);
-        if (result.action !== 'read' || result.namespace !== namespace || result.session.nativeId !== sessionId)
-          throw new Error('The original Agent history binding changed');
-        return { turns: result.turns, nextCursor: result.nextCursor };
-      });
+      const changed = await this.catchUpNativeHistory(c, namespace, sessionId, signal,
+        cursor => this.readOriginalHistory(c, namespace, sessionId, cursor, signal));
       if (changed) this.notify(id);
     }).catch(error => {
       if (!controller.signal.aborted) this.deps.onError?.(id, error);
@@ -1641,15 +1693,15 @@ export class ExternalAgentsService {
     this.historyRefreshes.set(id, { controller, work });
   }
   private async catchUpNativeHistory(c: ExternalConversation, namespace: string, sessionId: string, signal: AbortSignal,
-    read: (cursor?: string, metadataOnly?: boolean) => ReturnType<typeof readCodexHistory>) {
+    read: (cursor?: string, metadataOnly?: boolean) => Promise<OriginalHistoryPage>) {
     const head = await this.command<{ turnId: string; nativeId: string; status: ExternalTurn['status'] } | null>({
       action: 'native_history_head', id: c.id,
     }, signal);
     const reconcile = head?.status === 'interrupted' ? { turnId: head.turnId, nativeId: head.nativeId } : undefined;
-    const anchorIndex = (turns: Awaited<ReturnType<typeof readCodexHistory>>['turns']) =>
+    const anchorIndex = (turns: ExternalNativeHistoryTurn[]) =>
       turns.findIndex(turn => turn.nativeId === head?.nativeId);
     let revision = c.revision;
-    const commit = async (page: Awaited<ReturnType<typeof readCodexHistory>>) => {
+    const commit = async (page: OriginalHistoryPage) => {
       const anchor = anchorIndex(page.turns);
       const turns = anchor < 0 ? page.turns : page.turns.slice(reconcile ? anchor : anchor + 1);
       if (turns.length) {
@@ -1658,6 +1710,7 @@ export class ExternalAgentsService {
         }, signal);
         revision = result.revision;
       }
+      if (anchor >= 0) revision = await this.refreshSavedImages({ ...c, revision }, page.turns.slice(0, anchor + 1), signal);
     };
     const newest = await read();
     if (head && anchorIndex(newest.turns) < 0) {

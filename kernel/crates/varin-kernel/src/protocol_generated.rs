@@ -102,6 +102,7 @@ pub(crate) const KERNEL_READ_METHODS: &[&str] = &[
     "runtime.child.inspect",
 ];
 pub(crate) const KERNEL_BODY_METHODS: &[&str] = &[
+    "runtime.external.command",
     "runtime.followup.update",
     "runtime.thread.create",
     "runtime.input.submit",

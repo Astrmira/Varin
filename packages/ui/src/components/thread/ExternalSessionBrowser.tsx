@@ -15,6 +15,7 @@ import { openExternalConversationFromNavigation } from '@/lib/agent-runtime/thre
 import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { HarnessIcon } from './HarnessIcon';
 import { ExternalObservedContent } from './ExternalObservedContent';
+import { ExternalObservedImages } from './ExternalObservedImages';
 import { externalObservedText } from './externalObservedText';
 import { useExternalSessionScan, type ScannedAgent } from './useExternalSessionScan';
 
@@ -287,13 +288,13 @@ function SessionBrowserBody({ generation, owner, preferred, cwd, device, open, c
             const key = JSON.stringify([turn.nativeId, item.id]);
             if (item.kind === 'tool') return <div key={key} className="space-y-1">
               <p className="typography-meta text-muted-foreground">{item.tool?.name}</p><ExternalObservedContent blocks={presentExternalTool(viewed.agent.harness, item).blocks} />
+              {item.images?.length ? <ExternalObservedImages item={{ id: key, images: item.images }} /> : null}
             </div>;
             if (item.kind === 'reasoning' || !(item.text || item.images?.length || item.blocks?.length)) return null;
             return <div key={key} className={item.kind === 'user' ? 'whitespace-pre-wrap rounded-lg bg-muted px-3 py-2' : ''}>
+              {item.images?.length ? <ExternalObservedImages item={{ id: key, images: item.images }} /> : null}
               {item.kind === 'user' ? externalObservedText(item) : <MarkdownRenderer content={externalObservedText(item)} messageId={key} variant="assistant" />}
               <ExternalObservedContent blocks={item.blocks} />
-              {item.images?.map((image, index) => <img key={index} loading="lazy" alt="" className="mt-1 max-h-40 max-w-full rounded object-contain"
-                src={`data:${image.mimeType};base64,${image.data}`} />)}
             </div>;
           })}
           {canCopy && turn.forkCheckpoint && <Button size="sm" variant="ghost" disabled={loading}

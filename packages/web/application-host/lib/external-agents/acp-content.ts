@@ -1,6 +1,7 @@
 import type { ExternalContentBlock, ExternalItem } from '@varin/application-client';
 import { record, text } from './transport.js';
 import { observedPlan } from './plan-content.js';
+import { observedImage } from './observed-images.js';
 
 type Item = Omit<ExternalItem, 'turnId'>;
 
@@ -24,15 +25,10 @@ type MessageContent = Pick<Item, 'text' | 'images' | 'blocks'>;
 export function acpContent(value: unknown): MessageContent {
   const content = record(value);
   if (content.type === 'text') return { text: text(content.text) };
-  if (
-    content.type === 'image' &&
-    text(content.data) &&
-    text(content.mimeType).startsWith('image/')
-  )
-    return {
-      text: '',
-      images: [{ data: text(content.data), mimeType: text(content.mimeType) }],
-    };
+  if (content.type === 'image') {
+    const image = observedImage(content.data, content.mimeType);
+    return { text: '', ...(image ? { images: [image] } : {}) };
+  }
   if (content.type === 'resource_link') return resourceContent(content, false);
   if (content.type === 'resource') return resourceContent(record(content.resource), true);
   return { text: '' };

@@ -55,7 +55,6 @@ import { externalComposerKey, threadHostKey, useThreadStore } from '@/stores/use
 import { ToolDisclosureScope } from '@/components/conversation/ToolDisclosure';
 import { DraftAttachmentTray } from './DraftAttachmentTray';
 import { hasDraftInlineImages } from '@/lib/agent-runtime/draftImages';
-import { ConversationImageViewer } from '@/components/images/ConversationImage';
 import { ImageReplyDraftContext } from '@/components/images/useImageReply';
 import type { ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -79,6 +78,7 @@ import { externalSessionInput, normalizeExternalSessionChoice } from './external
 import { selectThreadFiles } from '@/lib/agent-runtime/fileAttachments';
 import { ThreadAttachments } from './ThreadAttachments';
 import { ExternalObservedContent } from './ExternalObservedContent';
+import { ExternalObservedImages } from './ExternalObservedImages';
 import { externalObservedText } from './externalObservedText';
 import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { BotHandoffDialog } from '@/components/sections/bots/BotHandoffDialog';
@@ -98,27 +98,6 @@ function attachNativeTerminal(c: ExternalConversationRecord, handoff: string) {
 
 const inputConfirmed = (turn: ExternalTurn): boolean =>
   !turn.steering || ['appended', 'queued', 'handled'].includes(turn.steering.state);
-function ObservedImages({ item }: { item: ExternalItem }) {
-  const { t } = useI18n();
-  const [selected, setSelected] = React.useState<number>();
-  const image = selected === undefined ? undefined : item.images?.[selected];
-  return <>
-    <div className="mb-3 flex flex-wrap gap-2">
-      {item.images?.map((value, index) => {
-        const number = value.reference ?? index + 1;
-        const label = t('chat.imageReference.token', { number });
-        return <button key={index} type="button" className="relative overflow-hidden rounded-lg border border-border"
-          onClick={() => setSelected(index)} aria-label={label}>
-          <img src={`data:${value.mimeType};base64,${value.data}`} className="size-24 object-cover" alt={label} />
-          <span className="absolute bottom-1 right-1 rounded bg-background/80 px-1 typography-micro text-muted-foreground">{number}</span>
-        </button>;
-      })}
-    </div>
-    {image && selected !== undefined && <ConversationImageViewer src={`data:${image.mimeType};base64,${image.data}`}
-      sourceId={`${item.id}:image:${selected}`} label={t('chat.imageReference.token', { number: image.reference ?? selected + 1 })}
-      onClose={() => setSelected(undefined)} />}
-  </>;
-}
 const Item = React.memo(function Item({
   item,
   active,
@@ -157,7 +136,7 @@ const Item = React.memo(function Item({
       </ChatAgentMessageBubble>
     );
   if (item.kind === 'tool' && item.tool) return <ExternalToolStep item={item} expanded={expanded} openFile={openFile}
-    media={<>{item.images?.length ? <ObservedImages item={item} /> : null}
+    media={<>{item.images?.length ? <ExternalObservedImages item={item} /> : null}
       <ThreadAttachments attachments={item.attachments} read={readAttachment} readPreview={readAttachmentPreview} /></>} />;
   const references = item.kind === 'user' && (item.contentReferences?.length || item.contentReferenceOccurrences?.length);
   return (
@@ -165,7 +144,7 @@ const Item = React.memo(function Item({
       data-conversation-user-message={item.kind === 'user' ? '' : undefined}
       className={item.kind === 'user' ? 'ml-auto w-fit max-w-full rounded-xl bg-[var(--chat-user-message-bg)] px-4 py-3 text-[var(--chat-user-message)]' : 'py-2'}
     >
-      {!references && item.images?.length ? <ObservedImages item={item} /> : null}
+      {!references && item.images?.length ? <ExternalObservedImages item={item} /> : null}
       {references ? <ChatUserReferences message={{ role: 'user', timestamp: 0,
         content: [{ type: 'text', text: item.text }, ...(item.images ?? []).map(image => ({ type: 'image' as const, ...image }))], contentReferences: item.contentReferences,
         contentReferenceOccurrences: item.contentReferenceOccurrences, fileAttachments: item.attachments, attachmentImageReferences: item.attachmentImageReferences }} messageId={item.id} plain={false} readAttachment={readAttachment} /> : <MarkdownRenderer

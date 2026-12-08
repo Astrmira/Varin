@@ -1,5 +1,6 @@
 import type { ExternalItem, ExternalTurn } from '@varin/application-client';
 import { record, text, type RecordValue } from './transport.js';
+import { observedBlockImages } from './observed-images.js';
 type Item = Omit<ExternalItem, 'turnId'>;
 
 /** Pi >=1.5 wire updates carry deltas, not SDK cumulative message snapshots. */
@@ -59,11 +60,14 @@ export class PiContent {
       const id = text(event.toolCallId),
         previous = this.tools.get(id);
       if (!previous?.tool) return;
+      const output = event.result ?? event.partialResult;
+      const images = observedBlockImages(record(output).content);
       const item: Item = {
         ...previous,
+        ...(images.length ? { images } : {}),
         tool: {
           ...previous.tool,
-          output: event.result ?? event.partialResult,
+          output,
           status:
             event.type === 'tool_execution_update'
               ? 'running'

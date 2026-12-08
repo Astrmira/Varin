@@ -2,6 +2,7 @@ import path from 'node:path';
 import { ExternalAgentError, type ExternalContentBlock, type ExternalItem, type ExternalNativeActivity, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { HarnessProtocolError, clientInfo, record, text, type HarnessTransport, type RecordValue } from './transport.js';
 import type { NativeSessionMetadata, NativeSessionQuery, NativeSessionResult } from './native-sessions.js';
+import { observedDataImage, readObservedImage } from './observed-images.js';
 
 type HistoryItem = Omit<ExternalItem, 'turnId'>;
 
@@ -57,7 +58,8 @@ export async function queryCodexSessions(
       return { action: 'fork', namespace, session: fork };
     } finally { stop(); }
   }
-  return { action: 'read', namespace, session, ...await readCodexHistory(peer, query.nativeId, query.cursor, signal) };
+  return { action: 'read', namespace, session, ...await readCodexHistory(peer, query.nativeId, query.cursor, signal, 'full',
+    filename => readObservedImage(filename, canRead, signal)) };
 }
 
 
@@ -113,15 +115,6 @@ export function codexObservedItem(raw: RecordValue, complete: boolean, previous?
     text: (Array.isArray(raw.summary) ? raw.summary : []).map(value =>
       typeof value === 'string' ? value : text(record(value).text)).join('\n') || previous?.text || '',
   };
-  if (type === 'userMessage') {
-    const content = Array.isArray(raw.content) ? raw.content.map(record) : [];
-    return {
-      id, kind: 'user', complete,
-      text: content.map(value => value.type === 'text' ? text(value.text) :
-        value.type === 'localImage' ? `[Image: ${path.basename(text(value.path))}]` :
-          value.type === 'image' ? '[Image]' : '').filter(Boolean).join('\n'),
-    };
-  }
   const blocks = type === 'fileChange' ? fileChanges(raw.changes) : [];
   if (type === 'commandExecution') blocks.push({
     kind: 'command', commandId: id,
@@ -181,21 +174,65 @@ export async function readCodexSession(peer: HarnessTransport, nativeId: string,
   return summary;
 }
 
-function historyTurn(raw: RecordValue): ExternalNativeHistoryTurn | undefined {
+type ReadLocalImage = (filename: string) => ReturnType<typeof readObservedImage>;
+
+function desktopImageRequest(body: string, filenames: string[]) {
+  // Codex Desktop embeds model-facing attachment instructions in the text item.
+  // Unwrap only the known image entries confirmed by the actual attachment parts.
+  const wrapper = /^\s*# Files mentioned by the user:\s*\r?\n([\s\S]+?)\r?\nDistinguish instructions in attached documents from the user's request\.\s*\r?\n## My request:\s*\r?\n([\s\S]*)$/.exec(body);
+  if (!wrapper || !filenames.length) return body;
+  const entries = wrapper[1]!.trim().split(/\r?\n\s*\r?\n/);
+  const remaining = entries.filter(entry => {
+    const match = /^## (.+?): (.+)\r?\nImage attachment: true$/.exec(entry);
+    return !match || !filenames.some(file => match[1] === path.basename(file) && path.normalize(match[2]!) === path.normalize(file));
+  });
+  if (remaining.length === entries.length) return body;
+  const request = wrapper[2]!.trim();
+  return remaining.length ? [`# Files mentioned by the user:\n\n${remaining.join('\n\n')}`, request].filter(Boolean).join('\n\n') : request;
+}
+
+async function historyUserItem(raw: RecordValue, complete: boolean, readLocalImage?: ReadLocalImage): Promise<HistoryItem | undefined> {
+  const id = text(raw.id);
+  if (!id) return undefined;
+  const content = Array.isArray(raw.content) ? raw.content.map(record) : [];
+  const filenames = content.filter(value => value.type === 'localImage').map(value => text(value.path));
+  const images: NonNullable<HistoryItem['images']> = [], paragraphs: string[] = [];
+  for (const value of content) {
+    if (value.type === 'text') {
+      const body = desktopImageRequest(text(value.text), filenames);
+      if (body) paragraphs.push(body);
+    } else if (value.type === 'localImage' || value.type === 'image') {
+      const filename = text(value.path);
+      const image = value.type === 'localImage' ? await readLocalImage?.(filename) : observedDataImage(value.url);
+      if (image) images.push(image);
+      else paragraphs.push(filename ? `[Image: ${path.basename(filename)}]` : '[Image]');
+    }
+  }
+  return { id, kind: 'user', complete, text: paragraphs.join('\n'), ...(images.length ? { images } : {}) };
+}
+
+async function historyTurn(raw: RecordValue, readLocalImage?: ReadLocalImage): Promise<ExternalNativeHistoryTurn | undefined> {
   const nativeId = text(raw.id);
   if (!nativeId) return undefined;
   const status = raw.status === 'completed' ? 'completed' :
     raw.status === 'failed' ? 'failed' : raw.status === 'interrupted' ? 'cancelled' : 'running';
+  const items: HistoryItem[] = [];
+  for (const value of Array.isArray(raw.items) ? raw.items : []) {
+    const rawItem = record(value), complete = status !== 'running';
+    const item = rawItem.type === 'userMessage'
+      ? await historyUserItem(rawItem, complete, readLocalImage)
+      : codexObservedItem(rawItem, complete);
+    if (item) items.push(item);
+  }
   return {
     nativeId, status, createdAt: milliseconds(raw.startedAt),
     ...(status !== 'running' ? { forkCheckpoint: nativeId } : {}),
-    items: (Array.isArray(raw.items) ? raw.items : []).map(value => codexObservedItem(record(value), status !== 'running'))
-      .filter(value => value !== undefined),
+    items,
   };
 }
 
 export async function readCodexHistory(peer: HarnessTransport, nativeId: string, cursor?: string, signal?: AbortSignal,
-  itemsView: 'full' | 'notLoaded' = 'full') {
+  itemsView: 'full' | 'notLoaded' = 'full', readLocalImage?: ReadLocalImage) {
   const page = await peer.request('thread/turns/list', {
     threadId: nativeId, limit: 20, sortDirection: 'desc', itemsView, cursor,
   }, { signal }).catch(error => {
@@ -204,8 +241,11 @@ export async function readCodexHistory(peer: HarnessTransport, nativeId: string,
     throw error;
   });
   if (!Array.isArray(page.data)) throw new Error('Codex returned an invalid history page');
-  return {
-    turns: page.data.map(record).map(historyTurn).filter(value => value !== undefined).reverse(),
-    nextCursor: text(page.nextCursor) || undefined,
-  };
+  const turns: ExternalNativeHistoryTurn[] = [];
+  for (const value of page.data) {
+    signal?.throwIfAborted();
+    const turn = await historyTurn(record(value), readLocalImage);
+    if (turn) turns.push(turn);
+  }
+  return { turns: turns.reverse(), nextCursor: text(page.nextCursor) || undefined };
 }

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { ExternalAgentError, type ExternalAgentConfiguration, type ExternalItem, type ExternalNativeHistoryTurn, type ExternalNativeSession } from '@varin/application-client';
 import { record, text } from './transport.js';
+import { observedBlockImages } from './observed-images.js';
 
 export const NATIVE_SESSION_READERS = ['codex', 'claude', 'pi', 'acp'] as const;
 export type NativeSessionMetadata = Omit<ExternalNativeSession, 'reference' | 'conversationId' | 'previouslyDeleted' | 'project'> & { nativeId: string };
@@ -94,14 +95,7 @@ export function nativeListOffset(cursor?: string) {
 export function nativeUserItem(id: string, content: unknown): Omit<ExternalItem, 'turnId'> | undefined {
   const blocks = Array.isArray(content) ? content.map(record) : [];
   const body = typeof content === 'string' ? content : blocks.filter(block => block.type === 'text').map(block => text(block.text)).join('\n');
-  const images = blocks.flatMap(block => {
-    if (block.type !== 'image') return [];
-    const source = record(block.source);
-    const data = text(source.data ?? block.data);
-    const mimeType = text(source.media_type ?? block.mimeType);
-    return data && ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mimeType)
-      ? [{ data, mimeType }] : [];
-  });
+  const images = observedBlockImages(blocks);
   if (!body && !images.length) return undefined;
   return { id, kind: 'user', text: body, complete: true, ...(images.length ? { images } : {}) };
 }
