@@ -6,7 +6,7 @@ import { useI18n } from '@/lib/i18n';
 import { ComposerModelAssist } from './ComposerModelAssist';
 import { Button } from '@/components/ui/button';
 
-export function ThreadRememberForm({ api, identity, draftKey, initialText, onOpen }: { api: ThreadsAPI; identity: ConversationWorkflowSource; draftKey: string; initialText: string; onOpen?(): void }) {
+export function ThreadRememberForm({ api, identity, draftKey, initialText, replaceInitialText, onOpen }: { api: ThreadsAPI; identity: ConversationWorkflowSource; draftKey: string; initialText: string; replaceInitialText?: boolean; onOpen?(): void }) {
   const { t } = useI18n(), key = `${draftKey}:remember`;
   const sourceId = identity.runtime === 'external' ? identity.id : identity.threadId;
   const branchId = identity.runtime === 'agent' ? identity.branchId : undefined;
@@ -27,7 +27,15 @@ export function ThreadRememberForm({ api, identity, draftKey, initialText, onOpe
     try { const result = await api.workflows.memoryScopes(source); if (alive.current && host === getRuntimeEndpointGeneration()) { setScopes(result); setError(undefined); } }
     catch (cause) { if (alive.current && host === getRuntimeEndpointGeneration()) setError(composerWorkflowFailure(cause)); }
   }, [api, host, source]);
-  React.useEffect(() => { alive.current = true; if (!useThreadDraftStore.getState().drafts[key]) patch({ text: initial.current }); void load(); return () => { alive.current = false; }; }, [key, load, patch]);
+  React.useEffect(() => {
+    alive.current = true;
+    const saved = useThreadDraftStore.getState().drafts[key];
+    if (!saved) patch({ text: initial.current });
+    else if (replaceInitialText && !saved.composerWorkflow?.remember?.pending)
+      patch({ text: initial.current, composerWorkflow: { remember: undefined } });
+    void load();
+    return () => { alive.current = false; };
+  }, [key, load, patch, replaceInitialText]);
   const scopeLabel = (scope: ThreadRememberScope['destination']) => `${t(`composer.workflow.scope.${scope.kind}`)}${'id' in scope ? ` · ${scope.id}` : ''}`;
   const save = async () => {
     if (!api.workflows || pending.current || !current() || !state?.pending && !scopes?.[index]) return;

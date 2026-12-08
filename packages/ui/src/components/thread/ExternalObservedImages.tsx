@@ -13,7 +13,7 @@ export function ExternalObservedImages({ item }: { item: Pick<ExternalItem, 'id'
       {item.images.map((value, index) => {
         const number = value.reference ?? index + 1;
         const label = t('chat.imageReference.token', { number });
-        return <button key={index} type="button" className="relative overflow-hidden rounded-lg border border-border"
+        return <button key={index} type="button" data-chat-image className="relative overflow-hidden rounded-lg border border-border"
           onClick={() => setSelected(index)} aria-label={label}>
           <img src={`data:${value.mimeType};base64,${value.data}`} loading="lazy" className="size-24 object-cover" alt={label} />
           <span className="absolute bottom-1 right-1 rounded bg-background/80 px-1 typography-micro text-muted-foreground">{number}</span>

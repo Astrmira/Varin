@@ -7,6 +7,8 @@ export interface ChatFileTarget {
   directory?: string;
   runtimeKey: string;
   open(): void | Promise<void>;
+  quote?(): void | Promise<void>;
+  desktopPath?: boolean;
   /** Captured by the link's own conversation, including nested retrieval sources. */
   resolve?(): Promise<ChatFileResource>;
 }

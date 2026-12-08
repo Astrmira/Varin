@@ -148,8 +148,9 @@ export const acknowledgeEditorContextAttachments = (captured: readonly EditorCon
 };
 
 /** Freeze the original draft and mapped caret before asynchronous source capture. */
-export function beginContentReferenceInsertion(identity: ThreadIdentity) {
-  const runtimeKey = getRuntimeKey(), threadKey = threadComposerKey(runtimeKey, identity);
+export function beginContentReferenceInsertion(destination: ThreadIdentity | string) {
+  const runtimeKey = getRuntimeKey();
+  const threadKey = typeof destination === 'string' ? destination : threadComposerKey(runtimeKey, destination);
   useThreadDraftStore.getState().patch(threadKey, {});
   const handle = findMarkerComposer(threadKey);
   const anchor = handle?.captureMarkerInsertion();

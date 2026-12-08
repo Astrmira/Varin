@@ -35,7 +35,8 @@ function ToolTargets({ tool, openFile }: {
 }) {
   const { t } = useI18n();
   return <>
-    {tool.path && openFile && <button type="button" className="tool-file-link" title={tool.path} onClick={() => openFile({ path: tool.path! })}>
+    {tool.path && openFile && <button type="button" className="tool-file-link" title={tool.path} data-varin-file-path={tool.path}
+      data-varin-file-link="true" onClick={() => openFile({ path: tool.path! })}>
       <Icon name="file-code" className="size-3.5" /><span className="min-w-0 truncate">{tool.path}</span>
     </button>}
     {tool.url && <div className="work-panel-actions">

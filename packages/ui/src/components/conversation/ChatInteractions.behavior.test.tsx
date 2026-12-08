@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ChatContextMenu, ChatTextSource } from './ChatContextMenu';
+import { ChatContextMenu, ChatTextSource, type ExternalChatMenuOwner } from './ChatContextMenu';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { ChatTurnNavigator } from './ChatTurnNavigator';
 import { ConversationContext, type ConversationPresentation } from './ConversationContext';
@@ -46,7 +46,10 @@ function CapturedMarkdown({ text, offset = 0 }: { text: string; offset?: number 
   return <div ref={node => { if (node) bindRenderedMarkdownSource(node, text, offset); }} dangerouslySetInnerHTML={{ __html: renderMarkdownSync(text) }} />;
 }
 function references(identity: ConversationPresentation['identity']) {
-  return useThreadDraftStore.getState().drafts[threadComposerKey(threadHostKey(), identity)]?.markerObjects?.flatMap(object => {
+  return draftReferences(threadComposerKey(threadHostKey(), identity));
+}
+function draftReferences(key: string) {
+  return useThreadDraftStore.getState().drafts[key]?.markerObjects?.flatMap(object => {
     const reference = object.payload.kind === 'quote' ? object.payload.reference : object.payload.contentReference;
     return reference ? [{ reference }] : [];
   }) ?? [];
@@ -61,6 +64,67 @@ beforeEach(() => {
   window.getSelection = () => ({ isCollapsed: true, rangeCount: 0 }) as Selection;
   vi.spyOn(window.HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 100, left: 0, right: 100, height: 100, width: 100, x: 0, y: 0, toJSON() {} });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+});
+
+it('uses the original external item for a paragraph and the original turn for reply actions', async () => {
+  const fork = vi.fn();
+  const openThread = vi.fn(async () => {});
+  const external: ExternalChatMenuOwner = {
+    id: 'external:origin', title: 'Codex work', draftKey: 'external-draft',
+    itemTurn: () => 'turn-a', readAttachment: async () => new Blob(),
+    turn: id => id === 'turn-a' ? {
+      text: 'First paragraph\n\nSecond paragraph',
+      passages: [{ entryId: 'item-a', start: 0, text: 'First paragraph' }, { entryId: 'item-b', start: 0, text: 'Second paragraph' }],
+      fork,
+    } : undefined,
+    openThread,
+    renderHandoff: () => null,
+  };
+  await act(async () => root.render(<ChatContextMenu sessionId="external" external={external}>
+    <article data-turn-id="turn-a">
+      <ChatTextSource entryId="item-a" text="First paragraph" offset={0} role="assistant">
+        <CapturedMarkdown text="First paragraph" />
+      </ChatTextSource>
+      <ChatTextSource entryId="item-b" text="Second paragraph" offset={0} role="assistant">
+        <CapturedMarkdown text="Second paragraph" />
+      </ChatTextSource>
+    </article>
+  </ChatContextMenu>));
+  await act(async () => container.querySelector('p')!.dispatchEvent(new window.Event('contextmenu', { bubbles: true, cancelable: true })));
+  const menu = container.querySelector('[role="menu"]')!;
+  const choose = (label: string) => act(async () => [...menu.querySelectorAll('button')].find(button => button.textContent === label)!.click());
+  await choose('chat.context.quoteBlock');
+  expect(draftReferences('external-draft')[0]?.reference).toMatchObject({
+    text: 'First paragraph', source: { kind: 'external', conversationId: 'external:origin', turnId: 'turn-a', itemIds: ['item-a'] },
+  });
+  await choose('chat.context.copyTurn');
+  expect(copyTextToClipboard).toHaveBeenCalledWith(external.turn('turn-a')?.text);
+  await choose('chat.messageBody.actions.openThread');
+  expect(openThread).toHaveBeenCalledWith(expect.objectContaining({
+    text: 'First paragraph\n\nSecond paragraph', source: { kind: 'external', conversationId: 'external:origin', turnId: 'turn-a', itemIds: ['item-a', 'item-b'] },
+  }));
+  await choose('external.history.forkHere');
+  expect(fork).toHaveBeenCalledOnce();
+  expect(menu.textContent).toContain('bot.handoff.title');
+  expect(menu.textContent).not.toContain('chat.messageBody.actions.revert');
+});
+
+it('opens the image actions from a read-only external thumbnail button', async () => {
+  const openImage = vi.fn();
+  await act(async () => root.render(<ChatContextMenu sessionId="external" external={{
+    id: 'external:origin', title: 'Original', itemTurn: () => 'turn-a',
+    turn: () => undefined, readAttachment: async () => new Blob(),
+  }}>
+    <article data-turn-id="turn-a" data-conversation-entry-id="image-a">
+      <button data-chat-image onClick={openImage}><img src="data:image/png;base64,aW1hZ2U=" alt="" /><span>1</span></button>
+    </article>
+  </ChatContextMenu>));
+  await act(async () => container.querySelector('span')!.dispatchEvent(new window.Event('contextmenu', { bubbles: true, cancelable: true })));
+  const menu = container.querySelector('[role="menu"]')!;
+  expect(menu.textContent).toContain('chat.context.copyImage');
+  expect(menu.textContent).not.toContain('chat.context.quoteImage');
+  await act(async () => [...menu.querySelectorAll('button')].find(button => button.textContent === 'chat.context.openImage')!.click());
+  expect(openImage).toHaveBeenCalledOnce();
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); resetEditorContextAttachments(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 

@@ -2,7 +2,8 @@ import { retainParkingObservations } from '@varin/application-client';
 import { prepareExternalDraft } from '@/lib/agent-runtime/prepareExternalDraft';
 import { submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
 import { ChatUserReferences } from '@/components/conversation/ChatUserReferences';
-import { acknowledgeDraftMarkers, insertDraftMarker } from '@/lib/agent-editor/contentReferences';
+import { acknowledgeDraftMarkers, insertDraftMarker, referenceMarkerObject } from '@/lib/agent-editor/contentReferences';
+import { beginContentReferenceInsertion } from '@/lib/agent-editor/attachments';
 import { DraftContentReferences } from './DraftContentReferences';
 import { externalFollowupState } from '@/lib/followupPresentation';
 import { draftImageReferences } from '@/lib/images/references';
@@ -19,6 +20,9 @@ import {
   decodeManagedTerminalRef,
   encodeManagedTerminalRef,
   ExternalAgentError,
+  externalToolText,
+  getRuntimeKey,
+  readResourceAsset,
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointChanged,
   type ExternalConversationSnapshot,
@@ -62,13 +66,15 @@ import { ConversationScrollbar } from '@/components/conversation/ConversationScr
 import { ExternalOverview } from './ExternalOverview';
 import { projectExternalFileChanges } from '@/components/conversation/fileChangePreview';
 import { ExternalToolStep } from './ExternalToolPresentation';
-import { ExternalReplyButtons, ExternalReplyMenu } from './ExternalMessageActions';
-import { externalReplyActions, externalReplyReference, type ExternalReplyActions } from './externalReplyActions';
+import { ChatContextMenu, ChatMoreButton, ChatTextSource, type ExternalChatMenuOwner } from '@/components/conversation/ChatContextMenu';
+import { useChatQuoteObject } from '@/components/conversation/chatQuoteObjects';
+import { externalReplyReference } from './externalReplyReference';
 import { openFileInMainEditor } from '@/lib/openFileInMainEditor';
 import { resourceIdFromWorkspacePath, workspacePathFromResourceId } from '@/lib/documents/path';
 import { revealResourceInEditor } from '@/lib/agent-editor/navigation';
 import { useMobilePages } from '@/contexts/mobile-pages';
-import type { ParsedFileReference } from '@/components/chat/fileReferenceParser';
+import { parseFileLink, type ParsedFileReference } from '@/components/chat/fileReferenceParser';
+import type { ChatFileResource, ChatFileTarget } from '@/components/conversation/chatFileTargets';
 import { toast } from '@/components/ui';
 import { ChatAgentMessageBubble } from '@/components/conversation/ChatAgentMessageBubble';
 import { ExternalInteractionForm } from './ExternalInteractionForm';
@@ -103,17 +109,34 @@ const Item = React.memo(function Item({
   active,
   expanded = false,
   openFile,
+  conversationId,
+  title,
+  draftKey,
   readAttachment,
   readAttachmentPreview,
 }: {
   readAttachment(ref: string, signal: AbortSignal): Promise<Blob>;
   readAttachmentPreview?: (ref: string, signal: AbortSignal) => Promise<Blob | null>;
   item: ExternalItem;
+  conversationId: string;
+  title: string;
+  draftKey?: string;
   active: boolean;
   expanded?: boolean;
   openFile(file: ParsedFileReference): void;
 }) {
   const { t } = useI18n();
+  const body = externalObservedText(item);
+  const streaming = active && !item.complete;
+  const captureTool = React.useCallback(() => {
+    const tool = item.tool!;
+    return { ...externalReplyReference(conversationId, title, [item],
+      [tool.name, tool.command, item.text || externalToolText(tool.output)].filter(Boolean).join('\n\n')), title: tool.name };
+  }, [conversationId, title, item]);
+  const toolTarget = useChatQuoteObject(item.tool ? captureTool : undefined);
+  const source = { kind: 'external' as const, conversationId, turnId: item.turnId, itemIds: [item.id] };
+  const attachments = <ThreadAttachments attachments={item.attachments} read={readAttachment} readPreview={readAttachmentPreview}
+    external={{ source, quote: draftKey ? reference => insertDraftMarker(draftKey, referenceMarkerObject(reference)) : undefined }} />;
   if (item.kind === 'reasoning')
     return (
       <ChatThinkingBlock
@@ -130,36 +153,38 @@ const Item = React.memo(function Item({
         kind={item.kind === 'notice' ? 'message' : 'task'}
         senderThreadId={item.senderThreadId}
         text={item.text}
-        attachments={<ThreadAttachments attachments={item.attachments} read={readAttachment} readPreview={readAttachmentPreview} />}
+        attachments={attachments}
       >
-        <MarkdownRenderer content={item.text} messageId={item.id} variant="assistant" />
+        <ChatTextSource entryId={item.id} text={item.text} offset={0}>
+          <MarkdownRenderer content={item.text} messageId={item.id} variant="assistant" />
+        </ChatTextSource>
       </ChatAgentMessageBubble>
     );
-  if (item.kind === 'tool' && item.tool) return <ExternalToolStep item={item} expanded={expanded} openFile={openFile}
-    media={<>{item.images?.length ? <ExternalObservedImages item={item} /> : null}
-      <ThreadAttachments attachments={item.attachments} read={readAttachment} readPreview={readAttachmentPreview} /></>} />;
+  if (item.kind === 'tool' && item.tool) return <div ref={toolTarget} data-chat-quote-object data-conversation-entry-id={item.id}>
+    <ExternalToolStep item={item} expanded={expanded} openFile={openFile}
+      media={<>{item.images?.length ? <ExternalObservedImages item={item} /> : null}{attachments}</>} />
+  </div>;
   const references = item.kind === 'user' && (item.contentReferences?.length || item.contentReferenceOccurrences?.length);
   return (
     <div
+      data-conversation-entry-id={item.id}
       data-conversation-user-message={item.kind === 'user' ? '' : undefined}
       className={item.kind === 'user' ? 'ml-auto w-fit max-w-full rounded-xl bg-[var(--chat-user-message-bg)] px-4 py-3 text-[var(--chat-user-message)]' : 'py-2'}
     >
       {!references && item.images?.length ? <ExternalObservedImages item={item} /> : null}
       {references ? <ChatUserReferences message={{ role: 'user', timestamp: 0,
         content: [{ type: 'text', text: item.text }, ...(item.images ?? []).map(image => ({ type: 'image' as const, ...image }))], contentReferences: item.contentReferences,
-        contentReferenceOccurrences: item.contentReferenceOccurrences, fileAttachments: item.attachments, attachmentImageReferences: item.attachmentImageReferences }} messageId={item.id} plain={false} readAttachment={readAttachment} /> : <MarkdownRenderer
-        content={externalObservedText(item)}
-        messageId={item.id}
-        isStreaming={active && !item.complete && item.kind === 'assistant'}
-        variant={item.kind === 'notice' ? 'tool' : 'assistant'}
-        openFileLink={item.kind === 'assistant' ? openFile : undefined}
-      />}
+        contentReferenceOccurrences: item.contentReferenceOccurrences, fileAttachments: item.attachments, attachmentImageReferences: item.attachmentImageReferences }} messageId={item.id} plain={false} readAttachment={readAttachment} /> :
+        <ChatTextSource entryId={item.id} text={body} offset={0} role={item.kind} streaming={streaming}>
+          <MarkdownRenderer content={body} messageId={item.id} isStreaming={streaming && item.kind === 'assistant'}
+            variant={item.kind === 'notice' ? 'tool' : 'assistant'} openFileLink={item.kind === 'assistant' ? openFile : undefined} />
+        </ChatTextSource>}
       <ExternalObservedContent blocks={item.blocks} openFile={openFile} />
-      <ThreadAttachments attachments={item.attachments} read={readAttachment} readPreview={readAttachmentPreview} />
+      {attachments}
     </div>
   );
 });
-function TurnFooter({ turn, reply, fork }: { turn: ExternalTurn; reply?: ExternalReplyActions; fork?: () => void }) {
+function TurnFooter({ turn, hasReply, canQuote }: { turn: ExternalTurn; hasReply: boolean; canQuote: boolean }) {
   const { t } = useI18n();
   const usage = turn.usage;
   const input = usage?.input,
@@ -176,11 +201,7 @@ function TurnFooter({ turn, reply, fork }: { turn: ExternalTurn; reply?: Externa
   return (
     <div className="mb-6 mt-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 typography-micro text-muted-foreground">
       <div className="flex items-center gap-2">
-        {reply && <ExternalReplyButtons actions={reply} />}
-        {fork && <button type="button" className="flex size-6 items-center justify-center rounded hover:bg-interactive-hover hover:text-foreground"
-          title={t('external.history.forkHere')} aria-label={t('external.history.forkHere')} onClick={fork}>
-          <Icon name="git-branch" className="size-3.5" />
-        </button>}
+        {hasReply && <><ChatMoreButton action="copyTurn" />{canQuote && <ChatMoreButton action="quoteTurn" />}<ChatMoreButton /></>}
         {!turn.recordedOnly && <span>{t(`external.status.${turn.status}`)}</span>}
       </div>
       <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 tabular-nums">
@@ -263,7 +284,7 @@ function projectExternalMessages(items: ExternalItem[], receipts: ExternalTurn[]
 }
 
 function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeader, readAttachment, readAttachmentPreview, forkReply, harness,
-  conversationId, title, draftKey, header, history, bindViewport, onAtEnd }: {
+  conversationId, title, draftKey, header, history, bindViewport, onAtEnd, menu }: {
   sessionId: string;
   readAttachment(ref: string, signal: AbortSignal): Promise<Blob>;
   readAttachmentPreview?: (ref: string, signal: AbortSignal) => Promise<Blob | null>;
@@ -281,6 +302,7 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
   history: TimelineEarlierHistory;
   bindViewport(element: HTMLElement | null): void;
   onAtEnd(atEnd: boolean): void;
+  menu: Pick<ExternalChatMenuOwner, 'openThread' | 'fileTarget' | 'renderHandoff' | 'renderRemember'>;
 }) {
   const mode = useUIStore(state => state.chatRenderMode);
   const collapseWork = useUIStore(state => state.collapseCompletedWork);
@@ -331,19 +353,27 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
   }, [rows, receiptsById, turns]);
   const readPreview = React.useCallback(async (turnId: string) =>
     turns.get(turnId)?.find(item => item.kind === 'user')?.text ?? receiptsById.get(turnId)?.inputPreview ?? '', [turns, receiptsById]);
+  const itemTurns = React.useMemo(() => new Map(visibleItems.map(item => [item.id, item.turnId])), [visibleItems]);
+  const replyMenu = (turnId: string) => {
+    const receipt = receiptsById.get(turnId);
+    const passages = (turns.get(turnId) ?? []).flatMap(item => {
+      if (item.kind !== 'assistant' || work.get(turnId)?.has(item)) return [];
+      const text = externalObservedText(item);
+      return text.trim() ? [{ entryId: item.id, start: 0, text }] : [];
+    });
+    const fork = receipt && !receipt.consumedByTurnId && !receipt.steering && !activeTurn && forkReply &&
+      ['completed', 'failed', 'cancelled'].includes(receipt.status) &&
+      (receipt.forkCheckpoint || harness === 'codex' && receipt.nativeId) ? () => forkReply(receipt.id) : undefined;
+    return { passages, text: passages.map(passage => passage.text).join('\n\n'), fork };
+  };
   const render = ({ item: row }: { item: typeof rows[number] }) => {
     const { group, startsReply, showButton, expanded, visible, receipt, ended } = row;
     const first = group[0]!;
     const turn = turns.get(first.turnId) ?? [];
-    const replyItems = turn.filter(item => item.kind === 'assistant' && !work.get(first.turnId)?.has(item));
-    const reply = replyItems.some(item => item.text.trim()) ? externalReplyActions(conversationId, title, replyItems, draftKey) : undefined;
-    const fork = ended && receipt && !activeTurn && forkReply && receipt.status !== 'interrupted' &&
-      (receipt.forkCheckpoint || harness === 'codex' && receipt.nativeId) ? () => forkReply(receipt.id) : undefined;
     const item = (value: ExternalItem) => <Item readAttachment={readAttachment} readAttachmentPreview={readAttachmentPreview}
-      item={value} openFile={openFile} active={value.turnId === activeTurn} expanded={mode === 'live'} />;
+      item={value} openFile={openFile} active={value.turnId === activeTurn} expanded={mode === 'live'}
+      draftKey={draftKey} conversationId={conversationId} title={title} />;
     const category = first.tool?.category;
-    const rowActions = first.kind === 'assistant' ? reply : (first.kind === 'user' || first.kind === 'notice') && first.text
-      ? externalReplyActions(conversationId, title, [first], draftKey) : undefined;
     return <div className="chat-input-column py-0.5" data-turn-id={first.turnId}>
       {startsReply && replyHeader(receipt?.execution)}
       {showButton && receipt && <WorkProcessHeading active={false} count={work.get(first.turnId)?.size ?? 0}
@@ -352,17 +382,19 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
       {visible && (group.length > 1 ? <ChatExploreSteps id={first.id} name={category === 'read' ? 'file_read' : 'file_search'}
         count={group.length} initiallyExpanded={mode === 'live'}>
         {group.map(value => <React.Fragment key={value.id}>{item(value)}</React.Fragment>)}
-      </ChatExploreSteps> : <ExternalReplyMenu actions={rowActions} fork={fork}><div>{item(first)}</div></ExternalReplyMenu>)}
+      </ChatExploreSteps> : item(first))}
       {ended && receipt && <>
         <ObservedFileSummary changes={turn.filter(item => item.tool?.status !== 'failed' && item.tool?.status !== 'running')
           .map(item => ({ id: item.id, files: projectExternalFileChanges(item.blocks ?? []) }))}
           onOpen={path => openFile({ path })} />
-        <ExternalReplyMenu actions={reply} fork={fork}><div><TurnFooter turn={receipt} reply={reply} fork={fork} /></div></ExternalReplyMenu>
+        <TurnFooter turn={receipt} hasReply={Boolean(replyMenu(first.turnId).text)} canQuote={Boolean(draftKey)} />
         {receipt.error && <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{receipt.error}</p>}
       </>}
     </div>;
   };
-  return <div className="conversation-timeline-surface relative isolate flex min-h-0 flex-1">
+  return <ChatContextMenu sessionId={sessionId} external={{ ...menu, id: conversationId, title, draftKey, readAttachment,
+    turn: replyMenu, itemTurn: id => itemTurns.get(id) }}>
+    <div className="conversation-timeline-surface relative isolate flex min-h-0 flex-1">
     {showNavigator && navigation.runs.length > 1 && <ChatTurnNavigator ref={navigator} runs={navigation.runs} agentName={title}
       initialRunId={navigation.runs.at(-1)?.runId} readPreview={readPreview} onSelect={run => {
         const index = navigation.firstRows.get(run.runId);
@@ -385,7 +417,8 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
         const node = scrollNode.current;
         if (node) onAtEnd(node.scrollHeight - node.scrollTop - node.clientHeight < 80);
       }} renderItem={render} tabIndex={0} />
-  </div>;
+    </div>
+  </ChatContextMenu>;
 }
 export function ExternalConversationView({ id, readOnly = false, turnId }: { id: string; readOnly?: boolean; turnId?: string }) {
   const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
@@ -703,24 +736,55 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
   const workRoot = snapshot?.conversation.executionSource?.live_root?.canonicalRoot ?? snapshot?.conversation.cwd;
   const workOwner = snapshot?.conversation.executionSource?.resource_owner;
   const workWorkspace = snapshot?.conversation.workspaceId;
-  const openFile = React.useCallback((file: ParsedFileReference) => {
+  const resolveFile = React.useCallback((file: ParsedFileReference): ChatFileResource | undefined => {
     if (!workRoot || file.path.includes('://')) return;
     const path = /^(?:[A-Za-z]:[\\/]|[\\/])/.test(file.path) ? file.path : `${workRoot}/${file.path}`;
     const resourceId = resourceIdFromWorkspacePath(workRoot, path);
-    if (!resourceId || resourceId.split('/').includes('..')) { toast.error(t('external.fileUnavailable')); return; }
+    if (!resourceId || resourceId.split('/').includes('..')) return;
+    if (workWorkspace) return { path: workspacePathFromResourceId(workRoot, resourceId), directory: workRoot,
+      location: { resourceOwner: workOwner ?? { kind: 'local' }, root: workRoot, workspaceId: workWorkspace },
+      resource: { workspaceId: workWorkspace, resourceId } };
+    if (workOwner?.kind !== 'managed_host') return { path, directory: workRoot };
+  }, [workRoot, workWorkspace, workOwner]);
+  const openFile = React.useCallback((file: ParsedFileReference) => {
+    const target = resolveFile(file);
+    if (!target) { toast.error(t('external.fileUnavailable')); return; }
     const position = { ...(file.line ? { line: file.line } : {}), ...(file.column ? { column: file.column } : {}) };
-    if (workWorkspace) {
-      const location = { resourceOwner: workOwner ?? { kind: 'local' as const }, root: workRoot, workspaceId: workWorkspace };
+    const { path, directory, location, resource } = target;
+    if (location && resource) {
       if (mobile) {
-        mobile.openDocument({ path: workspacePathFromResourceId(workRoot, resourceId), directory: workRoot,
-          ...position, resource: { location, resourceId, ...position } });
+        mobile.openDocument({ path, directory, ...position, resource: { location, resourceId: resource.resourceId, ...position } });
       } else {
-        revealResourceInEditor({ workspaceId: workWorkspace, workspaceRoot: workRoot, resourceId, resourceOwner: workOwner, ...position });
+        revealResourceInEditor({ workspaceId: resource.workspaceId, workspaceRoot: directory, resourceId: resource.resourceId, resourceOwner: location.resourceOwner, ...position });
       }
-    } else if (workOwner?.kind === 'managed_host' || !openFileInMainEditor(workRoot, path, position)) {
+    } else if (!openFileInMainEditor(directory, path, position)) {
       toast.error(t('external.fileUnavailable'));
     }
-  }, [workRoot, workOwner, workWorkspace, mobile, t]);
+  }, [resolveFile, mobile, t]);
+  const fileMenuTarget = (element: HTMLElement): ChatFileTarget | undefined => {
+    const link = element.getAttribute('data-varin-history-file');
+    const path = element.getAttribute('data-varin-file-path');
+    const file = link ? parseFileLink(link) : path ? { path } : undefined;
+    const target = file && resolveFile(file);
+    if (!file || !target) return undefined;
+    const { location, resource } = target;
+    const runtimeKey = getRuntimeKey();
+    return { path: target.path, directory: target.directory, runtimeKey, open: () => openFile(file), resolve: async () => target,
+      desktopPath: workOwner?.kind !== 'managed_host' && !snapshot?.conversation.nativeWorkspace &&
+        (!snapshot?.conversation.executionSource || snapshot.conversation.executionSource.mode === 'live_root'),
+      quote: !readOnly && location && resource ? async () => {
+        const insertion = beginContentReferenceInsertion(key);
+        try {
+          const ref = `file-selection:${crypto.randomUUID()}`;
+          const data = await readResourceAsset(location, resource.resourceId, { kind: 'raw' });
+          if (runtimeKey !== getRuntimeKey()) return;
+          const filename = target.path.split(/[\\/]/u).at(-1) ?? resource.resourceId;
+          const attachment = await api.uploadAttachment(id, { key: ref, filename, mimeType: data.type, data });
+          insertion.add({ ref, title: attachment.filename, attachment: { ref: attachment.ref },
+            source: { kind: 'external', conversationId: id } });
+        } finally { insertion.dispose(); }
+      } : undefined };
+  };
   if (!snapshot)
     return (
       <p role="status" className="p-6 text-muted-foreground">
@@ -792,6 +856,20 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                 readAttachmentPreview={api.previewAttachment ? (ref, signal) => api.previewAttachment!(id, ref, signal) : undefined}
                 items={messages} activeTurn={activeTurn} openFile={openFile} receipts={snapshot.turns} replyHeader={replyHeader}
                 harness={c.harness} forkReply={!readOnly && c.nativeNamespace ? turn => void forkReply(turn) : undefined}
+                menu={{
+                  fileTarget: fileMenuTarget,
+                  openThread: !readOnly ? async reference => {
+                    const draft = await startThreadFromNavigation({ directory: workOwner?.kind === 'managed_host' ? undefined : c.cwd });
+                    if (host === getRuntimeEndpointGeneration()) await insertDraftMarker(draft, referenceMarkerObject(reference));
+                  } : undefined,
+                  renderHandoff: !readOnly && threads && bots ? (selection, close) =>
+                    <BotHandoffDialog onClose={close} external={{ draftKey: key, conversationId: id, title: c.title, initialText: draft.text, selection }} /> : undefined,
+                  renderRemember: !readOnly && threads?.workflows ? (text, close) => <Dialog open onOpenChange={open => { if (!open) close(); }}>
+                    <DialogContent><DialogHeader><DialogTitle>{t('chat.context.extract')}</DialogTitle></DialogHeader>
+                      <ThreadRememberForm api={threads} identity={{ runtime: 'external', id }} draftKey={key} initialText={text} replaceInitialText />
+                    </DialogContent>
+                  </Dialog> : undefined,
+                }}
                 history={{ available: !turnId && previous != null, loading: history.loading, error: history.error,
                   latencyMs: history.latencyMs, load: loadEarlier }}
                 header={turnId ? <div className="chat-input-column space-y-2">

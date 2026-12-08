@@ -1408,7 +1408,7 @@ export const ChatTimelineEntryList: React.FC<Omit<
                 </TooltipTrigger>
                 <TooltipContent side="bottom">{t('chat.messageBody.actions.copyAnswer')}</TooltipContent>
               </Tooltip>
-              <ChatMoreButton quoteTurn />
+              <ChatMoreButton action="quoteTurn" />
               <ChatMoreButton />
             </div>
           ) : undefined}

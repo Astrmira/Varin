@@ -1,6 +1,6 @@
 import React from 'react';
 import { useChatQuoteObject, captureAttachmentReference, addChatObjectReference } from '@/components/conversation/chatQuoteObjects';
-import { getRuntimeEndpointGeneration, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, type ThreadIdentity, type ThreadsAPI, type ContentReference } from '@varin/application-client';
 import type { Attachment } from '@varin/protocol';
 import { Icon } from '@/components/icon/Icon';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
@@ -17,13 +17,14 @@ type AttachmentReaders = {
   read?: (ref: string, signal: AbortSignal) => Promise<Blob>;
   readPreview?: (ref: string, signal: AbortSignal) => Promise<Blob | null>;
 };
+type ExternalQuote = { source: Extract<ContentReference['source'], { kind: 'external' }>; quote?(reference: ContentReference): Promise<void> };
 /** Fixed typed objects only: names, Markdown paths and arbitrary tool JSON never become file grants. */
-export function ThreadAttachments({ attachments, api, identity, read, readPreview }: Partial<Reader> & AttachmentReaders & { attachments?: readonly Attachment[] }) {
+export function ThreadAttachments({ attachments, api, identity, read, readPreview, external }: Partial<Reader> & AttachmentReaders & { attachments?: readonly Attachment[]; external?: ExternalQuote }) {
   const { t } = useI18n();
   if (!attachments?.length) return null;
   return <div role="group" className="work-file-grid" aria-label={t('chat.attachments.files')}>
     {attachments.map((attachment, index) => <AttachmentCard key={JSON.stringify([getRuntimeEndpointGeneration(), identity, attachment.ref, index])}
-      attachment={attachment} api={api} identity={identity} read={read} readPreview={readPreview} />)}
+      attachment={attachment} api={api} identity={identity} read={read} readPreview={readPreview} external={external} />)}
   </div>;
 }
 
@@ -48,7 +49,7 @@ export function ThreadFileDrafts({ files = [], locked, onRemove, draftKey, onRef
   </div> : null;
 }
 
-function AttachmentCard({ attachment, data, api, identity, read, readPreview, draft }: { attachment: Attachment; data?: Blob; draft?: boolean } & Partial<Reader> & AttachmentReaders) {
+function AttachmentCard({ attachment, data, api, identity, read, readPreview, draft, external }: { attachment: Attachment; data?: Blob; draft?: boolean; external?: ExternalQuote } & Partial<Reader> & AttachmentReaders) {
   const { t } = useI18n();
   const localId=React.useId();
   const host = getRuntimeEndpointGeneration();
@@ -62,9 +63,12 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
   const [error, setError] = React.useState<string>();
   const [busy, setBusy] = React.useState(false);
   const card = React.useRef<HTMLDivElement>(null);
-  const captureReference = React.useCallback(() => captureAttachmentReference(identity!, attachment,
-    card.current?.closest<HTMLElement>('[data-conversation-entry-id]')?.dataset.conversationEntryId), [attachment, identity]);
-  const quoteTarget = useChatQuoteObject(!draft && api && identity && attachment.ref ? captureReference : undefined);
+  const captureReference = React.useCallback((): ContentReference => external
+    ? { ref: `attachment-selection:${crypto.randomUUID()}`, title: attachment.filename, attachment: { ref: attachment.ref }, source: external.source }
+    : captureAttachmentReference(identity!, attachment,
+      card.current?.closest<HTMLElement>('[data-conversation-entry-id]')?.dataset.conversationEntryId), [attachment, identity, external]);
+  const hasTarget = !draft && (external || api && identity) && attachment.ref;
+  const quoteTarget = useChatQuoteObject(hasTarget ? captureReference : undefined);
   const owner = React.useRef<{ controller?: AbortController; url?: string; blob?: Blob }>({});
   React.useEffect(() => {
     const state = owner.current;
@@ -94,8 +98,11 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
     } finally { if (!controller.signal.aborted) { state.controller = undefined; setBusy(false); } }
   };
   const quote = async () => {
-    if (!identity || !api || !attachment.ref || host !== getRuntimeEndpointGeneration()) return;
-    try { await addChatObjectReference(identity, captureReference(), api); }
+    if (!attachment.ref || host !== getRuntimeEndpointGeneration()) return;
+    try {
+      if (external?.quote) await external.quote(captureReference());
+      else if (identity && api) await addChatObjectReference(identity, captureReference(), api);
+    }
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
   };
   const download = async () => {
@@ -130,7 +137,7 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [data, host, image]);
-  return <div ref={node => { card.current = node; quoteTarget(node); }} data-chat-quote-object={!draft && api && identity && attachment.ref ? true : undefined} role="group" aria-label={attachment.filename} aria-busy={busy}
+  return <div ref={node => { card.current = node; quoteTarget(node); }} data-chat-quote-object={hasTarget ? true : undefined} role="group" aria-label={attachment.filename} aria-busy={busy}
     className={draft ? 'min-w-0 max-w-full typography-meta' : 'work-file-tile typography-meta'} data-attachment-ref={attachment.ref || undefined}>
     <button type="button" title={attachment.filename} aria-label={t('chat.attachments.preview', { name: attachment.filename })}
       className="work-file-open flex max-w-full items-center gap-2 text-left" onClick={() => { setOpen(true); void load(); }}>
@@ -139,7 +146,7 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
         <span className="block typography-micro text-muted-foreground">{attachment.filename.includes('.') && `${attachment.filename.split('.').at(-1)!.toUpperCase()} · `}{attachmentSize(attachment.byteLength)}</span></span>
     </button>
     {!draft && <div className="work-hover-actions">
-      {api && identity && attachment.ref && <WorkAction icon="chat-quote" label={t(image ? 'chat.context.quoteImage' : 'chat.context.quoteFile')} disabled={busy} onClick={() => void quote()} />}
+      {(external?.quote || api && identity) && attachment.ref && <WorkAction icon="chat-quote" label={t(image ? 'chat.context.quoteImage' : 'chat.context.quoteFile')} disabled={busy} onClick={() => void quote()} />}
       <WorkAction icon="download" data-chat-attachment-download label={`${t('chat.media.download')}: ${attachment.filename}`} disabled={busy} onClick={() => void download()} />
       {attachment.ref && <WorkAction icon="file-copy" label={`${t('chat.attachments.copyRef')}: ${attachment.filename}`} onClick={() => void copyTextToClipboard(attachment.ref).then(result => { if (!result.ok) setError(result.error); })} />}
     </div>}

@@ -12,19 +12,18 @@ import { useOpenInAppsStore, type OpenInAppOption } from '@/stores/useOpenInApps
 import { AppIcon } from '@/components/desktop/OpenInAppButton';
 import { toast } from '@/components/ui';
 import { Icon } from '@/components/icon/Icon';
-import { useOptionalConversationPresentation } from './ConversationContext';
+import type { ConversationPresentation } from './ConversationContext';
 import { captureFileQuote } from './captureFileQuote';
 import { beginContentReferenceInsertion } from '@/lib/agent-editor/attachments';
 import type { ChatFileResource, ChatFileTarget } from './chatFileTargets';
 
-export function ChatFileMenu({ target }: { target: ChatFileTarget }) {
+export function ChatFileMenu({ target, conversation }: { target: ChatFileTarget; conversation?: Pick<ConversationPresentation, 'identity' | 'api'> }) {
   const { t } = useI18n();
   const { documents, files } = useRuntimeAPIs();
-  const conversation = useOptionalConversationPresentation();
   const availableApps = useOpenInAppsStore(state => state.availableApps);
   const selectedAppId = useOpenInAppsStore(state => state.selectedAppId);
   const initialize = useOpenInAppsStore(state => state.initialize);
-  const local = isDesktopShell() && isDesktopLocalOriginActive();
+  const local = target.desktopPath !== false && isDesktopShell() && isDesktopLocalOriginActive();
   React.useEffect(() => { if (local) initialize(); }, [initialize, local]);
   const editors = availableApps.filter(app => !['finder', 'terminal', 'iterm2', 'ghostty'].includes(app.id));
   const preferred = editors.find(app => app.id === selectedAppId) ?? editors.find(app => app.id === 'vscode') ?? editors[0];
@@ -45,7 +44,7 @@ export function ChatFileMenu({ target }: { target: ChatFileTarget }) {
   };
   const openExternal = async (app?: OpenInAppOption) => {
     const file = await resolve();
-    if (file.location) throw new Error(t('chat.files.managed_source'));
+    if (file.location && !target.desktopPath) throw new Error(t('chat.files.managed_source'));
     if (!(app ? await openDesktopFileInApp(file.path, app.id, app.appName) : await openDesktopPath(file.path))) throw new Error(t('chat.context.fileActionFailed'));
   };
   const copyContent = async () => {
@@ -59,7 +58,9 @@ export function ChatFileMenu({ target }: { target: ChatFileTarget }) {
   };
   const inset = 'pl-8';
   return <>
-    {conversation && <ContextMenuItem className={inset} onClick={() => run(async () => {
+    {(target.quote || conversation) && <ContextMenuItem className={inset} onClick={() => run(async () => {
+      if (target.quote) { await target.quote(); return; }
+      if (!conversation) return;
       const insertion = beginContentReferenceInsertion(conversation.identity);
       try {
         const reference = await captureFileQuote(target, conversation.identity, files, conversation.api.attachments);
@@ -94,7 +95,7 @@ export function ChatFileMenu({ target }: { target: ChatFileTarget }) {
     <ContextMenuItem className={inset} onClick={() => run(copyContent)}>{t('chat.context.copyFileContent')}</ContextMenuItem>
     {local && <ContextMenuItem className={inset} onClick={() => run(async () => {
       const file = await resolve();
-      if (file.location) throw new Error(t('chat.files.managed_source'));
+      if (file.location && !target.desktopPath) throw new Error(t('chat.files.managed_source'));
       if (!await revealDesktopPath(file.path)) throw new Error(t('chat.context.fileActionFailed'));
     })}>{t(window.__VARIN_PLATFORM__ === 'darwin' ? 'common.revealPath.finder' : window.__VARIN_PLATFORM__ === 'win32' ? 'common.revealPath.fileExplorer' : 'common.revealPath.fileManager')}</ContextMenuItem>}
   </>;
