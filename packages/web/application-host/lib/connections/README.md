@@ -28,11 +28,7 @@ minting at the gateway's existing auth owner. Neither a request parameter nor a
 browser-provided URL selects the upstream. Desktop can still connect directly to
 its own loopback forward.
 
-The native SSH tests now run with the Host suite. The gateway test opens real
-HTTP and WebSocket servers and covers body forwarding, authentication and owner
-credential separation. It does not prove connectivity to a real SSH server or a
-graphical desktop. Linux desktop provisioning is a separate capability using
-these connections, not implied by an SSH `ready` status.
+Linux desktop provisioning uses these connections and has its own readiness state.
 
 HTTP/SSE and WebSocket authorization use the same authenticated principal;
 short-lived URL grants retain their issuing session or revalidate the issuing

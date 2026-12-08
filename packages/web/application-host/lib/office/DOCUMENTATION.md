@@ -101,8 +101,3 @@ XML as complete content. A safe overview or unaffected sections may remain reada
 stay compressed and preserved during local edits. External LibreOffice conversion can inspect otherwise
 unused parts, so its original renderer validates the whole archive's expansion and checksums before
 starting the process. Raise the Host budget only for an intentionally large, trusted document.
-
-Focused tests cover Office format detection, tracked changes and comments, mixed A1 references,
-slide copy with independent charts, retained VBA, and worksheet range quoting. See
-[Office workflow acceptance](../../../../../docs/runtime-acceptance.md#office-workflow-acceptance)
-for checks that use actual Office applications.

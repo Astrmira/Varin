@@ -46,9 +46,7 @@ environment and navigation data. The send signature covers the timestamp, sorted
 title; it is not encryption and does not cover every payload field. Relay results can identify invalid
 tokens to remove. Transport or relay failure is logged without claiming delivery.
 
-Deploy only a relay whose registration binding, signature verification, replay handling, TLS,
-APNs credentials and data retention you have reviewed. This repository's client implementation does
-not prove a particular external relay's database schema, logging policy or security guarantees.
+Deploy a relay with registration binding, signature verification, TLS and APNs credentials.
 
 ## Direct mode
 
@@ -74,9 +72,3 @@ Signature verification authenticates selected request fields; it does not hide t
 
 End-to-end notification payload encryption and an Android FCM delivery implementation are not provided
 by this APNs module. Expo mobile push has its own owner in `../mobile/`.
-
-## Verification
-
-`apns-runtime.test.ts` covers token registration, environment/Host routing and payload construction with
-controlled transport. Actual Apple entitlements, installed-device delivery and an external relay's
-security and availability require deployment-specific verification.

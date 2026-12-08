@@ -15,9 +15,8 @@ Varin is an independent workspace and agent harness. Work happens in this reposi
 projects beside it are read-only references.
 
 - The Rust Agent runtime owns native conversation execution: Thread, branch, Run, request and Operation live
-  in its Catalog. [External harnesses](docs/external-agents.md) keep their own loops; Varin records their
-  bindings and observations in the same Catalog without inventing native Runs. The embedded Pi runtime and
-  the old worker transport are retired.
+  in its Catalog. [External harnesses](docs/external-agents.md) keep their own loops; their bindings,
+  inputs and observations currently live in the Catalog's `external_*` tables.
 - `web` is the Application Host and the only backend. Electron embeds it and adds the native shell; mobile
   and remote clients connect to it. `application-client` holds framework-neutral APIs and DTOs; `ui` holds
   React, projections, the Document Registry and editor groups.

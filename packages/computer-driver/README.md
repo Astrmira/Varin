@@ -1,8 +1,7 @@
 # Varin Computer Use drivers
 
 Windows uses the build-time Rust `VarinComputer.exe` helper. Production startup does not load
-PowerShell/C# driver sources, start an interpreter or compile code. Source and cross-target checks are separate from real Windows desktop and signed-package acceptance;
-see [runtime acceptance](../../docs/runtime-acceptance.md).
+PowerShell/C# driver sources, start an interpreter or compile code.
 
 Resident platform helpers for Computer Use (BC4). A driver runs inside the
 target desktop session and speaks a line-delimited JSON protocol on
@@ -129,9 +128,7 @@ Development builds remain explicitly unsigned. Electron uses its existing publis
 configuration for the helper too, then records the final signed-byte digest. Build-time signature
 inspection uses Windows PowerShell; installed Computer operations do not.
 
-The Electron helper lives in the real `app.asar.unpacked` path. Package hooks verify architecture,
-imports, signature and digest, then smoke both roles from that path without compiler/source access.
-Cross-architecture packaging does not claim execution on the other CPU. The helper carries an
+The Electron helper lives in the real `app.asar.unpacked` path. Package hooks verify architecture, imports, signature and digest. The helper carries an
 asInvoker/per-monitor-DPI manifest and stable Varin name, version resources and icon. It never
 self-updates or starts a service; each Host generation owns its matching helper.
 
@@ -184,11 +181,6 @@ explicit observation can request a new session, whose target handles differ
 from the old session. Host takeover/handback still invalidates stored observations
 and queued input; a new controller observation is required after handback.
 
-Linux protocol/session tests do not establish compositor, PipeWire or macOS
-native behavior. Real permission dialogs, source/scale changes, multiple monitors,
-accessibility matching, Unicode input and distribution signing remain platform
-acceptance work; no real-machine validation was run for this implementation.
-
 The **Prepare Desktop** action on a Debian or Ubuntu Linux Host installs its
 native graphical dependencies and creates a systemd-managed Xvnc session.
 Package installation requires root or non-interactive sudo on that Host. A root
@@ -226,9 +218,7 @@ Deleting the VM retains its volumes unless **Delete disks** is selected.
 
 This recipe requires local libvirt, an apt-based guest, and network access to
 Debian and package repositories. Other machines can still be connected as
-remote Hosts. Native KVM boot, desktop operation, and installer behavior must
-be checked on an actual Linux hypervisor; scripted provider tests do not
-establish those results.
+remote Hosts.
 
 ## Composable environment additions
 
@@ -258,8 +248,6 @@ available while these capabilities differ.
 Software installation results are separate from desktop and bridge readiness.
 The Host imports bootstrap results and reports the packages for each component.
 Concurrent install requests serialize and retain their own requested groups.
-LibreOffice/UNO and Chromium/CDP native session behavior still require Linux
-validation; import and protocol tests alone do not establish desktop operation.
 
 The `computer` tool's `artifact` action registers a file beneath that desktop
 user's home on the calling Thread. The dedicated account reads and hashes the
@@ -303,11 +291,3 @@ Drivers are staged inside the compiled Application Host generation at `server/co
 publication replaces code and matching platform artifacts together. Only the target platform is shipped.
 Linux still requires its Python/native desktop packages; this Windows change does not remove Linux's
 interpreter dependency. Mobile and browser-only assets carry no desktop helper.
-
-Portable Rust tests cover relocation, ambiguity, window selection, Unicode/protocol and receipt state.
-Windows-only tests cover in-memory WIC PNG/JPEG encoding and the real helper/pipe handshake, cancellation,
-healthy reuse, retirement and EOF, without querying private applications or injecting input. Host tests
-cover protocol mismatch, correlation, unknown outcomes and independent release. Actual UIA provider
-hangs, Unicode editing, mixed DPI/multi-monitor input, installed x64/ARM64 execution, startup/memory
-measurements and publisher signing still require the corresponding Windows environment; cross-target
-`cargo check` and protocol fixtures do not establish those outcomes.

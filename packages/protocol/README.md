@@ -20,12 +20,8 @@ Change the schema and owning Rust implementation together, then regenerate from 
 bun run kernel:protocol
 ```
 
-Generate DTOs from the schema alongside the owning Rust implementation. The kernel wire protocol is
-version 99, as declared by [the schema](../../kernel/protocol/schema.json). Kernel resource Storage uses
-format 23 (SQLite `user_version` 17), and the Agent Catalog uses format 104. Storage upgrades format 22
-transactionally and still reads its immutable roots. The Agent Catalog upgrades supported older stores
-through its original writer and ordered conversion chain. Unsupported stores fail without rebuilding
-user assets. See [storage ownership](../../docs/architecture.md#state-ownership).
+The schema defines the current private wire version. Catalog and Storage own their respective formats
+and upgrades. [Storage ownership](../../docs/architecture.md#state-ownership)
 
 ## Domain contracts
 
@@ -68,16 +64,3 @@ another consumer.
 implementation used by the Application Host. It is not exported from the browser-safe root. Callers
 own provider selection, credentials, authorization, lifetime and retry policy. Native inference uses
 one dispatch, no adaptive resubmission, and exposes actual dispatch/response/usage observations.
-
-## Verification
-
-Use the scripts declared by this package:
-
-```sh
-bun run --cwd packages/protocol test
-bun run --cwd packages/protocol type-check
-bun run --cwd packages/protocol lint
-```
-
-Protocol changes also require checks in the actual Rust, Host and UI consumers. Type declarations alone
-do not establish admission, authorization, recovery or external-effect behavior.

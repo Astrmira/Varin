@@ -1,6 +1,6 @@
 # Runtime Acceptance Boundaries
 
-Portable unit tests, mocked providers, and in-memory fixtures prove local logic — not packaged installers, real OS mounts, desktop drivers, or physical multi-Host networks. Select relevant checks below based on what changed; leave unrun scenarios explicitly unverified.
+Select the relevant checks below based on what changed.
 
 ## Real-Environment Checklist
 

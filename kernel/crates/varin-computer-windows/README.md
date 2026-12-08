@@ -18,11 +18,6 @@ The build entry resolves Visual Studio/SDK tools and the pinned Rust version, bu
 release with version resources, validates imports/architecture/signature and stages a matching manifest.
 A plain Cargo binary is not a replacement for this verified release artifact.
 
-Portable tests run on every host with `cargo test --manifest-path kernel/Cargo.toml -p
-varin-computer-windows --locked`. Windows-only tests use the real helper/control pipe and in-memory WIC
-images, never a private application or injected desktop input. Cross-target `cargo check --tests` checks
-bindings and test compilation; it does not prove native execution, linking, signature or desktop behavior.
-
 The operation worker owns MTA COM objects. The main thread monitors stdin and the separate control
 thread owns a one-user, local-only pipe. Only short input sends/tracking share the input lock. No UIA,
 synchronous message or capture call may run while holding that lock. The read-only capture role does
@@ -70,7 +65,3 @@ Additional real-UIA acceptance (Windows interactive session only):
 cargo test --manifest-path kernel/Cargo.toml -p varin-computer-windows \
   retained_native_queries_state_actions_and_window_lifetime -- --ignored
 ```
-
-This test creates its own standard Win32 controls and exercises native matching, retained references,
-state no-ops/verification, outline truncation, release and window lifetime. It does not read unrelated
-applications or inject physical input. Cross-target compilation alone does not establish its result.

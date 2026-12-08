@@ -39,7 +39,3 @@ Hosts, missing session tokens and unsupported queued-file imports do not acquire
 The clipboard exposes its captured references to the existing selection lifetime owner; replacing
 or clearing that clipboard releases the prior clipboard roots. Cross-process/Host clipboard import
 is not a new material-transfer protocol and falls back or reports unavailable explicitly.
-
-Behavior tests exercise real CodeMirror state/view transactions, clipboard events, pointer/touch
-hold cancellation and edge scrolling, IME, unmount/remount and acceptance history reset. Geometry is
-injected for the DOM tests; they are not a substitute for physical iOS/Android or visual browser QA.

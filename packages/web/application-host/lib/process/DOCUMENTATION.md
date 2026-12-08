@@ -62,13 +62,3 @@ connection. The sole Storage retains durable records. Windows uses named Jobs; L
 plus a subreaper for reparented descendants; other Unix platforms use managed-session observation.
 This is not a hostile-code sandbox. Unproven old-epoch exits stay unknown rather than being inferred
 from a stale PID. Linux/macOS implementation is not claimed as locally tested on Windows.
-
-## Verification
-
-`native-process.test-helper.ts` uses an isolated real release kernel, never a production import.
-`bun run test:kernel` requires that binary and runs
-[../kernel/kernel-process.native.test.ts](../kernel/kernel-process.native.test.ts) and
-[../kernel/process-consumers.native.test.ts](../kernel/process-consumers.native.test.ts): binary streams, PTY/resize,
-input deduplication, bounded backpressure, leases/revocation, descendant drainage, Host/kernel loss,
-retained writers, and actual LSP/DAP/task/test consumers. Existing synchronous fake-child unit seams
-are kept distinct from native evidence.

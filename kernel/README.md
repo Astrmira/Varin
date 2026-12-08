@@ -35,171 +35,37 @@ than trusting supplied workspace, Run or operation IDs.
 
 ## Transport lifetime
 
-The Host provides private local control/content endpoints and a fresh bearer via stdin bootstrap.
-Unix uses local sockets; Windows uses overlapped named pipes. Stderr is diagnostic only. Both channels
-authenticate the same epoch, and loss of either invalidates it.
-
-Control uses framed JSON independently of data backpressure. The data connection has typed frames:
-small messages encode and decode inline, without a worker or per-message handshake. Larger bodies use
-worker encoding/hydration and acknowledged stream chunks. A single writer alternates ready chunks with
-inline frames; packet bounds never limit total content. Thresholds and admission budgets are defined in
-[the protocol schema](protocol/schema.json), not product-level content limits.
-
-Protocol 97 carries document codec bytes and Blob chunks on that same authenticated data lane.
-An attached body starts with a zero byte, a big-endian u32 JSON metadata length, that metadata,
-and the exact bytes. Inline and streamed frames share this representation. The request still
-goes through normal arrival ordering, grant checks, cancellation and receipt handling.
-JSON consumers can still request the Base64 representation of a binary result.
-
-In-flight requests and large-body stream credits are independent. Stream credit includes hydration and
-returns only when the stream actually settles. Host requests, control-response requests and reverse
-bridge replies have independent body admission, so a nested Host↔Rust call cannot consume the credit
-needed to finish its parent. Rust codec workers follow available CPU parallelism rather than the
-request window. Progress batches enter a bounded FIFO with socket backpressure, not a remote round trip;
-the existing producer still coalesces deltas while its consumer is blocked.
-
-A monotonic arrival sequence orders inline requests and stream offers across the two sockets, before
-body work. The receiver registers cancellation and input ordering immediately at that arrival. A control
-cancel that overtakes an inline frame waits only for that arrival, with no unbounded retired-ID cache.
-Stream offers reserve input ordering before encoding or waiting for a body credit; only those streams
-need the pre-body cancellation handshake.
-Registering an outgoing stream and enqueueing its OPEN share the scheduler lock. Encoders can only
-discover it after OPEN is queued, so concurrent scheduling cannot publish BEGIN ahead of OPEN.
-
-Queued cancellation, observer cancellation and domain completion differ. Returning transport credit
-cannot prove an accepted executor stopped. Client/worker shutdown retains original requests, owner locks
-and physical resources until their actual work drains. A lost response remains an explicit failure or
-unknown outcome, never permission to start a fallback writer.
-
-On Windows/Linux, `--watch-directories` is a separate helper mode of the same executable. It owns only
-OS notification handles and private metadata pipes, not Catalog, Storage or tool execution. Its coverage
-and reuse limits are in [Documents observation](../packages/web/application-host/lib/documents/DOCUMENTATION.md#filesystem-observation).
+The Host and kernel communicate over authenticated private local control and content channels.
+[The protocol schema](protocol/schema.json) defines their messages and stream framing. The Host and
+kernel ship together; domain owners retain their own permissions and state. The directory watcher is
+a separate kernel helper. [Documents observation](../packages/web/application-host/lib/documents/DOCUMENTATION.md#filesystem-observation)
 
 ## Storage and file authority
 
-Storage has one OS-held `kernel.lock` and its own `catalog.sqlite`, separate from the Agent Catalog.
-[core.rs](crates/varin-kernel/src/storage/core.rs) defines and accepts the current Storage format, SQLite
-`user_version` and schema fingerprint; it has no older-generation conversion chain. The format
-probe precedes opening the writer, and structural validation precedes staging/ephemeral-pin cleanup.
-Unsupported/future/malformed/corrupt stores are errors and their assets are preserved. Agent Catalog
-upgrades do not upgrade this domain. Workspace files, Git, native Pi data and external configuration
-are separate assets; no second TS writer or import fallback is selected.
+Rust Storage owns file content, immutable workspace trees, revisions, file leases and recovery
+records. It uses its own database and storage format, separate from the Agent Catalog. Supported
+stored formats are upgraded by [core.rs](crates/varin-kernel/src/storage/core.rs); operational upgrade
+and backup instructions are in [cold backup](../docs/ops/cold-backup.md).
 
-Native grants bind current Thread/Run authority. The four retired session identity fields remain
-null in new serialized grant records for historical decoding; non-null values cannot authorize access
-or grant reissue. Legacy session-owned records and candidate owners fail closed for overwrite,
-release, preparation replay and publication, including cached receipts. There is no user-asset rewrite.
+Native Workspace mounts provide isolated working branches with platform filesystem backends.
+[Resources](../docs/resources.md#immutable-workingstate--native-workspaces) describes their user
+behavior and supported platforms. The kernel modules below own their underlying state.
 
-Storage owns immutable tree roots, revisions, SHA-256 objects, pins, references, typed domain records,
-Recovery/Integration phases and idempotent original-operation receipts. Bytes are verified/flushed before
-references publish. Logical release and physical cleanup have distinct results; failed deletion remains
-retryable and cannot be reported as successful zero-byte cleanup.
-
-Branch imports build unpublished immutable candidates in finite upload transactions. Active builders
-retain their base/candidate roots through GC; abort or original-grant revocation releases that retention.
-Final publication checks content ownership again before publishing the branch and original receipt.
-Namespace batches share both path and child-index ancestor rebuilds and leave untouched subtrees intact.
-Sorted child patches are applied together with height-aware AVL joins, rather than retaining an
-intermediate index spine for every inserted child. Existing roots and publication receipts are unchanged.
-Temporary content owners
-can be released in transport-sized batches under their original workspace/grant, without one queued
-request per object; a failed cleanup keeps the Host ownership hints available for retry.
-
-`branch.path.inspect/apply` observe and conditionally update paths in that same tree. Disjoint files
-can commit without a whole-head revision fence; destructive directory changes require their subtree
-identity or a whole-head fence. `branch.rename` atomically grafts an unchanged subtree by identity.
-Implicit ancestors are directories, including when a baseline did not store explicit directory metadata.
-`branch.fork` selects a current root or exact retained pin in the original transaction; replay does not
-reselect a later parent head. All paths, source workspace and pin ownership are checked before replay.
-Exact branch/pin blob reads use the actual path state as proof, rather than derived intermediate-root
-indexes that GC may release. These are namespace primitives, not mounted filesystem or open-handle APIs.
-
-Native filesystem implementation is split by owner; product behavior and current support are in
-[resources](../docs/resources.md#immutable-workingstate--native-workspaces), rather than a second feature list here.
-
-| Entry | Responsibility and non-obvious boundary |
+| Entry | Responsibility |
 | --- | --- |
-| [workspace_files.rs](crates/varin-kernel/src/storage/workspace_files.rs) | Immutable bases, private append-only ranges and retained generations. Sealing and backing cleanup run on workers; durable success follows publication, not a process-local write. |
-| [workspace_session.rs](crates/varin-kernel/src/storage/workspace_session.rs) | One session per branch/owner; synchronous metadata commands and admitted byte handles. Directory lookup does not open every body. Rename keeps identity; unlink/recreate does not. |
-| [workspace_metadata.rs](crates/varin-kernel/src/storage/workspace_metadata.rs) | Original attributes, stable inode identity and paired immutable metadata roots. Equal body hashes do not justify borrowing another revision's attributes. |
-| [workspace_resources.rs](crates/varin-kernel/src/workspace_resources.rs) | Mount generations, leases, checkpoint/result publication and drain. Project filesystem ownership and Run/Operation leases have different lifetimes. |
-| [workspace_adoption.rs](crates/varin-kernel/src/workspace_adoption.rs) | One stabilized physical-source import, native attributes and private Git administration. Failure reclaims the unpublished candidate without changing the original directory. |
-| [workspace backend](crates/varin-kernel/src/workspace_backend.rs), [mount adapters](crates/varin-kernel/src/workspace_mount) | Explicit capability inspection and actual OS callbacks; compiled support is not installed/authorized platform capability. |
+| [workspace_files.rs](crates/varin-kernel/src/storage/workspace_files.rs) | Immutable file content and working ranges |
+| [workspace_session.rs](crates/varin-kernel/src/storage/workspace_session.rs) | Branch filesystem sessions |
+| [workspace_metadata.rs](crates/varin-kernel/src/storage/workspace_metadata.rs) | Filesystem metadata and identities |
+| [workspace_resources.rs](crates/varin-kernel/src/workspace_resources.rs) | Mounts, leases and publication |
+| [workspace_adoption.rs](crates/varin-kernel/src/storage/workspace_adoption.rs) | Import of physical directories |
+| [workspace backend](crates/varin-kernel/src/workspace_backend.rs), [mount adapters](crates/varin-kernel/src/workspace_mount) | Platform mount capabilities and callbacks |
 
-Checkpoints retain the current namespace, attributes and dirty ranges before workers seal files; parent
-writes continue into a separate generation. Generic branch mutations cannot bypass a live session.
-Metadata uses the existing private-tree/GC graph, not user files or another database. Deleting a branch
-releases its paired metadata while retained pins/revisions continue owning their selected values.
-Privileged metadata branches/control records are not public mutation targets. Source/root, pin and
-operation identity remain authoritative through replay, revocation and publication.
+Mounts require the selected platform component. FUSE supports hard links; WinFsp does not. Mounted
+metadata preservation does not provide complete ACL enforcement. Unsupported native names, reparse
+data and resource-fork operations are reported by the relevant backend. [macOS workspace driver](../packages/workspace-driver/macos/README.md)
 
-Mount startup, sealing, detach and executor shutdown wait on workers so the Storage owner can serve
-callbacks. Closing seals new open/create admission but retains the dispatcher until actual references
-close. Close events drive cleanup retries; an unfinished drain never becomes a successful detach.
-Result preparation compares persistent subtrees and seals changed ranges, not an entire recapture.
-Publication appends the selected immutable revision without overwriting subsequent live writes.
-
-The default mount feature includes WinFsp and Linux/macOS FUSE, but never installs system components.
-Windows delay-loads the registered WinFsp DLL at mount admission and needs libclang to build bindings.
-Linux requires the actual FUSE device and permitted mount route. Writeback-cache checkpoints require
-negotiated FUSE_HAS_SYNCFS and completion of the original syncfs; an opcode version alone is not proof.
-Other backends keep their scoped active-writer obstacle while ordinary cached I/O and mmap stay enabled.
-Subtree fork checks real inode aliases under the namespace lock, so an unrelated writer does not block
-it and an outside hard-link alias cannot evade the selected fence.
-
-macOS selects the staged, enabled [FSKit executor](../packages/workspace-driver/macos/README.md) when
-supported, otherwise installed macFUSE. Inspection does not enable extensions or open settings;
-only the explicit user action does. macFUSE uses the installed libfuse3 session API, not accidental
-compat25 selection. Native callbacks retain the original session/fd until setup failure or actual detach.
-See [fuser patches](vendor/fuser/VARIN_PATCHES.md) for loading, capability and retryable-detach details.
-The bundled extension is staged/signed with its own entitlements; CI compilation does not enable it.
-Missing components fail mount admission, not ordinary application startup.
-
-Mount callbacks preserve native metadata, but that does not qualify complete ACL enforcement.
-Positioned resource-fork I/O remains explicitly unsupported. FUSE supports hard links; WinFsp's protocol
-does not. Windows symlinks/junctions keep their actual reparse data; unsupported tags or conversion of
-nonempty/multiple-name inodes fail rather than discard hidden data. Remaining native-name, mapping and
-reparse representation limits are reported honestly. Restore/reopen cannot preserve old OS handles
-or unpublished process-local writes.
-
-The ignored `native_workspace_mounts_share_storage_and_keep_fork_independent` test in
-[workspace_mount](crates/varin-kernel/src/workspace_mount) uses real processes and mount paths.
-Run it explicitly with the mount feature on a host where the component is already enabled; the
-[verification entry](#verification-entry-points) explains ignored tests. Cache-fence cases keep a dirty
-shared mapping across fork and modify the parent again; msync or closing a descriptor is not substituted
-for the native boundary. Component-free CI and compilation do not establish real-platform acceptance.
-
-Current consumer binding is implemented: the Host [native workspace owner](../packages/web/application-host/lib/kernel/native-workspaces.ts)
-opens logical branch identities into an epoch-specific mount generation; Documents and
-[external Harness sources](../packages/web/application-host/lib/external-agents/source.ts) acquire that
-view rather than persisting its path as authority. [native_sources.rs](crates/varin-kernel/src/storage/native_sources.rs)
-admits the corresponding root, and file/process workers keep physical I/O outside the Storage actor
-so mount callbacks can reach the same owner. Reopening rebuilds the mount from durable branch state;
-it does not preserve old OS handles or prove unpublished process-local writes survived a crash.
-
-Remaining representation limits include lossless native names and opaque reparse backing data.
-Writable mappings require the selected backend's actual cache fence; unsupported connections retain
-the scoped active-writer obstacle rather than silently promising a snapshot. FSKit selection, mounted
-I/O, restart and cleanup still need their stated real-platform acceptance; implementation is not qualification.
-
-Root admission queries an index of pending file operations; protocol traffic is not scanned as
-file recovery work. Query indexes are rebuildable and leave the record format unchanged. Ordinary
-`storage.health` returns statistics with `integrity: not_checked`; only `deep: true` runs integrity checks.
-
-Host Documents admits a canonical root; scoped Rust file resources own exact/subtree leases, capture,
-conditional apply, mkdir/remove/rename, scan/measure/materialize and restart reconciliation. Waiting
-plans acquire their whole resource set, not partial leases. Read/read overlaps and disjoint work can
-proceed. Original grant/root identity is rechecked at effect/completion boundaries.
-
-Finite file workers perform hashing, cold blob verification, range reading, inventory and materialization
-outside Storage's short authority sections. Transient exact-hash references and physical leases remain
-until real worker exit. Cancellation/revocation closes access without deleting a reader's in-flight bytes.
-These references are retention, not a new authorization grant.
-
-Materialization uses verified staging/backup/promotion and factual restart observations. Linux/macOS can
-try clone backends with byte-copy fallback; Windows currently reports copy and unknown allocation.
-Interrupted paths are not destructively cleaned up when their identity cannot be proved. Git stays a
-semantic inventory/filter/worktree adapter and never becomes a parallel body writer.
+Host Documents admits roots and coordinates editor buffers. Rust file owners handle physical reads,
+writes, moves and recovery against those admitted roots.
 
 ## Process authority
 
@@ -275,7 +141,7 @@ Storage actor, and files are copied rather than hard-linked to immutable object 
 retains the exact source record, current generation and actual Run or external consumer; release
 waits for real process exit and preserves unexpected or modified files.
 
-`file.capture` may atomically retain its exact receipt with `retentionRecordId`. Native file-write
-receipts publish typed attachment references in the original effect transaction. `file_read` accepts
+`file.capture` can retain a fixed version for an attachment. Ordinary file edits change the workspace;
+explicit file delivery captures an attachment for the recipient. `file_read` accepts
 an authorized reference even without a physical Source, while path reads keep their original grant
 checks. `resource_read` exposes content and execution-path views through the frozen resource owner.

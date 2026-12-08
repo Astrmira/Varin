@@ -25,24 +25,10 @@ Traffic is modeled as three stacked layers. The relay understands only Layer 1; 
 
 ## Entrypoints and structure
 
-Host side (`packages/web/application-host/lib/relay/`):
-- `endpoint.ts` resolves a self-hosted URL or node directory before the official service. The Host and `varin connect-url` share the endpoint resolver.
-- `service.ts` starts relay registration when a pending invitation or device grant needs it. Invitations and devices record the allowed connection scope. The Host owner manages the trusted node list separately. Official registration, directory requests and STUN require consent. The settings UI displays the affected devices before disconnecting the official service.
-- `node.ts` pairs sockets by Host identity and connection ID. The Host confirms admission over its authenticated control connection. Forwarding preserves frame order and pauses reads as downstream writes back up. The node reserves room for the two directions of each link against its configured buffer budget.
-- `host-session.ts` owns the authenticated encryption handshake and multiplexed session on either a WebSocket or a WebRTC DataChannel. `peer-host.ts` loads the Node WebRTC implementation during authorized negotiation and binds the new channel to the same device and attempt.
-- `identity.ts` — the host's stable identity: the long-lived signing keypair (shared with the push relay, defines the routing id) plus a long-lived encryption keypair (the E2EE trust anchor). Reused across restarts; never rotated implicitly.
-- `signing-key.ts` — storage/derivation of the signing keypair and the routing id, shared with the notifications runtime.
-- `host-client.ts` — the long-lived connection manager: one outbound control connection to the relay, a per-client data connection for each connected device, reconnect/backoff, and the E2EE responder handshake per connection.
-- `host-lock.ts` — the per-machine host claim. Every local instance sharing the data dir shares the relay identity (same serverId), so concurrent relay hosts evict each other at the relay worker (`4001: Control replaced`) and paired devices land on whichever local process won last. The claim file (`<data-dir>/relay-host.lock`, `{ pid }`) makes this deterministic: `service.ts` only starts the host when no LIVE process holds the claim (stale claims from dead pids are ignored), goes to `standby` otherwise, and a 30s watcher both takes over when the claimant dies and stands down when another process claims. Explicit user intent — creating a pairing link or hitting `/relay/enable` — force-claims; the previous holder's watcher sees the takeover and backs off instead of fighting. The claim is cooperative (the relay worker still enforces the single host slot); it only decides which process keeps retrying.
-- `tunnel-host.ts` — the per-connection dispatcher: decrypts tunnel frames and forwards HTTP/SSE/WS to the local server over loopback, then streams responses back. Enforces a path allowlist and never injects credentials.
-- `e2ee.ts`, `tunnel-codec.ts` — host-side TypeScript implementations of the shared crypto and framing (see "Two implementations" below).
-
-Client side (`packages/ui/src/lib/relay/`):
-- `protocol.ts` — the shared contract: constants, frame types, message shapes. The normative source both implementations follow.
-- `crypto.ts`, `handshake.ts` — the E2EE primitives and handshake state machines (initiator + responder).
-- `tunnel-codec.ts` — Layer 3 frame codec, fragmentation, and outbound frame batching.
-- `tunnel-client.ts` — the client tunnel: exposes a `fetch()`-compatible and a WebSocket-compatible surface backed by the encrypted tunnel.
-- `tunnel-payloads.ts`, `runtime-tunnel.ts`, `runtime-socket.ts` — payload helpers, the active-tunnel singleton, and the shared "open a runtime WebSocket the right way" helper.
+Host-side [service.ts](service.ts), [host-client.ts](host-client.ts), [host-session.ts](host-session.ts)
+and [tunnel-host.ts](tunnel-host.ts) manage registration, encrypted sessions and local dispatch.
+[node.ts](node.ts) owns relay routing. Client transport and encryption live in
+[packages/ui/src/lib/relay](../../../../ui/src/lib/relay).
 
 Relay is a transport candidate inside the unified **pairing v2** payload (`packages/ui/src/lib/connectionPayload.ts`). The payload carries one Host routing ID and encryption public key, plus ordered entries with the currently registered node addresses. A directory entry also carries the directory URL, preferred region and node IDs. Clients keep one device credential and redeem a pairing secret once on the winning route. They use the pinned Host key to verify each new relay endpoint before sending credentials.
 
@@ -51,7 +37,7 @@ Relay is a transport candidate inside the unified **pairing v2** payload (`packa
 Everything a client normally sends to the single Varin origin:
 - **HTTP** — Varin APIs under `/api/*`, plus `/auth/*` and `/health`.
 - **SSE** — long-lived streamed responses (the event stream and notifications). These are just HTTP responses whose body streams; the tunnel needs no special SSE handling.
-- **WebSocket** — terminal I/O and dictation endpoints that use a real socket. Native Thread events use authenticated HTTP/SSE.
+- **WebSocket** — terminal I/O, dictation and multiplexed observations.
 
 The host dispatcher restricts tunneled traffic to explicit path allowlists (one for HTTP, one for WS).
 
@@ -264,23 +250,9 @@ public protocol and can be copied to a separate CI or probe host.
 
 ## Candidate refresh (staying off the relay when direct works)
 
-Pairing-payload transport candidates are a snapshot: when DHCP hands the host
-machine a new LAN address, a device's saved direct candidate goes stale and the
-device silently degrades to relay-only. To recover, an already-paired client can
-call `GET /api/client-auth/connection/candidates` (UI session or client bearer;
-registered with the auth/access routes) over any live transport — including
-through the tunnel — to learn the server's current direct addresses and authorized
-relay candidates. App and desktop can separately discover replacement relay nodes
-without first reaching the Host. Mobile updates its saved candidates from authenticated
-Host responses, and desktop refreshes its current LAN address.
-
-Identity gating: the response carries the stable `serverId` (base64url SHA-256 of
-the public signing JWK — the same identity the relay routes by, exposed by the
-relay service's `getServerId()` and echoed unauthenticated on `/health` and
-`/api/version`). Clients ignore a refresh whose `serverId` does not match their
-pinned relay identity, and verify `/health`'s `serverId` on a learned address
-**before** sending their bearer token to it — a re-assigned LAN address may now
-belong to a different machine.
+A paired client can refresh direct and relay candidates from the authenticated Host. It checks the
+Host identity before sending credentials to a learned address. Node directories can also provide
+updated relay candidates. [Connection candidates](../platform/core-routes.ts)
 
 ## Two implementations, kept in sync
 
@@ -297,7 +269,7 @@ body before encryption. Credits track bytes on the tunnel. The client decodes th
 exposing the response to the application. SSE, partial responses, and authentication responses use
 ordinary frames. Either endpoint can omit the optional field when talking to an older build.
 
-The E2EE and framing logic exists twice: TypeScript in `packages/ui/src/lib/relay/` (the client and normative reference) and a separate TypeScript implementation in this Host module. They **must stay byte-compatible** — a client encrypted by one must decrypt on the other. A cross-compatibility test (`cross-compat.test.ts`) imports the TS modules directly and exercises a full client ↔ Host exchange. Any change to the wire format, frame codec, handshake, or batching must update both sides and keep that test green.
+The Host and client implementations share the same encrypted handshake and framing protocol.
 
 ## Runtime integration (client)
 
@@ -324,16 +296,3 @@ Both gates remain narrow. The dispatcher does not add credentials, and the serve
 normal authentication and origin policy. The relay host connects to loopback with the loopback origin;
 client-supplied `window.location.origin` is not forwarded because Capacitor custom-scheme pages may
 have a null origin.
-
-Wire-format, frame-type, handshake, encryption-counter, fragmentation, or batching changes update the
-client and Host implementations together and keep `cross-compat.test.ts` green. Reconnect loops
-use failure-aware backoff and respond to online/visibility/abort lifecycle rather than polling forever
-at one short interval.
-
-## Design invariants (do not regress)
-
-- The relay never sees plaintext application traffic; it sees only routing metadata (routing id, connection identifiers, timestamps, coarse counts).
-- Pairing secrets travel in URL fragments only, never in query strings, never logged.
-- The host dispatcher never injects credentials; the server authenticates each tunneled request.
-- The tunnel is transparent to the app: adding relay support to a feature should not require the feature to know the relay exists — it goes through the shared runtime transport helpers.
-- The two implementations stay byte-compatible and the wire format is versioned/negotiated so mixed client/host app versions degrade gracefully rather than break.

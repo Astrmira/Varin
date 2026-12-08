@@ -157,6 +157,26 @@ varin supervisor /absolute/varin-data/supervisor-wake HOST_ID run \
   --park-after-ms 300000 --listen-port 3000
 ```
 
+For integration with an external wake scheduler or event producer, the same journal accepts
+these commands. `HOST_ID` identifies the original Host, `REVISION` is the published wake
+revision, and `AT_MS` is a Unix timestamp in milliseconds.
+
+```sh
+varin supervisor JOURNAL HOST_ID status
+varin supervisor JOURNAL HOST_ID publish REVISION AT_MS     # use none to clear the wake
+varin supervisor JOURNAL HOST_ID wake-due REVISION -- COMMAND [ARG...]
+varin supervisor JOURNAL HOST_ID wait-due REVISION -- COMMAND [ARG...]
+varin supervisor JOURNAL HOST_ID accept PAGE_KEY < page.json
+varin supervisor JOURNAL HOST_ID wake-inbox -- COMMAND [ARG...]
+```
+
+`status` reads the wake and pending-event state. `wake-due` checks a due wake once;
+`wait-due` waits for that revision's deadline. Both run the supplied readiness command when
+due. `accept` records an event page from standard input under the supplied key, and
+`wake-inbox` runs the readiness command if an event page is pending. The event producer
+supplies the authenticated source identity and cursors in the page. Use the original revision
+and page keys when retrying. [Command implementation](../../packages/web/application-host/lib/lifecycle/local-supervisor.ts)
+
 The idle period is operator-selected. The Host waits for active owners, publishes the earliest
 scheduled wake and closes its stores before the supervisor treats it as parked. Foreground
 traffic waits for the Host and is forwarded once readiness returns. `/live` probes the

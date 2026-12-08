@@ -109,11 +109,3 @@ Codex requires both a Bearer token and the selected account header. The Host aut
 owns that account metadata; the Rust adapter cannot decode an arbitrary JWT to invent authority.
 Opaque response history cannot be reused after relink solely because channel/model names match.
 Protocol-specific limits remain in [Model adapters](README.md).
-
-## Verification boundary
-
-Focused store, capture, continuation, bridge and controlled provider tests establish specific local
-ownership and dispatch behavior. They do not establish access to real accounts, live OAuth/ADC/IAM,
-subscription services, Entra paths, proxies or platform-specific credential chains. Those paths and
-installed-product deployment require their own acceptance. No user secrets are needed to review
-these contracts.

@@ -54,7 +54,3 @@ All readers decode bytes via the shared Rust text codec (preserving GBK/UTF-16/B
 ## Registered remote project management
 
 Resource editor/management routes (`management-routes.ts`, `project-management.ts`) resolve the registered project source before path canonicalization and fence delayed reads/writes with `expectedSource`. Managed requests forward to the target Host's resource editor using its physical Documents registration, trust service, and CAS (enforcing paired root restrictions). Saves affect the next live capture, not already-frozen execution snapshots.
-
-## Verification
-
-Run `bun run --cwd packages/web test application-host/lib/agent-resources/authority.test.ts` (covers selection, frozen bodies, symlinks, coverage, YAML/ignore rules, and untrusted exclusion). See [development guide](../../../../../docs/development.md).

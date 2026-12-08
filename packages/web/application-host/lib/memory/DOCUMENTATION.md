@@ -29,27 +29,25 @@ Kernel tool bridges live in [`../kernel/memory-owner.ts`](../kernel/memory-owner
 
 ## Bot memory
 
-KnowledgeStore owns the accepted understandings for a Bot, a shared user, or an isolated conversation. An understanding records applicability, provenance, origin, and revision times. Original events remain in the Catalog. Program-generated paragraph pointers delimit the original message range, and supersedes links preserve earlier evidence across revisions. The KnowledgeStore logical-format migration keeps the earlier cursors and deletes obsolete forgetting and review state. Verify upgrades on a cold copy before starting a Host against the original data directory.
+KnowledgeStore owns the accepted understandings for a Bot, a shared user, or an isolated conversation. An understanding records applicability, provenance, origin, and revision times. Original events remain in the Catalog. Program-generated paragraph pointers delimit the original message range, and supersedes links preserve earlier evidence across revisions.
 
 ### Organization
 
-Organization starts when a compaction is published. The Bot store owns the cursor for each branch. The next compaction covers any missed notification from that cursor. Sleeping Bots do not start organization. Host startup resumes unfinished Catalog MemoryWork.
-
-The organizer batch-reads originals from the Bot store's shared branch cursor. It stops at memory policy changes and reserves tokens for the working set, classifier questions and generator output. The working set reads delivered and tool-written memory IDs from recall logs for inputs in the paragraph, alongside multi-view retrieval across the paragraph's writable scopes. A shared paragraph only admits session candidates formed from shared-eligible originals. Each paragraph runs classification, generation and verification. If a working-set revision changes before commit, the paragraph is classified and generated again. Invalid relations or unusable bodies are counted in the report while valid edits proceed. A failed verification keeps the first generation and the protection on user-authored rows. Truncated generation retries with a smaller paragraph or working set; an original beyond the supported model window is recorded without blocking later material.
-
-The Catalog freezes the stage inputs and outputs as MemoryWork. Each destination commits its own updates, conflicts, report and receipt. Only after all destinations settle does the Bot store atomically advance the branch cursor and clear the covered recall log. A restart continues the frozen work and skips commits that already have a receipt.
+Compaction can start memory organization. The Bot store tracks progress per branch. The organizer
+reads relevant conversation passages and existing understandings, then proposes updates. User-authored
+memory receives additional review; conflicts can be resolved in the memory page. A sleeping Bot does
+not start organization, and unfinished work can continue after restart.
 
 ### Selection and delivery
 
-Bot recall selects from distinct views of the current input, active goal and related matters. Text, content vectors, applicability vectors, related work and recently changed understandings contribute ranked candidates. The recall purpose directly judges previously unseen candidates within its time budget. Each path contributes a fixed quota. Decisions run in parallel batches within a single 30-second preparation deadline. On timeout, the round returns the available fused ranking and discards any late decisions. The UI reports binding state, recall latency and timeout counts.
-
-Native input identity fences selection to a Run, a newly admitted input, or a context publication. New understandings are appended as context facts labeled as data, with revisions and invalidations sent separately. A summary holds its immutable memory baseline. The Bot memory tool searches, reads and lists current understandings. It can remember, revise, archive and forget at the user’s request. Model writes use the current turn’s pointer and existing mutation receipts.
-
-Each action declares its own arguments. All actions use `scope`; `remember` accepts `bot` and `user` and reports the saved scope on the returned item. The conversation's memory settings decide whether to save a conversation copy, a shared copy, or both.
+Recall selects relevant understandings using the current input, goal and related work. The memory
+tool searches and reads those understandings and can remember, revise, archive or forget at the
+user's request. Actions select a Bot or user scope; conversation memory settings govern whether
+writes reach shared memory or an isolated conversation copy.
 
 ### Isolation and forgetting
 
-Each Bot conversation has independent recall and write switches, initially enabled and persisted atomically with conversation creation in Catalog metadata. Opening an existing legacy conversation imports its settings without creating a session knowledge store. Turning off shared recall limits view and tool reads to its own memory and clears earlier shared content from subsequent context. Reopening shared recall resumes automatic selection at the next input. Turning off shared writes directs new understanding to the conversation store. Each write policy takes effect past the recorded original history boundary. A fork reuses boundaries on its inherited history. Pending user conflicts link to their paragraph and can be accepted, kept, or edited from the memory page. With recall off and writes on, the conversation store retains its own copy while shared memory learns separately. The same rules apply to each participating Bot's private group conversation.
+Each Bot conversation has independent recall and write switches, initially enabled and persisted atomically with conversation creation in Catalog metadata. Turning off shared recall limits view and tool reads to its own memory and clears earlier shared content from subsequent context. Reopening shared recall resumes automatic selection at the next input. Turning off shared writes directs new understanding to the conversation store. Each write policy takes effect past the recorded original history boundary. A fork reuses boundaries on its inherited history. Pending user conflicts link to their paragraph and can be accepted, kept, or edited from the memory page. With recall off and writes on, the conversation store retains its own copy while shared memory learns separately. The same rules apply to each participating Bot's private group conversation.
 
 Forgetting deletes an understanding and its version chain from KnowledgeStore. Vector invalidation removes the content and applicability documents for the deleted IDs. Delivered memory is withdrawn through invalidation. Original conversation history remains readable. For each branch of the affected owner whose cursor differs from its head, the Bot store retains a temporary reminder through the branch head at deletion. The generator receives it only for those passages. Advancing the cursor through that head removes the reminder.
 
@@ -58,7 +56,3 @@ The archive view shows current archived tips. Restoring a tip clears its archive
 ## Composer quick save
 
 [`thread-remember.ts`](thread-remember.ts) resolves destinations from the bound Catalog Thread/branch (Bot/shared-user memory for Bots; Thread/project/global notes for ordinary conversations). Saves keep explicit user-edited text with observed revision and stable mutation ID so lost responses replay the original receipt safely. Optional model-assisted drafting runs as a separately confirmed normal task whose output requires user review before saving.
-
-## Verification
-
-`agent-personalization.native.test.ts` and native memory delivery suites cover Rust persistence, scope isolation, CAS conflicts, and checkpoint publication. See [development guide](../../../../../docs/development.md).

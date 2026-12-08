@@ -10,56 +10,18 @@ UI and Application Host live in `packages/web`, and shared React UI lives in `pa
 
 ## Runtime Architecture & Security
 
-- **Embedded Host (full desktop)**: Starts `@varin/web/server/index.js` (`startWebUiServer()`) in
-  the Electron main process via `embedded-host.ts` (no separate server sidecar). Bundled entrypoints
-  are `bootstrap.mjs`, `dist-bundle/main.mjs`, and `dist-bundle/preload.mjs`. Windows load the HMR
-  dev server in development or `resources/web-dist` in packaged builds.
-- **Native kernel & Host workers**: The embedded Host launches the Rust kernel from
-  `resources/kernel` (Catalog owns Threads, queues, execution, PTYs, and processes; retired
-  `node-pty`/`bun-pty` authorities are rejected). Electron supplies Node mode to Host-owned workers
-  (no system Node required); worker dependencies stay unpacked outside ASAR. The knowledge DB runs
-  in a private Application Host storage process off the window thread; see
-  [knowledge storage](../web/application-host/lib/knowledge/DOCUMENTATION.md).
-- **LAN access & UI password**: Independent preferences. Enabling LAN binds all interfaces even with
-  an empty password, passing `allowUnauthenticatedLan` for that startup without mutating
-  `VARIN_ALLOW_UNAUTHENTICATED_LAN`. The embedded listener tries the saved port, the default
-  port, and then a port assigned by the system. Electron persists the port the listener actually bound.
-- **Iframe & preload security**:
-  - Same-origin Thread iframes perform an authenticated parent-frame handshake receiving in-memory
-    endpoint/credentials (and public relay descriptor without pairing grant when relay is active),
-    never via URLs. Additional windows retain per-window bootstrap state.
-  - `preload.ts` exposes `window.__VARIN_DESKTOP__` typed by the single contract at
-    `packages/application-client/src/desktop.ts` (imported via `@varin/application-client/desktop`):
-    `VarinDesktopCommandMap`, `VarinDesktopBridge`, `VARIN_DESKTOP_COMMAND_LIST`,
-    `VARIN_REMOTE_SAFE_DESKTOP_COMMANDS`, and `PreloadBootstrapPayload` (credentials for local pages
-    only). `main.ts` validates command names against the catalog and gates non-local renderers with
-    `renderer-security-policy.ts` (`renderer-security-policy.test.ts`).
-  - Native menu and updater events use the preload IPC channel. Preload retains navigation intents
-    until the renderer subscribes, with a DOM readiness path for older renderers.
-- **Native language & splash**: `native-i18n.ts` covers all 10 locales for native menus, tray,
-  dialogs, and computer-control overlays (locale normalization in `application-client/locale`).
-  Renderers sync via `desktop_set_locale` -> persisted `desktopLocale` -> `varin:locale-changed`;
-  Chromium applies the saved locale on next launch. The early splash paints the shared loading cube's
-  static first frame using the resolved theme and splash palette.
-- **Quit lifecycle**: Confirms background-work risk, then lets windows run `beforeunload` while the
-  embedded Host is still live. `quit-lifecycle.ts` drains Host services and computer controls at
-  `will-quit`; an unload veto cancels quit and keeps the Host/tray alive.
-- **Desktop updates**: The installed shell checks its GitHub update channel and uses that selection
-  for download and restart. A failed network check preserves the prior selection. Release packages built
-  with `--varin-unsigned-mac` offer a DMG for manual replacement. Signed macOS packages use Squirrel to
-  verify and prepare the ZIP before the app closes. An unsaved form can veto restart while the Host is
-  still live. In-app per-user Windows upgrades open directly to installation progress and relaunch
-  Varin on success.
-- **Local Host startup mode**: Controlled in Settings → Work connections → Connect to an Agent
-  (`desktopLocalHostEnabled` in native `settings.json`, applied next launch; explicit restart drains
-  lifecycle without installing a downloaded update). Frontend-only mode disables embedded local
-  execution and built-in SSH forwarding; the bundled chooser/recovery UI can atomically re-enable
-  local startup without deleting saved remotes. `VARIN_SKIP_LOCAL_SERVER=1` and `VARIN_SERVER_URL`
-  take precedence; the GUI allows disabling local startup only when bundled recovery assets exist.
-- **SSH & tray**: SSH import/lifecycle/forwarding delegates to Application Host `lib/connections`
-  (OpenSSH ControlMaster on macOS/Linux; independent hidden OpenSSH processes on Windows). The macOS
-  menu bar item can be disabled in General settings (takes effect after restart and stops tray
-  subscriptions/polling).
+The full desktop embeds the Application Host and launches its Rust kernel. The native shell owns
+windows, menus, updates, notifications and desktop integration. The shared UI talks to privileged
+operations through the typed [desktop bridge](../application-client/src/desktop.ts).
+
+LAN access and the UI password are separate settings. Electron stores the listener port that was
+successfully opened. Settings can disable the embedded Host when connecting to another Host; startup
+can also be configured through environment variables. SSH connections use the Application Host's
+connection owner.
+
+Updates follow the selected release channel. Signed macOS packages prepare an update for restart;
+unsigned macOS builds offer manual DMG replacement. Windows per-user updates use the installer.
+Unsaved work can interrupt restart or quit. [Security](../../docs/security.md)
 
 ## Main Files
 
@@ -94,14 +56,6 @@ bun run --cwd packages/electron verify:native
 - `bun install` trusts Electron's install script; `postinstall` and `electron:dev` verify Electron
   package/runtime/version/arch agreement and repair interrupted installs automatically. `electron:dev`
   waits for both HMR UI and API before launching the verified installed Electron binary directly.
-- **Tests**:
-  - `bun run --cwd packages/electron test` — Vitest suite for shell, updater policy, and path-open
-    behavior (Linux autostart tests run on Linux only).
-  - `bun run --cwd packages/electron test:packaging-tools` — Node helper tests including update
-    manifests (also run by root `test:tooling`; avoid running both for the same suite).
-  - `bun run --cwd packages/electron test:linux-desktop` — Linux application discovery check.
-- **Full repo validation**: `bun run type-check && bun run lint`.
-
 ## Packaging
 
 From the repo root:

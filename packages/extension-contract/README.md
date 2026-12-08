@@ -2,8 +2,7 @@
 
 Browser-safe, versioned data contracts shared by Varin application hosts and surfaces.
 
-This package describes Varin extensions. It does not describe or load Pi packages, and it does
-not contain an extension runtime. Extension packages publish a standalone
+Extension packages publish a standalone
 `varin.extension.json`; npm, Git, local-directory, and built-in sources all resolve to that same
 manifest contract.
 
@@ -22,8 +21,7 @@ The package publishes editor schemas at `@varin/extension-contract/schema/manife
 or built-in source specifiers and remain optional installation shortcuts rather than an allowlist.
 
 Stable workbench replacement targets and contribution slots, including `view` and `editor` kinds,
-live in this package. Application surfaces import those constants; they must not keep a second
-string table. The distribution Agent profile keeps the stable ID `default` and the English fallback
+live in this package. Application surfaces import those constants. The distribution Agent profile keeps the stable ID `default` and the English fallback
 label `Agent`; official UI localizes that name. Its default `workbench.shell` contribution is
 `varin.builtin.agent-workspace.shell`. The optional IDE profile uses the stable ID `varin.ide`
 and `varin.builtin.ide-workbench.shell` on web and desktop only. Applying a profile extension set is separate from selection. The explicit enable-and-switch
@@ -46,12 +44,11 @@ Host replacement fences activation before execution.
 
 Current transition lifecycle and owner boundaries are described in
 [the workbench contract](../../docs/workbench.md). The generic Motion/shared-element service is not implemented.
-The contract does not prescribe which elements a Shell must render.
 `transition-scene` contributions replace `workbench.transition`; the default cube scene is an
 ordinary enabled-by-default built-in contribution rather than a Core rendering requirement.
 
 Core workbench services use versioned IDs `varin.workspace.search` and `varin.language`.
-Those IDs identify Host services; they are not a second plugin manager.
+Those IDs identify Host services.
 
 The public `VarinEditorDocumentController` is framework-neutral. Its offset-based `applyEdits`
 uses zero-based UTF-16 offsets and distinguishes `applied`, `stale`, `conflict`, `invalid-range`,
@@ -90,8 +87,7 @@ JSON-null result has a committed content reference; a retained JSON-null accepta
 `format: 'output_body' | 'model_evidence'`: the former contains the resolved `{ data, parts }`
 output body, while the latter retains explicitly labelled auxiliary-model evidence. `deliver`
 accepts `output: OutputBody<IncomingMedia>` rather than an untyped text field. Its ingress cannot
-supply storage references or source identity. Older internal policy contracts are rejected rather
-than translated.
+supply storage references or source identity.
 
 `VARIN_RETRIEVAL_PLAN_CONTRACT` retains the deprecated `varin.retrieval.plan@1` wire contract
 for existing SDK packages and custom consumers. The current native retrieval Agent does not consume
@@ -103,10 +99,8 @@ location. Optional `requirements` declare a source dependency (`source`, `physic
 `process: boolean`; they do not grant access. Optional `disclosure` retains a summary, aliases, namespace
 and operation paths into the original input schema's `oneOf`/`anyOf` branches, not a replacement schema. Independent Job declarations require an explicit `lifetime: thread | environment`; Result
 declarations omit lifetime. A trusted domain adapter must durably accept the original operation before
-the extension can return that Job reference. A declaration or returned JSON alone cannot bind a domain
-subject or prove executor stop. Its service ID/version remain the stable contract identity. Manifest parsing preserves and
-validates this metadata; the executing Host compiles schemas before admitting calls. The declaration
-is inspectable metadata and never permission, trusted replay evidence, or a resource/execution receipt.
+the extension can return that Job reference. Its service ID/version remain the stable contract identity. Manifest parsing validates
+this metadata; the executing Host compiles schemas before admitting calls.
 
 Tool and method/event source declarations share one package-relative path and positive safe-integer
 line contract. Absolute paths, URLs, traversal, empty segments and unknown source fields fail manifest
@@ -123,10 +117,8 @@ request declaration generates the tool schema and input decoder; public API and 
 
 Successful source results expose the artifact/file integrities and a UTF-8 byte page with exact
 offset, byte length, total bytes and nullable continuation. A page never splits a code point. Code
-is returned as data, not evaluated. This API does not grant arbitrary Host filesystem access or
-activate an unprepared package; unavailable, stale, missing, invalid and corrupt results retain their
-distinct codes. It does not promise source access to retired accepted-Run bindings after their
-catalog slot has changed.
+is returned as data. Reads cover selected or candidate package artifacts and do not activate a package.
+Unavailable, stale, missing, invalid and corrupt results retain their distinct codes.
 
 `VarinExtensionPackageRequest` declares the ordinary `extension_package` actions: `stage` captures a
 source-relative package directory (including `.`), and `apply` names an exact reviewed candidate.
@@ -145,10 +137,8 @@ ordinary Host lifecycle. Other extensions and other windows do not join the grou
 Only `VarinExtensionCandidatePublicationRequest` carries `surfaceReadiness`. Application-request
 and discard requests reject that field. The evidence names the original Host preparation identity
 (including its per-instance ID), realm, Surface kind, and exact prepared local member generations.
-It is a trusted Surface-host transaction report, not a credential, durable window registry, or
-proof that an entire screen is visible. Connected contribution consumers must finish their real
-mount preparation before the report; entrypoint activation without a mounted consumer proves only
-entrypoint readiness. Exact provider handles retain the existing generation handshake.
+Connected contribution consumers finish mount preparation before reporting readiness. Exact provider
+handles retain the generation handshake.
 
 
 Context fragments retain the author `describe` v1 declaration. `ServiceProvision.contract.composition:
@@ -197,11 +187,10 @@ instance's model/tool ID).
 Neither introduces another input queue; cancellation intent and actual work receipts stay distinct.
 
 `resolveVarinAgentDriverRouting` uses the existing routing document and precedence. No explicit
-choice selects the native default, not the only installed extension. The reserved choice
+choice selects the native default. The reserved choice
 `varin.builtin.agent-driver` lets a workspace explicitly override an inherited extension with
-the native driver; it is not a fake Host service registration. Removing the scope rule restores
-inheritance. Unavailable, empty, conflicting or unsupported-version explicit choices remain
-unavailable; legacy `allowFallback` does not authorize silently switching a Run's algorithm.
+the native driver. Removing the scope rule restores inheritance. Unavailable, empty, conflicting or
+unsupported-version explicit choices remain unavailable.
 
 `releases.ts` defines the shared `varin.release.json` manifest, redacted installation preview,
 Host-bound confirmation, update-check result and canonical logical-source identity. GitHub release and

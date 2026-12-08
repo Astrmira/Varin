@@ -4,7 +4,6 @@ Varin reads files, calls models, executes shell commands, and controls desktops.
 
 ## Credentials, Secrets & Permissions
 
-- **No secrets in logs**: Never log prompts, API keys, bearer/pairing tokens, `Authorization` headers, arbitrary env vars, or file contents. External models and web services are data sinks, not trusted local stores.
 - **Project trust**: Governs executable project resources (instructions, skills, project MCP, actions). Settings or skill text cannot self-grant file, process, or credential access.
 - **Not an OS sandbox**: Third-party brokered Host extensions run with the Host's OS account privileges; tool policies, capability tags, and logical resource grants do not isolate hostile native code or arbitrary shell commands.
 - **Remote & managed access**: Authenticated routes enforce explicit capabilities and allowed-directory policies with canonicalized paths. A workspace ID, content hash, Thread/Run ID, or matching path string on another Host never grants authority. Revocation blocks new access without rewriting history or faking rollback.
@@ -23,16 +22,13 @@ Varin reads files, calls models, executes shell commands, and controls desktops.
 - **Trust boundaries**: Public Surface routes and extension broker messages are untrusted and validated at entry. The private Host ↔ Rust wire is an authenticated same-build epoch with schema-generated types — domain owners enforce ownership and permissions rather than duplicating generic shape checks across layers (see [performance.md](performance.md#costs-and-boundaries)).
 - **Extension realms**: Brokered Host extensions run in supervisor-managed children; isolated Surfaces get only granted capabilities; trusted-native modules have explicit trust/restart semantics. Revocation immediately blocks new calls on live/draining owners without letting a failed candidate retain revoked grants.
 - **Private children**: Kernel bootstrap passes fresh local endpoints and a one-time bearer over stdin (control and content channels authenticate the same epoch). Knowledge and semantic stores run in private child owners with no unauthenticated API.
-- **Retired grant fields**: Historical session/worker grant fields decode as null on new records; non-null historical fields fail closed without migrating or mutating user assets.
 
 ## Network, Recovery & Cancellation
 
 - **Egress**: Personal Hosts can reach loopback, LAN and container services by default. A [deployment policy](ops/cloud-deployment.md#operator-policy-and-gateway-credentials) can require public destinations in participating Host and kernel transports or delegate destination enforcement to a required proxy. Provider-managed endpoints come from the operator's provider. Extension, command and browser processes follow their execution environment's network policy. Browser cookie access is opt-in.
 - **Supervisor replay**: The local supervisor passes replay authority over its private process channel. Replay is scoped to original authorized inputs and their Catalog receipts. Child processes receive no replay credential.
 - **Recovery / Integration**: Requires original Source/root, current maintenance authority, conditional file versions, and real dirty-buffer observation. User confirmation cannot override an unavailable Surface dirty-state barrier.
-- **Cancellation**: Cancel intent, observer detach, effect outcome, and confirmed executor stop are separate facts. HTTP abort or IPC loss never proves a process tree, file reader, or input lane has drained.
 
 ## Dependencies & Verification
 
 - Manifests, lockfiles, shipped patches, and `scripts/audit-dependencies.mjs` define active fixes and narrow advisory exceptions (see [ops/dependency-updates.md](ops/dependency-updates.md)).
-- Targeted security/permission tests prove only the covered paths — not arbitrary third-party code, installers, or physical remote deployments. See [development.md](development.md#verification).

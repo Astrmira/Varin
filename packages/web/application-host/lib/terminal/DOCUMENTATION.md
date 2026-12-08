@@ -62,15 +62,6 @@ shell/version used to run that probe.
 
 The WebSocket path must remain in both `isUrlAuthWebSocketPath` and relay `ALLOWED_WS_PATHS`. The client must use `getRuntimeUrlResolver().websocket()` and `openRuntimeWebSocket`; direct local URLs or raw browser WebSockets break relay and URL-token authentication.
 
-## Verification
-
-Run:
-
-```sh
-node node_modules/vitest/vitest.mjs run packages/web/application-host/lib/terminal/runtime.test.ts packages/web/application-host/lib/terminal/terminal-ws-protocol.test.ts
-bun run test:kernel
-```
-
 ## Authority loss
 
 Rejected native completion projects `status: error` / `PROCESS_UNAVAILABLE`, not `exit`.

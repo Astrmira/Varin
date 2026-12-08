@@ -3,7 +3,7 @@
 Varin consists of a shared workbench UI, a single trusted **Application Host**, and a private **Rust kernel**. Web, Electron, and mobile clients all talk to the same Application Host; there is no second backend or client-side conversation database.
 
 - **Native conversations** execute in the Rust Agent runtime (`varin-runtime`), with Thread, HistoryBranch, Run, Request, and Operation persisted in its Catalog.
-- **External harnesses** (Codex, Claude Code, Pi, ACP) keep their own execution loops; Varin persists bindings, deliveries, and observations in the same Catalog without inventing fake native Runs. See [external-agents.md](external-agents.md).
+- **External harnesses** (Codex, Claude Code, Pi, ACP) keep their own execution loops; Varin currently persists their bindings, inputs and observations in the Catalog's `external_*` tables. See [external-agents.md](external-agents.md).
 - **Workbench Profiles** (`varin.bot`, `default`, `varin.ide`) only change the UI shell, not execution identity, source, or permissions.
 
 Related guides: [runtime.md](runtime.md) · [resources.md](resources.md) · [retrieval.md](retrieval.md) · [workbench.md](workbench.md) · [extensions.md](extensions.md) · [development.md](development.md)
@@ -35,12 +35,7 @@ mobile clients can upgrade independently; use the capability advertised by the d
 dispatching a new operation. Public SDK exports follow the package's compatibility contract. See
 [Host services](../packages/web/application-host/lib/HOST-SERVICES.md) and [extensions](extensions.md).
 
-The Application Host creates its calendar, paired-client authorization, legacy tunnel owner and notification channels for each start. Push registrations are persisted and client visibility belongs to the running Host. The tunnel owner retains its bootstrap sessions, live provider and pending transitions through shutdown. An embedded Host leaves process signals and uncaught exceptions to its parent. The standalone entry attaches those handlers for its own lifetime. Readiness starts after the listener and its producers are installed. A listener bind failure drains the owners created for that start.
-
-Both Host roles stop admitting resource requests and close long-lived observers before draining
-admitted resource requests. On the Application Host, Recovery drains before Documents, and external
-Agents drain before their process and terminal owners. The original owner settles admitted work and
-writes its receipts before storage closes. See the [shutdown order](../packages/web/application-host/lib/host-resources.ts).
+The Application Host assembles its services and their shutdown order in [host-resources.ts](../packages/web/application-host/lib/host-resources.ts).
 
 ## State Ownership
 
@@ -49,7 +44,7 @@ Each state domain has a single authoritative writer:
 | State | Authoritative Owner |
 | --- | --- |
 | Thread, HistoryBranch, Run, Request, Operation, Wait, queues, usage | Rust `varin-runtime` Catalog & immutable ContentStore |
-| External harness bindings, inputs, observations & delegation receipts | Rust Catalog / ContentStore (native session history stays in external harness) |
+| External harness bindings, inputs, observations & delegation receipts | Rust Catalog `external_*` tables and ContentStore; native session history remains with the external harness |
 | WorkingState, blobs, file leases, process receipts, Recovery/Integration | Rust `varin-kernel` Storage |
 | Active editor buffers & dirty revisions | Client Document Registry (physical I/O via Host Documents) |
 | Directory registration, root admission, versioned doc coordination | Host Documents |
@@ -62,7 +57,7 @@ Each state domain has a single authoritative writer:
 | Unsent conversation text | Client composer storage, scoped to the authenticated Host, principal, and conversation |
 | Shell selection, layout & transient UI state | UI kernel & active shell extension |
 
-Catalog and kernel Storage have independent schemas and format checks. Storage upgrades format 22 to 25 in one SQLite transaction. It converts the original private filesystem metadata leaves and updates branch heads, revisions, and retained pins, including pins whose source branch was deleted. [Intermediate releases](ops/cold-backup.md#upgrade-from-a-retired-native-format) handle retired formats. New file records persist versioned provenance separately from method arguments and results. Recovery, encoding, authorization and file inspection consume those typed facts for both current and historical records. Existing protocol responses and operation digests retain their original representation. A prepared publication resolves its private metadata roots through the migration mapping. Collection removes typed values and migration mappings when their target nodes are reclaimed. [Catalog](../kernel/crates/varin-runtime/src/catalog.rs) · [Storage](../kernel/crates/varin-kernel/src/storage/core.rs)
+Catalog and kernel Storage own independent schemas and upgrades. See [Catalog](../kernel/crates/varin-runtime/src/catalog.rs) and [Storage](../kernel/crates/varin-kernel/src/storage/core.rs).
 
 Project registrations live in Application Host Settings (shared across clients of that Host); Catalog conversation organization references only `projectId` per authenticated principal. `ProjectEntry.source` binds a `SourceResourceOwner` + target workspace ID (defaulting to local); identical names or paths on different Hosts are never merged.
 
@@ -90,6 +85,5 @@ and worker scripts use URLs resolved for their resource or application owner.
 
 - **Auth & Ownership**: HTTP auth resolves once per request; routes verify immutable Thread/Run/Operation/Input ownership by declared fields (never by scanning opaque bodies). Private work is isolated per principal; non-owner authenticated users have read-only access to public work. See [ui-auth](../packages/web/application-host/lib/ui-auth/DOCUMENTATION.md) and [ownership-resolver.ts](../packages/web/application-host/lib/kernel/ownership-resolver.ts).
 - **Least Authority**: Tool visibility is not permission. Project trust, client identity, tool policy, invocation, and resource owner each enforce their boundary. Capability tags and logical scheduling are not an OS sandbox.
-- **Stop vs Cancel**: HTTP abort, cancel intent, and actual executor stop are distinct facts. Original owners retain leases and cleanup until confirmed exit; unknown side effects are never auto-replayed.
-- **Upgrades**: Catalog format upgrades run transactionally in [catalog_upgrade.rs](../kernel/crates/varin-runtime/src/catalog_upgrade.rs) before advancing epoch or resuming work. Unknown, newer, or corrupt stores fail closed read-only without mutating user assets.
+- **Upgrades**: Catalog upgrades are owned by [catalog_upgrade.rs](../kernel/crates/varin-runtime/src/catalog_upgrade.rs).
 - **Binary Integrity**: Installed Hosts verify the adjacent Rust executable's build, wire protocol, and architecture manifest.

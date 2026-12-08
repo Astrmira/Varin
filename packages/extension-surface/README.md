@@ -64,4 +64,4 @@ work; Host leases and their admitted-call pins govern those resources.
 
 The external publication callback also receives `preparedConsumerCount`, taken from the connected
 consumers' actual validated preparation leases. The loader carries this receipt through grouped Host
-publication. It counts prepared consumers, not frames, windows or pixels; zero does not establish a mount.
+publication. It counts prepared consumers.

@@ -39,9 +39,3 @@ APNs always uses its own delivery path rather than the UI visibility gate. Web P
 active SSE client; Expo push is suppressed while an interactive client is visible. These delivery
 policies do not establish successful notification display or read acknowledgement. APNs deployment
 and confidentiality details are in [APNS.md](APNS.md).
-
-## Verification
-
-Focused `thread-runtime`, emitter, push, APNs and SSE route tests cover their own adapters. Actual
-browser subscriptions, iOS delivery and desktop presentation require their target environment.
-Use the Web package scripts and [development guide](../../../../../docs/development.md) for commands.

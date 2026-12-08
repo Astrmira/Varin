@@ -96,7 +96,7 @@ writer before chat can reconnect and read newly recorded history.
 
 ## Execution, Persistence & Stopping
 
-- **Owners**: [application-client/src/external-agents.ts](../packages/application-client/src/external-agents.ts) (client API) · `packages/web/application-host/lib/external-agents/` (protocol adapters & lifecycle) · Rust Catalog `external_*` tables + ContentStore (bindings, inputs, turns, delegation — never fake native Threads/Runs).
+- **Owners**: [application-client/src/external-agents.ts](../packages/application-client/src/external-agents.ts) (client API) · `packages/web/application-host/lib/external-agents/` (protocol adapters & lifecycle) · Rust Catalog `external_*` tables and ContentStore (bindings, inputs, turns and delegation).
 - **Adapter contracts**:
   - **Codex**: `app-server`, matching connection/thread/turn/interaction IDs; supports native `turn/steer` (pinned by `expectedTurnId`).
   - **Claude Code**: Official Agent SDK via Rust-tracked bridge process; requires native `user_message_uuid` + tool-use correlation; uncorrelatable output never merges into the active turn.

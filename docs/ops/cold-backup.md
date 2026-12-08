@@ -69,7 +69,7 @@ Operator checks required before `activate`:
 2. `--effects-reviewed`: External side effects after the backup timestamp have been reconciled (`unknown` receipts stay unknown; never auto-replayed).
 3. `--bindings-reviewed`: Absolute workspace paths, mounts, SSH/tunnels, model accounts, external harnesses, and schedules match (the tool never rewrites paths inside DBs).
 
-Mount restored scopes at their expected paths and boot the matching Varin release so native owners run normal crash recovery. Regression tests: `node --test scripts/cold-backup.test.mjs`.
+Mount restored scopes at their expected paths and boot the matching Varin release so native owners run normal crash recovery.
 
 ## Upgrade from a retired native format
 

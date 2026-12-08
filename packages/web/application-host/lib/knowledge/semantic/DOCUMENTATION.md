@@ -12,9 +12,7 @@ and other explicit inference domains. Their presence does not restart code index
 
 `runtime-inference.ts` and `inference-requests.ts` bind actual model requests to their original
 native Catalog admission, credential owner, egress, ordinal and receipt. Provider usage remains
-original data. Cancellation detaches observation separately from actual request stop; an
-unknown dispatched result is not automatically replayed. Embedding tokenization, context
-headroom and batching remain shared consumers' contracts.
+original data. Embedding tokenization, context headroom and batching remain shared consumers' contracts.
 [`../vectors/embedding-owner.ts`](../vectors/embedding-owner.ts) owns Bot knowledge embedding selection.
 
 Decision and rerank adapters remain for explicit supported consumers. Quick code retrieval
