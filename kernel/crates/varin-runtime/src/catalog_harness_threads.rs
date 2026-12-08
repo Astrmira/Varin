@@ -4,7 +4,7 @@ use crate::execution::{
     Content, ConversationItem, ExecutionError, ExecutionRecord, ExecutionReport,
     OpaqueProviderItem, Provenance, ToolCall, ToolCompletion, ToolResult,
 };
-use crate::output::{IncomingMedia, OutputBody, OutputPart, OutputSource, ResolvedMedia};
+use crate::output::{IncomingMedia, OutputBody, OutputPart, OutputSource, ResolvedMedia, StoredMedia};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -51,6 +51,8 @@ pub struct HarnessBinding {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_incomplete: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_media_checked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub draft: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_owner: Option<String>,
@@ -72,6 +74,8 @@ pub struct HarnessThreadImport {
     pub organization: Option<organization::Placement>,
     #[serde(default)]
     pub rejoin_deleted: bool,
+    #[serde(default)]
+    pub complete_history: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -107,6 +111,8 @@ pub struct HarnessImportedTurn {
 pub enum HarnessEntry {
     User {
         input: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_id: Option<String>,
     },
     Assistant {
         item_id: String,
@@ -209,6 +215,7 @@ struct PreparedEntry {
     id: String,
     source: HistorySource,
     body: Value,
+    observed_image_item: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -569,11 +576,17 @@ impl Catalog {
                 if deleted.is_some() {
                     tx.execute("UPDATE thread_harness_bindings SET namespace=NULL,session_id=NULL WHERE thread_id=?1", [&thread_id])?;
                 } else {
-                    if active.is_none() && !prepared.turns.is_empty() {
+                    if active.is_none() && (!prepared.turns.is_empty() || spec.complete_history) {
                         let mut history_binding =
                             binding(&tx, &thread_id)?.expect("looked up harness Thread binding");
                         let last = history_anchor(&tx, &thread_id, head.as_deref())?;
                         let mut turns = prepared.turns;
+                        if spec.complete_history && legacy_media_pending(&tx, &thread_id, &history_binding)? {
+                            restore_imported_images(&tx, &self.content, &thread_id, &branch_id, &turns)?;
+                            history_binding.legacy_media_checked = true;
+                            tx.execute("UPDATE thread_harness_bindings SET body=?2 WHERE thread_id=?1",
+                                params![thread_id, encode(&history_binding)?])?;
+                        }
                         if history_binding.history_incomplete {
                             let first: Option<String> = tx
                                 .query_row(
@@ -726,7 +739,11 @@ impl Catalog {
         } else {
             history_anchor(&self.db, thread_id, head.as_deref())?.flatten()
         };
-        Ok(json!({"anchor":anchor}))
+        if legacy_media_pending(&self.db, thread_id, &binding)? {
+            Ok(json!({"anchor":anchor,"restoreImages":true}))
+        } else {
+            Ok(json!({"anchor":anchor}))
+        }
     }
 
     pub fn harness_session_threads(
@@ -1144,6 +1161,57 @@ fn history_anchor(
     .map_err(Into::into)
 }
 
+fn legacy_media_pending(db: &Connection, thread_id: &str, binding: &HarnessBinding) -> Result<bool> {
+    if binding.legacy_media_checked || binding.material_owner.is_none() {
+        return Ok(false);
+    }
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM harness_run_sessions WHERE thread_id=?1 AND run_id GLOB 'external-history:*')",
+        [thread_id], |row| row.get(0),
+    )?)
+}
+
+/// Legacy imports used the original harness item ID as the suffix of the history ID.
+/// Restore only the observed message in that exact Run, keeping its position and references.
+fn restore_imported_images(
+    tx: &Transaction<'_>, store: &crate::content::ContentStore, thread_id: &str, branch_id: &str,
+    turns: &[PreparedTurn],
+) -> Result<()> {
+    let mut read = tx.prepare(
+        "SELECT h.body FROM harness_run_sessions s JOIN history h ON h.run_id=s.run_id
+         WHERE s.thread_id=?1 AND s.native_id=?2 AND s.run_id GLOB 'external-history:*'
+           AND h.id=s.run_id || ':' || ?3",
+    )?;
+    let mut restored = Vec::new();
+    for turn in turns {
+        for entry in &turn.entries {
+            let Some(observed_id) = &entry.observed_image_item else { continue; };
+            let raw: Option<String> = read.query_row(params![thread_id, turn.native_id, observed_id], |row| row.get(0)).optional()?;
+            let Some(raw) = raw else { continue; };
+            let mut history: HistoryItem = serde_json::from_str(&raw)?;
+            if history.source != HistorySource::User { continue; }
+            let (mut previous, _) = store.load_stored_history_payload(&history.content, &|| false)?;
+            if previous["attachments"].as_array().is_some_and(|media| !media.is_empty()) { continue; }
+            let (mut observed, _) = store.load_stored_history_payload(&entry.body, &|| false)?;
+            let mut media: Vec<StoredMedia> = serde_json::from_value(observed["attachments"].take())?;
+            for image in &mut media {
+                image.source = OutputSource::Conversation {
+                    provenance: Provenance::UserInstruction { input_id: history.id.clone() },
+                };
+            }
+            previous["text"] = observed["text"].take();
+            previous["attachments"] = serde_json::to_value(media)?;
+            history.content = store.save_stored_user_history(&previous)?;
+            tx.execute("UPDATE history SET body=?2 WHERE id=?1", params![history.id, encode(&history)?])?;
+            restored.push(history.id);
+        }
+    }
+    if !restored.is_empty() {
+        event(tx, branch_id, 0, "history.replaced", json!({"ids":restored}))?;
+    }
+    Ok(())
+}
+
 fn recovery_wait(db: &Connection, run: &Run) -> Result<bool> {
     let Some(wait_id) = run
         .waiting_on
@@ -1469,6 +1537,7 @@ fn prepare_entries(
                 id: entry_id,
                 source,
                 body,
+                observed_image_item: None,
             });
             Ok(())
         };
@@ -1481,13 +1550,15 @@ fn prepare_entries(
         };
         let prior_len = prepared.len();
         match entry {
-            HarnessEntry::User { input } => {
+            HarnessEntry::User { input, item_id } => {
                 let entry_id = id();
                 let body = store.save_user_history(&entry_id, &input)?;
+                let observed_image_item = item_id.filter(|_| input["attachments"].as_array().is_some_and(|media| !media.is_empty()));
                 prepared.push(PreparedEntry {
                     id: entry_id,
                     source: HistorySource::User,
                     body,
+                    observed_image_item,
                 });
             }
             HarnessEntry::Assistant {
@@ -1790,6 +1861,7 @@ mod tests {
         let mut catalog = Catalog::open(&dir.0).unwrap();
         let import = |thread_id: &str| HarnessThreadImport {
             rejoin_deleted: false,
+            complete_history: true,
             organization: None,
             thread_id: thread_id.into(),
             branch_id: format!("{thread_id}:main"),
@@ -1806,6 +1878,7 @@ mod tests {
                 transport: None,
                 private_workspace_id: None,
                 history_incomplete: false,
+                legacy_media_checked: false,
                 draft: false,
                 material_owner: None,
                 delegation: None,
@@ -1822,6 +1895,7 @@ mod tests {
                 entries: vec![
                     HarnessEntry::User {
                         input: json!({"text":"Read main.rs"}),
+                        item_id: None,
                     },
                     HarnessEntry::Tool {
                         name: "file_read".into(),

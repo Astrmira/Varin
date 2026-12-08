@@ -108,18 +108,29 @@ export async function prepareHarnessImport(
   first: { turns: ExternalNativeHistoryTurn[]; nextCursor?: string | undefined },
   readEarlier: (cursor: string) => Promise<typeof first>,
   signal?: AbortSignal,
-  knownTurn?: string | null,
+  { anchor, restoreImages }: { anchor?: string | null; restoreImages?: boolean } = {},
 ) {
-  const pages = [first.turns];
-  let cursor = first.nextCursor;
+  const pages: ExternalNativeHistoryTurn[][] = [];
+  let page = first;
+  let reachedAnchor = false;
   const readCursors = new Set<string>();
-  while (cursor !== undefined && (!knownTurn || !pages.at(-1)?.some(turn => turn.nativeId === knownTurn))) {
+  for (;;) {
     signal?.throwIfAborted();
+    const anchorIndex: number = anchor && !reachedAnchor ? page.turns.findIndex(turn => turn.nativeId === anchor) : -1;
+    const savedCount = reachedAnchor ? page.turns.length : anchorIndex + 1;
+    // Keep the anchor for the Catalog's append boundary. Older turns only
+    // contribute images, so synchronization need not rewrite their tool output.
+    const saved = page.turns.slice(0, savedCount).flatMap(turn => {
+      const items = restoreImages ? turn.items.filter(item => item.kind === 'user' && item.images?.length) : [];
+      return items.length || turn.nativeId === anchor ? [{ ...turn, items }] : [];
+    });
+    pages.push([...saved, ...page.turns.slice(savedCount)]);
+    reachedAnchor ||= anchorIndex >= 0;
+    const cursor = page.nextCursor;
+    if (cursor === undefined || reachedAnchor && !restoreImages) break;
     if (readCursors.has(cursor)) throw new Error('The native history returned the same page cursor twice');
     readCursors.add(cursor);
-    const page = await readEarlier(cursor);
-    pages.push(page.turns);
-    cursor = page.nextCursor;
+    page = await readEarlier(cursor);
   }
   signal?.throwIfAborted();
   const turnIds = new Set<string>();

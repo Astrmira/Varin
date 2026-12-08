@@ -57,6 +57,17 @@ fn harness_upgrade_preserves_thread_history_and_queued_work_in_one_commit() {
     catalog.create_thread("schedule-origin", "schedule-origin:main").unwrap();
     let content = catalog.content.clone();
     harness_migration::legacy::restore_tables(&catalog.db);
+    let draft = "external:unsent-draft";
+    catalog.db.execute("INSERT INTO external_conversations(id,body) VALUES(?1,?2)", params![
+        draft, encode(&json!({"id":draft,"configurationId":"codex","harness":"codex",
+            "title":"Unsent draft","cwd":"/work","createdAt":100,"updatedAt":150,"deleted":false})).unwrap(),
+    ]).unwrap();
+    let deleted = "external:deleted-with-unscoped-session";
+    catalog.db.execute("INSERT INTO external_conversations(id,body) VALUES(?1,?2)", params![
+        deleted, encode(&json!({"id":deleted,"configurationId":"codex","harness":"codex",
+            "title":"Deleted conversation","cwd":"/work","createdAt":100,"updatedAt":150,
+            "deleted":true,"cleanupPending":false,"sessionId":"unscoped-session"})).unwrap(),
+    ]).unwrap();
     let legacy = "external:upgrade-fixture";
     catalog.db.execute("INSERT INTO external_conversations(id,body) VALUES(?1,?2)", params![
         legacy, encode(&json!({"id":legacy,"configurationId":"codex","harness":"codex","title":"Saved work",
@@ -119,6 +130,10 @@ fn harness_upgrade_preserves_thread_history_and_queued_work_in_one_commit() {
     let migrated = Catalog::open(&fixture.0).unwrap();
     assert_eq!(legacy_tables(&migrated.db), 0);
     assert_eq!(inspect_catalog_format(&migrated.db).unwrap(), FORMAT);
+    assert!(migrated.harness_binding(draft).unwrap().unwrap().draft);
+    assert!(migrated.harness_binding(deleted).unwrap().unwrap().session.is_none());
+    assert_eq!(migrated.db.query_row("SELECT deleted_at_ms FROM threads WHERE id=?1", [deleted],
+        |row| row.get::<_, i64>(0)).unwrap(), 150);
     let metadata: (String, bool, bool, i64, i64) = migrated.db.query_row(
         "SELECT title,pinned,archived,activity_cursor,read_cursor FROM threads WHERE id=?1",
         [legacy], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
@@ -147,6 +162,51 @@ fn harness_upgrade_preserves_thread_history_and_queued_work_in_one_commit() {
     assert!(usage.external.iter().any(|row| row["turnId"] == "saved-run" && row["usage"]["input"] == 80));
     assert_eq!(migrated.run("queued-run").unwrap().state, RunState::Accepted);
     assert_eq!(migrated.capture_queued_input("queued-run").unwrap().load().unwrap().content["text"], "Continue with this");
+}
+
+#[test]
+fn harness_sync_restores_an_image_in_migrated_history_without_adding_a_turn() {
+    let fixture = Fixture::new();
+    let catalog = Catalog::open(&fixture.0).unwrap();
+    harness_migration::legacy::restore_tables(&catalog.db);
+    let thread_id = "external:imported-session";
+    let branch_id = format!("{thread_id}:main");
+    let run_id = "external-history:original-turn";
+    let message_id = format!("{run_id}:native-user");
+    catalog.db.execute("INSERT INTO external_conversations VALUES(?1,?2)", params![thread_id,
+        encode(&json!({"id":thread_id,"configurationId":"codex","harness":"codex","title":"Saved session",
+            "cwd":"/work","createdAt":100,"updatedAt":200,"nativeHistoryBefore":null,
+            "sessionId":"source-session","nativeNamespace":"source-host"})).unwrap()]).unwrap();
+    catalog.db.execute("INSERT INTO external_turns VALUES (?1,?2,?1,?3)", params![run_id, thread_id,
+        encode(&json!({"id":run_id,"conversationId":thread_id,"status":"completed","nativeId":"source-turn"})).unwrap()]).unwrap();
+    let original = catalog.content.save(&json!({"id":message_id,"kind":"user","text":"Question\n[Image: desktop.png]"})).unwrap();
+    catalog.db.execute("INSERT INTO external_items(id,conversation_id,turn_id,native_id,body) VALUES (?1,?2,?3,?4,?5)",
+        params![message_id, thread_id, run_id, "native-user", encode(&original).unwrap()]).unwrap();
+    catalog.db.pragma_update(None, "user_version", 107).unwrap();
+    drop(catalog);
+
+    let mut catalog = Catalog::open(&fixture.0).unwrap();
+    assert_eq!(catalog.harness_refresh_anchor(thread_id).unwrap(), json!({"anchor":"source-turn","restoreImages":true}));
+    let updated = catalog.prepare_harness_import(harness_threads::HarnessThreadImport {
+        thread_id: thread_id.into(), branch_id: branch_id.clone(), principal_id: None, title: "Saved session".into(),
+        binding: catalog.harness_binding(thread_id).unwrap().unwrap(), organization: None,
+        complete_history: true, rejoin_deleted: false,
+        turns: vec![harness_threads::HarnessImportedTurn {
+            native_id: "source-turn".into(), state: RunState::Completed, configuration: json!({}),
+            entries: vec![harness_threads::HarnessEntry::User { item_id: Some("native-user".into()), input: json!({
+                "text":"Question","attachments":[{"media_type":"image/png","data_base64":"aW1hZ2U="}]
+            }) }],
+        }],
+    }).load().unwrap();
+    assert!(!catalog.import_harness_thread(updated).unwrap().created);
+    let history = catalog.history(&branch_id).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].id, message_id);
+    assert_eq!(history[0].run_id, run_id);
+    assert_eq!(history[0].content["text"], "Question");
+    assert_eq!(history[0].content["attachments"][0]["media_type"], "image/png");
+    assert_eq!(history[0].content["attachments"][0]["source"]["provenance"]["input_id"], message_id);
+    assert_eq!(catalog.harness_refresh_anchor(thread_id).unwrap(), json!({"anchor":"source-turn"}));
 }
 
 #[test]

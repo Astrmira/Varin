@@ -75,7 +75,7 @@ export function observeHarnessItem(harness: ExternalHarness, item: ExternalItem,
 
 type HarnessMedia = { media_type: string; data_base64: string };
 export type HarnessHistoryEntry =
-  | { kind: 'user'; input: Record<string, unknown> }
+  | { kind: 'user'; item_id: string; input: Record<string, unknown> }
   | { kind: 'assistant'; item_id: string; text: string; phase?: ExternalItem['phase']; media: HarnessMedia[]; attachments?: ExternalItem['attachments'] }
   | { kind: 'reasoning'; item_id: string; text: string }
   | { kind: 'notice'; text: string }
@@ -94,7 +94,7 @@ export function harnessHistoryEntry(harness: ExternalHarness, item: Omit<Externa
       outcome: status === 'completed' ? 'succeeded' : status === 'failed' ? 'failed' : 'indeterminate' };
   }
   if (observed.source === 'user') {
-    return { kind: 'user', input: {
+    return { kind: 'user', item_id: item.id, input: {
       ...observed.content, ...(media.length ? { attachments: media } : {}),
       ...(item.attachments?.length ? { fileAttachments: item.attachments } : {}),
     } };

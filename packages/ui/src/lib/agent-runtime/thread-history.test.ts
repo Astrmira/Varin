@@ -93,6 +93,34 @@ it('keeps the complete Run index independent of loaded bodies and loads an unloa
   close();
 });
 
+it('refreshes a repaired message even if its older page was already on the way', async () => {
+  let emit!: Parameters<ThreadsAPI['observe']>[1];
+  const earlier = deferred<ThreadHistoryPage>();
+  const repaired = { ...items[3]!, content: { text: 'Question', attachments: [{ media_type: 'image/png' }] } };
+  const api = { ...navigationAPI, historyUsage: vi.fn(async () => []),
+    historyPage: vi.fn().mockImplementationOnce(() => earlier.promise)
+      .mockResolvedValue({ head: '3', previous: '3', items: [repaired] }),
+    observe: async (_cursor: number | null, listener: typeof emit, { signal }: { signal: AbortSignal }) => {
+      emit = listener;
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    },
+  };
+  const view = new ThreadHistoryWindow(api, identity), close = view.subscribe(() => {});
+  try {
+    view.accept(snapshot(4, 5));
+    await tick();
+    const loading = view.loadEarlier();
+    emit({ cursor: 6, thread_id: identity.threadId, branch_id: identity.branchId, subject: 'branch',
+      revision: 0, kind: 'history.replaced', data: { ids: ['1', '3'] } });
+    earlier.resolve({ head: '5', previous: '2', items: items.slice(2, 4) });
+    await loading;
+    await vi.waitFor(() => expect(view.getSnapshot().items.find(item => item.id === '3')).toEqual(repaired));
+    expect(api.historyPage).toHaveBeenCalledTimes(2);
+    expect(api.historyPage).toHaveBeenLastCalledWith(identity, { headId: '3', limit: 1 }, expect.any(AbortSignal));
+    expect(view.getSnapshot()).toMatchObject({ head: '5', reset: 0 });
+  } finally { close(); }
+});
+
 it.each(['inference.settled', 'model.settled', 'model.interrupted'])('does not reread usage for unrelated cursors but refreshes a late scoped %s receipt', async kind => {
   let emit!: Parameters<import('@varin/application-client').ThreadsAPI['observe']>[1];
   const api = { ...navigationAPI, historyPage: vi.fn(), historyUsage: vi.fn(async () => []),

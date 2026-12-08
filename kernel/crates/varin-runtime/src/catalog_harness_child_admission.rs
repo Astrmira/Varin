@@ -54,6 +54,7 @@ impl HarnessChildAdmission {
             harness: serde_json::from_value(json!(&child.binding.harness))?,
             cwd: String::new(), source: None, session: None, capabilities: None,
             terminal_session_id: None, transport: None, private_workspace_id: None, history_incomplete: false, draft: false,
+            legacy_media_checked: false,
             material_owner: None, delegation: Some(child.binding), prepared_launch: None,
         };
         Ok(super::child_content::PreparedChildAdmission {

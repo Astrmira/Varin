@@ -135,6 +135,9 @@ fn migrate_thread(
                 namespace: namespace.into(),
             })
         }
+        // An already cleaned-up conversation can keep its deletion record even
+        // when the old session ID cannot identify a native session store.
+        (Some(_), None) if !needs_release => None,
         _ => {
             return Err(RuntimeError::Invalid(
                 "Saved harness session is missing its store identity".into(),
@@ -164,6 +167,7 @@ fn migrate_thread(
             .filter(|value| needs_release && !value.is_null())
             .cloned(),
         history_incomplete: conversation["nativeHistoryBefore"].is_string(),
+        legacy_media_checked: false,
         draft,
         material_owner: Some(match conversation["parent"]["threadId"].as_str() {
             Some(parent) => scheduling::thread_family(tx, parent)?,
@@ -960,6 +964,7 @@ fn history_entry(item: &Value, cwd: &str) -> Result<HarnessEntry> {
     if kind == "user" && item["senderThreadId"].is_null() {
         return Ok(HarnessEntry::User {
             input: user_input(item)?,
+            item_id: None,
         });
     }
     if let Some(tool) = item["tool"].as_object() {

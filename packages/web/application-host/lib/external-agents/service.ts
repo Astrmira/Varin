@@ -571,7 +571,7 @@ export class ExternalAgentsService {
     const project = this.nativeOrganization && nativeSessionProject(await this.nativeOrganization.projects(), session.cwd, input.resourceOwner);
     const organization = project && await this.nativeOrganization?.placement(principal, project.id, signal);
     const imported = await this.command<{ threadId: string; branchId: string; head: string | null; created: boolean }>({
-      action: 'harness_thread_import', input: { threadId, branchId, principalId: principal, title: session.title, binding, turns,
+      action: 'harness_thread_import', input: { threadId, branchId, principalId: principal, title: session.title, binding, turns, completeHistory: true,
         ...(organization ? { organization } : {}),
         ...(input.rejoinDeleted ? { rejoinDeleted: true } : {}) },
     }, signal);
@@ -1294,7 +1294,7 @@ export class ExternalAgentsService {
     const { threadId, branchId } = identity;
     const [binding, known] = await Promise.all([
       this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId }, signal),
-      this.command<{ anchor: string | null } | null>({ action: 'harness_thread_refresh_anchor', threadId }, signal),
+      this.command<{ anchor: string | null; restoreImages?: boolean } | null>({ action: 'harness_thread_refresh_anchor', threadId }, signal),
     ]);
     if (!binding?.session) return;
     const conversation = { ...boundConversation(threadId, binding), principalId };
@@ -1312,10 +1312,11 @@ export class ExternalAgentsService {
     const first = await this.readOriginalHistory(conversation, namespace, sessionId, undefined, signal);
     if (first.session.state === 'active') return;
     const turns = await prepareHarnessImport(binding, first,
-      cursor => this.readOriginalHistory(conversation, namespace, sessionId, cursor, signal), signal, known.anchor);
-    if (!turns.length) return;
+      cursor => this.readOriginalHistory(conversation, namespace, sessionId, cursor, signal), signal, known);
+    const completeHistory = known.anchor === null || known.restoreImages === true;
+    if (!turns.length && !completeHistory) return;
     await this.command({
-      action: 'harness_thread_import', input: { threadId, branchId, principalId, binding, title: first.session.title, turns },
+      action: 'harness_thread_import', input: { threadId, branchId, principalId, binding, title: first.session.title, turns, completeHistory },
     }, signal);
   }
 

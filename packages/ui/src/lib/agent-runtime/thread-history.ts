@@ -29,7 +29,7 @@ export class ThreadHistoryWindow {
   private usagePending = new Map<string, Promise<void>>();
   private usageDirty = new Set<string>();
   private usageRevision?: string;
-  private unsubscribeUsage?: () => void;
+  private unsubscribeObservation?: () => void;
   private navigationEnabled = false;
   private navigationPending?: Promise<void>;
   private navigationHead?: string | null;
@@ -43,14 +43,18 @@ export class ThreadHistoryWindow {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     this.controller ??= new AbortController();
-    if (!this.unsubscribeUsage && this.api.observe && this.options.usage !== false) {
-      this.unsubscribeUsage = getThreadObservationBus(this.api as Pick<ThreadsAPI, 'observe'>).subscribe({
+    if (!this.unsubscribeObservation && this.api.observe && this.options.usage !== false) {
+      this.unsubscribeObservation = getThreadObservationBus(this.api as Pick<ThreadsAPI, 'observe'>).subscribe({
         threadId: this.identity.threadId, branchId: this.identity.branchId,
-        kinds: ['model.settled', 'model.interrupted', 'inference.settled', 'inference.receipt_pending', 'inference.recovered', 'usage.updated', 'run.completed', 'run.failed', 'run.cancelled'],
+        kinds: ['history.replaced', 'model.settled', 'model.interrupted', 'inference.settled', 'inference.receipt_pending', 'inference.recovered', 'usage.updated', 'run.completed', 'run.failed', 'run.cancelled'],
       }, event => {
         if (!this.target) return;
         if (!('stream' in event)) {
-          const runId = (event.data as { runId?: string }).runId;
+          const { runId, ids } = event.data as { runId?: string; ids?: string[] };
+          if (event.kind === 'history.replaced') {
+            void this.refreshReplacedItems(ids ?? []);
+            return;
+          }
           if (runId && !this.view.items.some(item => item.run_id === runId)) return;
         }
         this.readUsage({ headId: this.target, limit: this.view.items.length });
@@ -59,7 +63,7 @@ export class ThreadHistoryWindow {
     return () => {
       this.listeners.delete(listener);
       if (!this.listeners.size) {
-        this.unsubscribeUsage?.(); this.unsubscribeUsage = undefined;
+        this.unsubscribeObservation?.(); this.unsubscribeObservation = undefined;
         this.controller?.abort(); this.controller = undefined;
         this.pending = undefined; this.usagePending.clear(); this.usageDirty.clear(); this.usageRevision = undefined;
         this.navigationPending = undefined; this.navigationStale = true;
@@ -113,6 +117,20 @@ export class ThreadHistoryWindow {
     const positions = new Map(next.items.map((item, index) => [item.id, index]));
     const usage = [...this.usage.values()].filter(run => positions.has(run.throughId));
     this.publish({ ...next, head: this.target, ready: true, connecting: false, reset, usage, ...(!next.previous ? { error: undefined } : {}) });
+  }
+  private async refreshReplacedItems(ids: string[]) {
+    const signal = this.controller?.signal;
+    await this.pending;
+    if (!signal || signal.aborted) return;
+    const pages = await Promise.allSettled(ids.filter(id => this.items.has(id)).map(headId =>
+      this.api.historyPage(this.identity, { headId, limit: 1 }, signal),
+    ));
+    if (signal.aborted) return;
+    for (const page of pages) {
+      if (page.status !== 'fulfilled') continue;
+      for (const item of page.value.items) this.items.set(item.id, item);
+    }
+    this.reconcile();
   }
   accept(snapshot: ThreadSnapshot) {
     if (this.previewOnly) {

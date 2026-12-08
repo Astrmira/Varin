@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 pub(super) const PUBLISHED_CONVERSATION: &str = "(
     json_type(external_conversations.body,'$.nativeHistoryBefore') IS NOT NULL
-    OR json_type(external_conversations.body,'$.parent')='object'
+    OR json_type(external_conversations.body,'$.parent') IS 'object'
     OR EXISTS(SELECT 1 FROM external_turns WHERE conversation_id=external_conversations.id)
 )";
 
