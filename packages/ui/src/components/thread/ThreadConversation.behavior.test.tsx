@@ -4031,6 +4031,28 @@ function navigationFixture() {
   return { ...f, user, assistant, prepareNavigation, navigate, navigationReceipt, recoverySource, fork };
 }
 
+it('keeps the Codex conversation and its unsent draft while editing, then sends the replacement with the original image', async () => {
+  const f = navigationFixture();
+  f.view.thread.harness = { configurationId: 'codex', harness: 'codex', profileId: 'codex', hasSession: true,
+    cwd: '/workspace', capabilities: { resume: true, images: true, models: [] } };
+  await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
+  const composer = '[aria-label="Message thread"]';
+  await edit(composer, 'Unsent draft');
+  await act(async () => button('chat.messageEdit.action').click());
+  expect(container.querySelector<HTMLTextAreaElement>(composer)?.value).toBe('Original user instruction');
+  expect(f.navigate).not.toHaveBeenCalled();
+  expect(f.submit).not.toHaveBeenCalled();
+  await edit(composer, 'Revised instruction');
+  await submitForm(container.querySelector('form')!);
+  expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    ...identity, editEntryId: f.user.id, expectedHead: f.user.id, text: 'Revised instruction',
+    images: [expect.objectContaining({ data: imageData, mimeType: 'image/png' })],
+  }));
+  expect(f.fork).not.toHaveBeenCalled();
+  expect(f.navigate).not.toHaveBeenCalled();
+  expect(container.querySelector<HTMLTextAreaElement>(composer)?.value).toBe('Unsent draft');
+});
+
 function combinedFixture(f: ReturnType<typeof navigationFixture>, patch: Partial<WorkspaceCombinedRecoveryPlan> = {}) {
   const plan: WorkspaceCombinedRecoveryPlan = { id: 'original-recovery', revision: 'original-revision', workspaceId: 'actual-source-owner',
     conversation: { kind: 'thread', threadId: identity.threadId, branchId: identity.branchId }, entryId: f.user.id,

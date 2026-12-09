@@ -2241,6 +2241,7 @@ export interface InputEnqueueParams {
   mode: InputMode;
   input: unknown;
   configuration?: unknown;
+  navigationKey?: string;
 }
 
 export interface InputEditParams {

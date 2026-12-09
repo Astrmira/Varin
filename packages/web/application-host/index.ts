@@ -2890,6 +2890,7 @@ async function startHost(
   const conversationOrganization = new ConversationOrganizationService({ runtime: agentRuntime, threads, readSettings: readSettingsFromDisk });
   threads.bindHarnessSteering((runId, input, signal) => externalAgents.steerThreadRun(runId, input, signal));
   threads.bindHarnessRecovery((threadId, runId, signal) => externalAgents.reconcileThreadRun(threadId, runId, signal));
+  threads.bindHarnessMessageEdit((input, principal, signal) => externalAgents.editThreadMessage(input, principal, signal));
   threads.bindHarnessTerminal((identity, key, mode, principal, signal) => externalAgents.openThreadTerminal(identity, key, mode, principal, signal));
   threads.bindHarnessHistory((identity, principal, signal) => externalAgents.refreshThreadHistory(identity, principal, signal));
   threads.bindHarnessOptions((threadId, refresh, canResume, signal) => externalAgents.readThreadOptions(threadId, refresh, signal, canResume));

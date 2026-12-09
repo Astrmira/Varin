@@ -292,6 +292,7 @@ impl Catalog {
         prepared: PreparedQueueInput,
     ) -> Result<QueuedInputAdmission> {
         let PreparedQueueInput {
+            navigation_key,
             attachments,
             title,
             identity: command,
@@ -331,6 +332,12 @@ impl Catalog {
         super::threads::require_available(&tx, &command.thread_id)?;
         super::threads::require_public(&tx, &command.thread_id)?;
         let harness = super::harness_threads::binding(&tx, &command.thread_id)?;
+        if harness.is_some() {
+            super::navigation::require_no_harness_edit(&tx, &command.branch_id)?;
+        }
+        if let Some(key) = navigation_key {
+            super::navigation::require_edit_head(&tx, &command.thread_id, &command.branch_id, &key)?;
+        }
         if harness.as_ref().is_some_and(|binding| binding.terminal_session_id.is_some())
         {
             return Err(RuntimeError::Conflict("Exit the original Agent terminal before sending".into()));

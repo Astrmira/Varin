@@ -133,6 +133,30 @@ function sink() {
   };
 }
 
+it('cuts Codex history at the original turn and reconciles a lost acknowledgement', async () => {
+  const peer = new Peer(), defaultHandler = peer.handler;
+  let turns = ['latest', 'replace', 'keep'];
+  peer.handler = (method, params) => {
+    if (method === 'thread/turns/list')
+      return { data: turns.slice(0, typeof params.limit === 'number' ? params.limit : turns.length).map(id => ({ id })) };
+    if (method === 'thread/revert') {
+      expect(params).toEqual({ threadId: 'thread', beforeTurnId: 'replace' });
+      turns = ['keep'];
+      throw new HarnessProtocolError(method, 'request_timeout', 'Response was lost');
+    }
+    return defaultHandler(method, params);
+  };
+  const connection = await connectCodex(peer.transport, '/workspace', 'thread');
+  const cut = { beforeTurnId: 'replace', keptTurnId: 'keep', latestTurnId: 'latest' };
+  const committing = vi.fn();
+  await expect(connection.editHistory!({ ...cut, keptTurnId: 'different' }, committing))
+    .rejects.toMatchObject({ code: 'native_history_changed' });
+  expect(committing).not.toHaveBeenCalled();
+  await connection.editHistory!(cut, committing);
+  await connection.editHistory!(cut, committing);
+  expect(peer.frames.filter(frame => frame.method === 'thread/revert')).toHaveLength(1);
+});
+
 it('stops requesting native predictions after Codex reports that the method is missing', async () => {
   const peer = new Peer();
   const original = peer.handler;

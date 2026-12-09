@@ -325,6 +325,7 @@ export async function connectAcp(
     capabilities.authentication = auth;
     const caps = record(init.agentCapabilities),
       sessionCaps = record(caps.sessionCapabilities);
+    capabilities.historyFork = caps.loadSession === true && Boolean(sessionCaps.fork && typeof sessionCaps.fork === 'object');
     capabilities.resumeMethods = [
       ...(sessionCaps.resume && typeof sessionCaps.resume === 'object'
         ? ['resume' as const]

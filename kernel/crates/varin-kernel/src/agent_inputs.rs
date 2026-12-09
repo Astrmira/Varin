@@ -429,7 +429,8 @@ pub(super) fn execute(
                     input: p.input,
                     configuration: p.configuration,
                 })
-                .map_err(domain)?;
+                .map_err(domain)?
+                .with_navigation(p.navigation_key);
             let existing = preparation.existing_receipt().map_err(domain)?;
             if receipt_only || existing.is_some() {
                 if cancelled.load(Ordering::Acquire) {

@@ -99,7 +99,11 @@ export interface ThreadFirstSend extends ContentReferenceInput {
 }
 export type ThreadMessagePreview = Pick<ThreadFirstSend, 'key' | 'editorText' | 'images' | 'files' | 'selectedAttachments' | 'attachmentImageReferences' | 'contentReferences' | 'contentReferenceOccurrences'>;
 
+export type MessageDraftContents = Pick<ThreadDraft, 'text' | 'images' | 'materials' | 'files' | 'references' | 'interactions' |
+  'editorState' | 'markerObjects' | 'retainedContentReferences' | 'selectedAttachments' | 'directoryImports'>;
+
 export interface ThreadDraft {
+  messageEdit?: { request: import('@varin/application-client').ThreadMessageEdit; previous: MessageDraftContents; appliedHead?: string | null };
   directoryImports?: import('@/lib/agent-runtime/directoryImports').DirectoryImportDraft[];
   /** Frozen at draft creation. Navigation moves never reselect this work's project/source. */
   organization?: import('@varin/application-client').ConversationOrganizationPlacement;

@@ -3,6 +3,7 @@ import { harnessHistoryEntry } from '@varin/application-client';
 import type { HistoryItem, LaunchSource, QuestionAnswer } from '@varin/protocol';
 import type { DriverRunOutcome } from '../kernel/protocol.generated.js';
 import type { KernelClient } from '../kernel/kernel-client.js';
+import type { HarnessHistoryCut } from './adapter.js';
 
 export interface HarnessThreadBinding {
   configurationId: string;
@@ -19,6 +20,11 @@ export interface HarnessThreadBinding {
   privateWorkspaceId?: string;
   delegation?: { resource_owner?: import('@varin/protocol').SourceResourceOwner; launch: { command: string; args: string[] } };
   preparedLaunch?: import('../kernel/protocol.generated.js').HarnessLaunch;
+}
+
+export interface HarnessMessageEdit extends HarnessHistoryCut {
+  navigation: { key: string; threadId: string; branchId: string; targetHeadId: string | null };
+  session: NonNullable<HarnessThreadBinding['session']>;
 }
 
 export type HarnessTurnConfiguration = Pick<ExternalInput, 'model' | 'thinking' | 'mode' | 'permissionProfile' | 'config'>;

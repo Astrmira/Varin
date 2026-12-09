@@ -42,6 +42,10 @@ fn execute_harness_thread(
         HarnessThreadBinding {
             thread_id: String,
         },
+        HarnessThreadEditBegin { input: varin_runtime::catalog::navigation::MessageEdit },
+        HarnessThreadEditFinish { thread_id: String, branch_id: String, key: String,
+            replacement: Option<varin_runtime::catalog::navigation::HarnessEditReplacement> },
+        HarnessThreadEditRelease { thread_id: String, branch_id: String, key: String },
         HarnessThreadImport {
             input: HarnessThreadImport,
         },
@@ -156,6 +160,21 @@ fn execute_harness_thread(
         Command::HarnessThreadBinding { thread_id } => Ok(serde_json::to_value(
             lock()?.harness_binding(&thread_id).map_err(domain)?,
         )?),
+        Command::HarnessThreadEditBegin { input } => lock()?.begin_harness_edit(input).map_err(domain),
+        Command::HarnessThreadEditFinish { thread_id, branch_id, key, replacement } => {
+            let (edit, preparation) = {
+                let catalog = lock()?;
+                let edit = catalog.harness_edit(&thread_id, &branch_id, &key).map_err(domain)?;
+                let preparation = catalog.prepare_navigation(edit.navigation.clone()).map_err(domain)?;
+                (edit, preparation)
+            };
+            let prepared = preparation.load().map_err(domain)?;
+            Ok(json!(lock()?.commit_harness_edit(prepared, edit, replacement).map_err(domain)?))
+        }
+        Command::HarnessThreadEditRelease { thread_id, branch_id, key } => {
+            lock()?.release_harness_edit(&thread_id, &branch_id, &key).map_err(domain)?;
+            Ok(Value::Null)
+        }
         Command::HarnessThreadImport { input } => {
             let preparation = lock()?.prepare_harness_import(input);
             let prepared = preparation.load().map_err(domain)?;

@@ -141,6 +141,7 @@ export interface ExternalAgentModel {
   configOptions?: ExternalAgentConfigOption[];
 }
 export interface ExternalAgentCapabilities {
+  historyFork?: boolean;
   resume: boolean;
   images: boolean;
   /** Input routes implemented by the actual local harness adapter. */

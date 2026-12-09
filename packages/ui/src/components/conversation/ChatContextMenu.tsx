@@ -96,7 +96,7 @@ interface MenuTarget {
 }
 
 type NativeChatMenuProps = Pick<ChatTimelineProps,
-  'sessionId' | 'entries' | 'onFork' | 'onOpenThread' | 'onRecover' | 'forkBusyEntryId' | 'threadBusyEntryId' | 'recoveryBusyEntryId'
+  'sessionId' | 'entries' | 'onFork' | 'onOpenThread' | 'onRecover' | 'onEdit' | 'forkBusyEntryId' | 'threadBusyEntryId' | 'recoveryBusyEntryId'
 > & { projection: ChatTimelineProjection; onRevealEntry(entryId: string): void | Promise<void> };
 
 export const ChatContextMenu: React.FC<{ children: React.ReactNode } & NativeChatMenuProps> = (props) => {
@@ -391,7 +391,7 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & NativeCha
             <ContextMenuSeparator />
             <ContextMenuItem disabled={!presentation.memory || !presentation.head || !target.complete} title={target.complete ? undefined : t('chat.context.sourceUnavailable')}
               onClick={() => perform((value) => setMemorySources(value.passages!))}>{t('chat.context.extract')}</ContextMenuItem>
-          </> : target.entry && (native.onFork || native.onOpenThread || (target.kind === 'user' && native.onRecover)) ? <>
+          </> : target.entry && (native.onFork || native.onOpenThread || (target.kind === 'user' && (native.onRecover || native.onEdit))) ? <>
             <ContextMenuSeparator />
             {native.onOpenThread ? <ContextMenuItem disabled={!!native.threadBusyEntryId}
               onClick={() => perform((value) => native.onOpenThread!(value.entry!, { carryBlocks: true }))}>{t('chat.messageBody.actions.openThread')}</ContextMenuItem> : null}
@@ -399,6 +399,8 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & NativeCha
               onClick={() => perform(value => native.onOpenThread!(value.entry!, { carryBlocks: false }))}>{t('chat.messageBody.actions.openThreadWithoutBlocks')}</ContextMenuItem> : null}
             {native.onFork ? <ContextMenuItem disabled={!!native.forkBusyEntryId}
               onClick={() => perform((value) => native.onFork!(value.entry!))}>{t('chat.messageBody.actions.fork')}</ContextMenuItem> : null}
+            {target.kind === 'user' && native.onEdit ? <ContextMenuItem
+              onClick={() => perform(value => native.onEdit!(value.entry!))}>{t('chat.messageEdit.action')}</ContextMenuItem> : null}
             {target.kind === 'user' && native.onRecover ? <ContextMenuItem disabled={!!native.recoveryBusyEntryId}
               onClick={() => perform((value) => native.onRecover!(value.entry!))}>{t('chat.messageBody.actions.revert')}</ContextMenuItem> : null}
           </> : null}

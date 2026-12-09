@@ -554,6 +554,7 @@ impl Catalog {
             }
             return Ok(serde_json::from_str(&receipt)?);
         }
+        navigation::require_no_harness_edit(tx, &command.branch_id)?;
         // A tombstone closes new user admission, never accepted ingress or child duty.
         if matches!(origin, submissions::SubmissionOrigin::User { .. }) {
             inbox::require_unexpired(tx, &command.key, &command.thread_id, &command.branch_id)?;

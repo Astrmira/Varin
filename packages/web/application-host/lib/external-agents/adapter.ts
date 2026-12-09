@@ -136,6 +136,7 @@ export function describeTurnExecution(
 export interface HarnessConnection {
   sessionId: string;
   capabilities: ExternalAgentCapabilities;
+  editHistory?(cut: HarnessHistoryCut, committing: () => void): Promise<string | null | void>;
   suggestNextInput?(nativeTurnId: string, signal: AbortSignal): Promise<NativeNextStep>;
   /** Native protocol occupancy, never billing counters or guessed model limits. */
   readonly contextUsage?: ExternalContextUsage | undefined;
@@ -161,6 +162,12 @@ export interface HarnessConnection {
   steer?(input: HarnessInput, options: HarnessSteeringOptions): Promise<HarnessSteeringReceipt>;
   stop(): Promise<void>;
   close(): Promise<void>;
+}
+
+export interface HarnessHistoryCut {
+  beforeTurnId: string;
+  latestTurnId: string;
+  keptTurnId: string | null;
 }
 
 export type NativeNextStep = { kind: 'native'; text?: string } | { kind: 'unsupported' };

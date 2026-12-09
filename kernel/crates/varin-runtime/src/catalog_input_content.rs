@@ -7,6 +7,7 @@ pub struct QueuePreparation {
     existing: Option<(Value, InputReceipt)>,
     current: Option<context::CheckpointRead>,
     input_preparation: Option<resources::InputResourcePreparation>,
+    navigation_key: Option<String>,
     command: EnqueueInput,
     epoch: u64,
     content: crate::content::ContentStore,
@@ -21,6 +22,7 @@ pub(super) struct QueueIdentity {
     pub configuration: Option<Value>,
 }
 pub struct PreparedQueueInput {
+    pub(super) navigation_key: Option<String>,
     pub(super) attachments: Vec<super::super::attachments::Attachment>,
     pub(super) title: Option<String>,
     pub(super) checkpoint: Option<Option<String>>,
@@ -31,6 +33,10 @@ pub struct PreparedQueueInput {
     pub(super) _publication: crate::content::ContentPublication,
 }
 impl QueuePreparation {
+    pub fn with_navigation(mut self, key: Option<String>) -> Self {
+        self.navigation_key = key;
+        self
+    }
     pub fn with_input_preparation(
         mut self,
         preparation: Option<resources::InputResourcePreparation>,
@@ -42,7 +48,7 @@ impl QueuePreparation {
         let Some((intent, receipt)) = &self.existing else {
             return Ok(None);
         };
-        if queue_intent(&self.command).and_then(|(value, dependencies)| {
+        if queue_intent(&self.command, self.navigation_key.as_deref()).and_then(|(value, dependencies)| {
             crate::content::ContentStore::payload_reference(
                 &serde_json::to_vec(&value)?,
                 dependencies,
@@ -66,6 +72,7 @@ impl QueuePreparation {
             publication,
             current,
             input_preparation,
+            navigation_key,
             existing,
         } = self;
         if command.key.trim().is_empty() {
@@ -107,13 +114,14 @@ impl QueuePreparation {
             (
                 content.save_user_history(&input_id, &material)?,
                 {
-                    let (intent, dependencies) = queue_intent(&command)?;
+                    let (intent, dependencies) = queue_intent(&command, navigation_key.as_deref())?;
                     content.save_with_dependencies(&intent, dependencies)?
                 },
                 input_preparation.as_ref().map(|_| current_id),
             )
         };
         Ok(PreparedQueueInput {
+            navigation_key,
             attachments: model_attachments,
             title: threads::input_title(&command.input),
             identity: QueueIdentity {
@@ -303,6 +311,7 @@ impl Catalog {
             current: self.capture_active_checkpoint(&command.branch_id)?,
             existing,
             input_preparation: None,
+            navigation_key: None,
             command,
             epoch: self.epoch,
             content: self.content.clone(),
@@ -616,10 +625,13 @@ pub(super) fn validate_delivery(
     Ok(run)
 }
 
-fn queue_intent(command: &EnqueueInput) -> Result<(Value, Vec<String>)> {
+fn queue_intent(command: &EnqueueInput, navigation_key: Option<&str>) -> Result<(Value, Vec<String>)> {
     let input = crate::content::ContentStore::normalized_user_input(&command.key, &command.input)?;
     let dependencies = crate::output::incoming_input_dependencies(&input)?;
     let mut value = serde_json::to_value(command)?;
     value["input"] = input;
+    if let Some(key) = navigation_key {
+        value["navigation_key"] = json!(key);
+    }
     Ok((value, dependencies))
 }

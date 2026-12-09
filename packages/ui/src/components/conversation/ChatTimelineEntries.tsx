@@ -139,6 +139,7 @@ export interface ChatTimelineProps {
   onApplyCompaction?(): void;
   onOpenThread?(entry: ChatSessionMessageEntry, options: { carryBlocks: boolean }): void;
   onRecover?(entry: ChatSessionMessageEntry): void;
+  onEdit?(entry: ChatSessionMessageEntry): void;
   onScrollContainerChange?(element: HTMLElement | null): void;
   recoveryBusyEntryId?: string | null;
   sessionId: string;
@@ -914,6 +915,7 @@ export const ChatTurnUserMessage: React.FC<{
   onFork?(entry: ChatSessionMessageEntry): void;
   onOpenThread?(entry: ChatSessionMessageEntry, options: { carryBlocks: boolean }): void;
   onRecover?(entry: ChatSessionMessageEntry): void;
+  onEdit?(entry: ChatSessionMessageEntry): void;
   recoveryBusyEntryId?: string | null;
   status?: ChatSessionSubmissionStatus;
   threadBusyEntryId?: string | null;
@@ -924,6 +926,7 @@ export const ChatTurnUserMessage: React.FC<{
   onFork,
   onOpenThread,
   onRecover,
+  onEdit,
   recoveryBusyEntryId,
   status,
   threadBusyEntryId,
@@ -982,7 +985,7 @@ export const ChatTurnUserMessage: React.FC<{
           {t(`chat.submission.${status}`)}
         </div>
       ) : null}
-      {messageText || (entry && (onFork || onOpenThread || onRecover)) ? (
+      {messageText || (entry && (onFork || onOpenThread || onRecover || onEdit)) ? (
         <div className={cn(
           'mt-1 flex h-6 items-center justify-end transition-opacity',
           'opacity-100',
@@ -1027,6 +1030,18 @@ export const ChatTurnUserMessage: React.FC<{
                 </button>
               </TooltipTrigger>
               <TooltipContent side="bottom">{t('chat.messageBody.actions.fork')}</TooltipContent>
+            </Tooltip>
+          ) : null}
+          {entry && onEdit ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button type="button" onClick={() => onEdit(entry)}
+                  className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
+                  aria-label={t('chat.messageEdit.action')}>
+                  <Icon name="edit" className="size-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t('chat.messageEdit.action')}</TooltipContent>
             </Tooltip>
           ) : null}
           {entry && onRecover ? (
@@ -1080,6 +1095,7 @@ export const ChatTimelineEntryList: React.FC<Omit<
   onFork,
   onOpenThread,
   onRecover,
+  onEdit,
   liveGeneration,
   projectedResultByCallId,
   recoveryBusyEntryId,
@@ -1175,6 +1191,7 @@ export const ChatTimelineEntryList: React.FC<Omit<
                   onFork={onFork}
                   onOpenThread={onOpenThread}
                   onRecover={onRecover}
+                  onEdit={onEdit}
                   recoveryBusyEntryId={recoveryBusyEntryId}
                   threadBusyEntryId={threadBusyEntryId}
                 />

@@ -283,12 +283,12 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     update: ['runtime', 'threadId', 'key', 'expectedRevision', 'title', 'titleMode', 'pinned', 'archived', 'model'],
     delete: ['runtime', 'threadId', 'key', 'expectedRevision'],
     read: ['runtime', 'threadId', 'key', 'throughCursor'],
-    attention: [], create: ['key', 'organization'], list: ['query', 'archived'], models: [], submit: ['runtime', 'threadId', 'branchId', 'key', 'text', 'images', 'attachmentImageReferences', 'materials', 'attachments', 'expectedHead', 'model', 'source', 'agent', 'clientTime', 'skills', 'references', 'contentReferences', 'contentReferenceOccurrences'],
+    attention: [], create: ['key', 'organization'], list: ['query', 'archived'], models: [], submit: ['runtime', 'threadId', 'branchId', 'key', 'text', 'images', 'attachmentImageReferences', 'materials', 'attachments', 'expectedHead', 'editEntryId', 'model', 'harnessOptions', 'source', 'agent', 'clientTime', 'skills', 'references', 'contentReferences', 'contentReferenceOccurrences'],
     usage: ['runtime', 'threadId', 'branchId'],
     'context/inspect': ['runtime', 'threadId', 'branchId', 'headId'],
     inspectMany: ['threadIds'], snapshot: ['runtime', 'threadId', 'branchId', 'afterHeadId', 'refreshHistoryPresentations'], 'history/page': ['runtime', 'threadId', 'branchId', 'headId', 'beforeId', 'limit'],
     'history/runs': ['runtime', 'threadId', 'branchId', 'headId'], 'history/run-preview': ['runtime', 'threadId', 'branchId', 'headId', 'runId'],
-    'history/usage': ['runtime', 'threadId', 'branchId', 'headId', 'beforeId', 'limit'], enqueue: ['runtime', 'threadId', 'branchId', 'key', 'text', 'images', 'attachmentImageReferences', 'materials', 'attachments', 'mode', 'clientTime', 'skills', 'references', 'contentReferences', 'contentReferenceOccurrences'],
+    'history/usage': ['runtime', 'threadId', 'branchId', 'headId', 'beforeId', 'limit'], enqueue: ['runtime', 'threadId', 'branchId', 'key', 'text', 'images', 'attachmentImageReferences', 'materials', 'attachments', 'mode', 'harnessOptions', 'clientTime', 'skills', 'references', 'contentReferences', 'contentReferenceOccurrences'],
     'input/edit': ['inputId', 'expectedRevision', 'text', 'images', 'skills', 'contentReferences', 'contentReferenceOccurrences'], 'input/cancel': ['inputId', 'expectedRevision'],
     'input/send-now': ['inputId', 'expectedRevision', 'expectedRunId'],
     run: ['runId'], 'run/cancel': ['runId'], 'run/resume': ['runId', 'waitId'], 'run/retry-preparation': ['runId'], operation: ['operationId'], 'operation/cancel': ['operationId'], events: ['cursor'],
@@ -748,6 +748,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
         ...(body.references === undefined ? {} : { references: parseThreadObjectReferences(body.references, body.text as string)! }), ...parseContentReferenceInput(body as ContentReferenceInput, body.text as string),
         ...(body.clientTime === undefined ? {} : { clientTime: parseClientTime(body.clientTime)! }),
         expectedHead: body.expectedHead === null ? null : text(body.expectedHead),
+        ...(body.editEntryId === undefined ? {} : { editEntryId: text(body.editEntryId) }),
         ...(body.model === undefined ? {} : { model: modelSelection(body.model) }) };
       if (body.harnessOptions !== undefined) input.harnessOptions = harnessOptions(body.harnessOptions);
       if (body.agent !== undefined) {

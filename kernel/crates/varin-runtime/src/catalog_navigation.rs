@@ -57,6 +57,71 @@ pub struct PreparedNavigation {
     previous: Option<NavigationReceipt>,
     _publication: crate::content::ContentPublication,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MessageEdit {
+    pub key: String,
+    pub thread_id: String,
+    pub branch_id: String,
+    pub entry_id: String,
+    pub expected_head_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessEdit {
+    pub entry_id: String,
+    pub navigation: NavigationCommand,
+    pub session: super::harness_threads::HarnessSession,
+    pub before_turn_id: String,
+    pub latest_turn_id: String,
+    pub kept_turn_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarnessEditReplacement {
+    pub session: Option<super::harness_threads::HarnessSession>,
+    pub turns: std::collections::BTreeMap<String, String>,
+}
+
+fn edit_key(branch: &str) -> String {
+    format!("harness-message-edit:{branch}")
+}
+
+fn pending_edit(db: &Connection, branch: &str) -> Result<Option<HarnessEdit>> {
+    let saved: Option<String> = db.query_row("SELECT receipt FROM commands WHERE id=?1",
+        [edit_key(branch)], |row| row.get(0)).optional()?;
+    saved.map(|value| serde_json::from_str(&value).map_err(Into::into)).transpose()
+}
+
+pub(super) fn require_no_harness_edit(db: &Connection, branch: &str) -> Result<()> {
+    if harness_edit_pending(db, branch)? {
+        return Err(RuntimeError::Conflict("Finish editing the selected message before sending another input".into()));
+    }
+    Ok(())
+}
+
+pub(super) fn harness_edit_pending(db: &Connection, branch: &str) -> Result<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM commands WHERE id=?1)",
+        [edit_key(branch)], |row| row.get(0))?)
+}
+
+pub(super) fn require_edit_head(db: &Connection, thread: &str, branch: &str, key: &str) -> Result<()> {
+    let (_, edit) = receipt(db, branch, key)?
+        .ok_or_else(|| RuntimeError::NotFound("message edit receipt".into()))?;
+    if edit.thread_id != thread || idle(db, thread, branch)? != edit.head_id {
+        return Err(RuntimeError::Conflict("The conversation changed before the edited message could be sent".into()));
+    }
+    Ok(())
+}
+
+fn lineage_turn(db: &Connection, head: Option<&str>) -> Result<Option<String>> {
+    super::harness_threads::history_lineage_anchor(db, head)?
+        .map(|id| id.ok_or_else(|| RuntimeError::Conflict("Confirm the original Agent turn before editing this message".into())))
+        .transpose()
+}
 fn command_key(branch: &str, key: &str) -> String {
     format!("navigation:{}:{branch}:{key}", branch.len())
 }
@@ -212,6 +277,63 @@ fn validate_cut(
     pairing.finish().map_err(invalid)
 }
 impl Catalog {
+    pub fn begin_harness_edit(&mut self, edit: MessageEdit) -> Result<Value> {
+        if let Some(receipt) = self.navigation_receipt(&edit.thread_id, &edit.branch_id, &edit.key)? {
+            return Ok(json!({ "receipt": receipt }));
+        }
+        if let Some(mut pending) = pending_edit(&self.db, &edit.branch_id)? {
+            if pending.entry_id == edit.entry_id && pending.navigation.expected_head_id == edit.expected_head_id {
+                if pending.navigation.key != edit.key {
+                    pending.navigation.key = edit.key;
+                    self.db.execute("UPDATE commands SET receipt=?2 WHERE id=?1",
+                        params![edit_key(&edit.branch_id), encode(&pending)?])?;
+                }
+                return Ok(json!({ "edit": pending, "resuming": true }));
+            }
+            return Err(RuntimeError::Conflict("Finish editing the previous message before editing another".into()));
+        }
+        threads::require_available(&self.db, &edit.thread_id)?;
+        let selection = self.capture_navigation(&edit.thread_id, &edit.branch_id, &edit.entry_id)?.load()?;
+        if selection.editor_entry.is_none() || selection.expected_head_id != edit.expected_head_id {
+            return Err(RuntimeError::Conflict("The conversation changed. Open the message again to edit it".into()));
+        }
+        let binding = self.harness_binding(&edit.thread_id)?.ok_or_else(|| RuntimeError::NotFound(edit.thread_id.clone()))?;
+        let queued: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM input_queue WHERE branch_id=?1 AND state='queued')",
+            [&edit.branch_id], |row| row.get(0))?;
+        if binding.terminal_session_id.is_some() || queued {
+            return Err(RuntimeError::Conflict("Close the Agent terminal and settle queued messages before editing history".into()));
+        }
+        let before_turn_id = lineage_turn(&self.db, Some(&edit.entry_id))?
+            .ok_or_else(|| RuntimeError::Conflict("This message has no confirmed Agent turn".into()))?;
+        let kept_turn_id = lineage_turn(&self.db, selection.target_head_id.as_deref())?;
+        if kept_turn_id.as_deref() == Some(&before_turn_id) {
+            return Err(RuntimeError::Conflict("Edit the first message of this Agent turn".into()));
+        }
+        let latest_turn_id = lineage_turn(&self.db, edit.expected_head_id.as_deref())?
+            .ok_or_else(|| RuntimeError::Conflict("This conversation has no confirmed Agent turn".into()))?;
+        let session = binding.session.ok_or_else(|| RuntimeError::Conflict("The original Agent session is unavailable".into()))?;
+        let edit = HarnessEdit { entry_id: edit.entry_id, navigation: NavigationCommand {
+            key: edit.key, thread_id: edit.thread_id, branch_id: edit.branch_id,
+            expected_head_id: edit.expected_head_id, target_head_id: selection.target_head_id, undo_of: None,
+        }, session, before_turn_id, kept_turn_id, latest_turn_id };
+        self.db.execute("INSERT INTO commands(id,intent,receipt) VALUES(?1,?2,?3)",
+            params![edit_key(&edit.navigation.branch_id), encode(&Value::Null)?, encode(&edit)?])?;
+        Ok(json!({ "edit": edit }))
+    }
+
+    pub fn harness_edit(&self, thread: &str, branch: &str, key: &str) -> Result<HarnessEdit> {
+        pending_edit(&self.db, branch)?
+            .filter(|edit| edit.navigation.thread_id == thread && edit.navigation.key == key)
+            .ok_or_else(|| RuntimeError::NotFound("prepared message edit".into()))
+    }
+
+    pub fn release_harness_edit(&mut self, thread: &str, branch: &str, key: &str) -> Result<()> {
+        self.harness_edit(thread, branch, key)?;
+        self.db.execute("DELETE FROM commands WHERE id=?1", [edit_key(branch)])?;
+        Ok(())
+    }
+
     pub fn capture_navigation(
         &self,
         thread: &str,
@@ -291,6 +413,16 @@ impl Catalog {
         })
     }
     pub fn commit_navigation(&mut self, prepared: PreparedNavigation) -> Result<NavigationReceipt> {
+        self.commit_navigation_with_edit(prepared, None)
+    }
+
+    pub fn commit_harness_edit(&mut self, prepared: PreparedNavigation, edit: HarnessEdit,
+        replacement: Option<HarnessEditReplacement>) -> Result<NavigationReceipt> {
+        self.commit_navigation_with_edit(prepared, Some((edit, replacement)))
+    }
+
+    fn commit_navigation_with_edit(&mut self, prepared: PreparedNavigation, edit: Option<(HarnessEdit,
+        Option<HarnessEditReplacement>)>) -> Result<NavigationReceipt> {
         let PreparedNavigation {
             command,
             epoch,
@@ -312,6 +444,20 @@ impl Catalog {
             ));
         }
         let tx = self.db.transaction()?;
+        if let Some((edit, replacement)) = edit {
+            if edit.navigation != command || pending_edit(&tx, &command.branch_id)?
+                .is_none_or(|pending| pending.navigation != command)
+            {
+                return Err(RuntimeError::Conflict("The prepared message edit changed".into()));
+            }
+            super::harness_threads::settle_message_edit(&tx, &command.thread_id, &edit.session, replacement)?;
+            tx.execute("DELETE FROM commands WHERE id=?1", [edit_key(&command.branch_id)])?;
+        } else {
+            require_no_harness_edit(&tx, &command.branch_id)?;
+            if super::harness_threads::binding(&tx, &command.thread_id)?.is_some() {
+                return Err(RuntimeError::Conflict("Use Edit message to change an external Agent's history".into()));
+            }
+        }
         if idle(&tx, &command.thread_id, &command.branch_id)? != command.expected_head_id {
             return Err(RuntimeError::Conflict(
                 "navigation expected head changed".into(),
@@ -342,7 +488,8 @@ impl Catalog {
         if changed != 1 {
             return Err(RuntimeError::Conflict("navigation branch changed".into()));
         }
-        if command.expected_head_id != command.target_head_id {
+        if command.expected_head_id != command.target_head_id
+            && super::harness_threads::binding(&tx, &command.thread_id)?.is_none() {
             branch_workspace::inherit_at(&tx, &command.branch_id, &command.branch_id, command.target_head_id.as_deref())?;
         }
         let result = NavigationReceipt {
@@ -498,6 +645,55 @@ mod tests {
     use super::*;
     use crate::test_submission::InputAdmission;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn harness_message_edit_keeps_history_and_rebinds_the_replacement_at_one_cut() {
+        use crate::catalog::{harness_threads::HarnessThreadImport, inputs::EnqueueInput};
+        let root = std::env::temp_dir().join(format!("harness-edit-{}", id()));
+        let mut db = Catalog::open(&root).unwrap();
+        let source = serde_json::from_value::<HarnessThreadImport>(json!({
+            "threadId": "thread", "branchId": "main", "title": "Example",
+            "binding": { "configurationId": "claude", "profileId": "claude", "harness": "claude",
+                "cwd": root, "session": { "namespace": "local", "sessionId": "original" } },
+            "turns": [
+                { "nativeId": "first", "state": "completed", "configuration": {},
+                  "entries": [{ "kind": "user", "input": { "text": "Keep this" } }] },
+                { "nativeId": "second", "state": "completed", "configuration": {},
+                  "entries": [{ "kind": "user", "input": { "text": "Replace this" } }] }
+            ]
+        })).unwrap();
+        let imported = db.prepare_harness_import(source).load().unwrap();
+        db.import_harness_thread(imported).unwrap();
+        let original = db.history("main").unwrap();
+        let request = MessageEdit { key: "edit:send".into(), thread_id: "thread".into(), branch_id: "main".into(),
+            entry_id: original[1].id.clone(), expected_head_id: Some(original[1].id.clone()) };
+        let enqueue = || EnqueueInput { key: "send".into(), thread_id: "thread".into(), branch_id: "main".into(),
+            mode: InputMode::NextRun, input: json!({"text":"New text"}), configuration: None };
+        let claim = db.begin_harness_edit(request.clone()).unwrap();
+        assert_eq!(claim["edit"]["keptTurnId"], "first");
+        assert_eq!(claim["edit"]["beforeTurnId"], "second");
+        let pending = db.prepare_enqueue(enqueue()).unwrap().load().unwrap();
+        assert!(db.admit_queued_input(pending).is_err());
+        assert_eq!(db.history("main").unwrap().len(), 2);
+
+        drop(db);
+        let mut db = Catalog::open(&root).unwrap();
+        assert_eq!(db.begin_harness_edit(request.clone()).unwrap()["resuming"], true);
+        let edit = db.harness_edit("thread", "main", &request.key).unwrap();
+        let prepared = db.prepare_navigation(edit.navigation.clone()).unwrap().load().unwrap();
+        let receipt = db.commit_harness_edit(prepared, edit, Some(HarnessEditReplacement {
+            session: Some(super::super::harness_threads::HarnessSession { namespace: "local".into(), session_id: "copy".into() }),
+            turns: [("first".into(), "copied-first".into())].into(),
+        })).unwrap();
+        assert_eq!(receipt.head_id.as_deref(), Some(original[0].id.as_str()));
+        assert_eq!(db.harness_refresh_anchor("thread").unwrap()["anchor"], "copied-first");
+        assert_eq!(db.harness_binding("thread").unwrap().unwrap().session.unwrap().session_id, "copy");
+        assert!(db.begin_harness_edit(request.clone()).unwrap()["receipt"]["alreadyApplied"].as_bool().unwrap());
+        let prepared = db.prepare_enqueue(enqueue()).unwrap().with_navigation(Some(request.key)).load().unwrap();
+        assert!(db.admit_queued_input(prepared).unwrap().accepted);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn navigation_last_three_turns_reads_only_the_selected_input_and_rejects_half_a_tool_batch() {

@@ -1941,6 +1941,7 @@ pub(crate) struct InputEnqueueParams {
     pub(crate) mode: varin_runtime::InputMode,
     pub(crate) input: Value,
     pub(crate) configuration: Option<Value>,
+    pub(crate) navigation_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

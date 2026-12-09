@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ExternalAgentCapabilities } from '@varin/application-client';
+import { ExternalAgentError, type ExternalAgentCapabilities } from '@varin/application-client';
 import type { HarnessConnection, HarnessSink } from './adapter.js';
 import { assertSteeringContent, describeTurnExecution, HarnessSteeringRejected } from './adapter.js';
 import { fileInputText } from './attachments.js';
@@ -75,6 +75,21 @@ export async function connectPi(
       .filter((command) => command.name),
   };
   const context = new ContextUsage();
+  let recordedLeaf: string | undefined;
+  const promptHistory = async (since?: string) => {
+    const { entries, leafId } = await peer.request('get_entries', { since });
+    if (!Array.isArray(entries)) throw new Error('Pi did not return its prompt history');
+    const byId = new Map(entries.map(value => [text(record(value).id), record(value)]));
+    const prompts: string[] = [];
+    for (let id = text(leafId); id;) {
+      const entry = byId.get(id);
+      if (!entry) break;
+      byId.delete(id);
+      if (entry.type === 'message' && record(entry.message).role === 'user') prompts.push(id);
+      id = text(entry.parentId);
+    }
+    return { prompts: prompts.reverse(), leaf: text(leafId) || undefined };
+  };
   const activity = new Set<() => void>();
   const notifyActivity = () => { for (const listener of activity) listener(); };
   let compacting = state.isCompacting === true;
@@ -142,7 +157,8 @@ export async function connectPi(
   let stopped = false,
     dispatched = false,
     runStarted = false,
-    settled = false;
+    settled = false,
+    promptRecorded = false;
   let admission = '';
   let interactions = new AbortController();
   const pending = new Set<string>();
@@ -284,6 +300,7 @@ export async function connectPi(
     if (!runStarted) return;
     if (event.type === 'message_start' || event.type === 'message_end') {
       const message = record(event.message);
+      if (event.type === 'message_end' && message.role === 'user') promptRecorded = true;
       const provider = text(message.provider), modelId = text(message.model);
       if (message.role === 'assistant' && provider && modelId) {
         const model = `${provider}/${modelId}`;
@@ -324,6 +341,24 @@ export async function connectPi(
   return {
     sessionId,
     capabilities,
+    async editHistory(cut) {
+      const state = await peer.request('get_state');
+      if (state.isStreaming || state.isCompacting || Number(state.pendingMessageCount) > 0 || sink)
+        throw new ExternalAgentError('native_session_busy', 'Wait for Pi to finish before editing a message', 409);
+      const { prompts } = await promptHistory();
+      const selected = prompts.indexOf(cut.beforeTurnId);
+      const retained = selected > 0 ? prompts[selected - 1] : null;
+      if (prompts.at(-1) !== cut.latestTurnId || selected < 0 || retained !== cut.keptTurnId)
+        throw new ExternalAgentError('native_history_changed', 'The original Pi conversation changed. Refresh it before editing.', 409);
+      if (!retained) return null;
+      const fork = await peer.request('fork', { entryId: cut.beforeTurnId });
+      if (fork.cancelled) throw new ExternalAgentError('native_fork_cancelled', 'Pi cancelled the history edit', 409);
+      const forkState = await peer.request('get_state');
+      const replacement = text(forkState.sessionFile);
+      if (!replacement || replacement === sessionId || (await promptHistory()).prompts.at(-1) !== retained)
+        throw new Error('Pi did not confirm the copied session');
+      return replacement;
+    },
     get contextUsage() { return context.value; },
     onContextUsage: context.subscribe,
     get backgroundTasks() { return Number(sessionBusy || compacting); },
@@ -370,6 +405,7 @@ export async function connectPi(
       dispatched = false;
       runStarted = false;
       settled = false;
+      promptRecorded = false;
       admission = randomUUID();
       interactions = new AbortController();
       content = new PiContent(
@@ -451,6 +487,11 @@ export async function connectPi(
         }
         if (stopped && !settled) await peer.request('abort');
         const result = await completion;
+        const observed = promptRecorded ? await promptHistory(recordedLeaf).catch(() => undefined) : undefined;
+        if (observed) {
+          recordedLeaf = observed.leaf;
+          if (observed.prompts.length) next.started?.(observed.prompts.at(-1)!);
+        }
         await settledMetadata();
         return result;
       } finally {

@@ -388,6 +388,9 @@ impl Catalog {
         threads::require_available(&tx, thread_id)?;
         let mut binding = binding(&tx, thread_id)?
             .ok_or_else(|| RuntimeError::NotFound("Harness Thread".into()))?;
+        let branch_id: String = tx.query_row("SELECT branch_id FROM thread_harness_bindings WHERE thread_id=?1",
+            [thread_id], |row| row.get(0))?;
+        super::navigation::require_no_harness_edit(&tx, &branch_id)?;
         if binding.terminal_session_id.as_deref() == Some(session_id) {
             return Ok(false);
         }
@@ -577,6 +580,7 @@ impl Catalog {
                     tx.execute("UPDATE thread_harness_bindings SET namespace=NULL,session_id=NULL WHERE thread_id=?1", [&thread_id])?;
                 } else {
                     if active.is_none() && (!prepared.turns.is_empty() || spec.complete_history) {
+                        super::navigation::require_no_harness_edit(&tx, &branch_id)?;
                         let mut history_binding =
                             binding(&tx, &thread_id)?.expect("looked up harness Thread binding");
                         let last = history_anchor(&tx, &thread_id, head.as_deref())?;
@@ -726,12 +730,12 @@ impl Catalog {
         let Some(binding) = self.harness_binding(thread_id)? else {
             return Ok(Value::Null);
         };
-        let (head, active): (Option<String>, Option<String>) = self.db.query_row(
-            "SELECT head,active_run FROM branches WHERE thread_id=?1",
+        let (branch_id, head, active): (String, Option<String>, Option<String>) = self.db.query_row(
+            "SELECT id,head,active_run FROM branches WHERE thread_id=?1",
             [thread_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        if active.is_some() || binding.terminal_session_id.is_some() {
+        if active.is_some() || binding.terminal_session_id.is_some() || super::navigation::harness_edit_pending(&self.db, &branch_id)? {
             return Ok(Value::Null);
         }
         let anchor = if binding.history_incomplete {
@@ -1129,12 +1133,8 @@ fn save_observations(
     Ok(())
 }
 
-fn history_anchor(
-    db: &Connection,
-    thread_id: &str,
-    head: Option<&str>,
-) -> Result<Option<Option<String>>> {
-    let anchor = db
+pub(super) fn history_lineage_anchor(db: &Connection, head: Option<&str>) -> Result<Option<Option<String>>> {
+    Ok(db
         .query_row(
             "WITH RECURSIVE lineage(parent,observed,native_id) AS (
             SELECT h.parent,s.run_id,s.native_id FROM history h
@@ -1148,7 +1148,18 @@ fn history_anchor(
             [head],
             |row| row.get(0),
         )
-        .optional()?;
+        .optional()?)
+}
+
+fn history_anchor(
+    db: &Connection,
+    thread_id: &str,
+    head: Option<&str>,
+) -> Result<Option<Option<String>>> {
+    if head.is_none() {
+        return Ok(None);
+    }
+    let anchor = history_lineage_anchor(db, head)?;
     if anchor.is_some() {
         return Ok(anchor);
     }
@@ -1405,6 +1416,29 @@ fn write_session(db: &Connection, thread_id: &str, binding: &mut HarnessBinding,
     let session = binding.session.as_ref().unwrap();
     db.execute("UPDATE thread_harness_bindings SET namespace=?2,session_id=?3,body=?4 WHERE thread_id=?1",
         params![thread_id, session.namespace, session.session_id, encode(binding)?])?;
+    Ok(())
+}
+
+pub(super) fn settle_message_edit(db: &Connection, thread_id: &str, original: &HarnessSession,
+    replacement: Option<super::navigation::HarnessEditReplacement>) -> Result<()> {
+    let mut current = binding(db, thread_id)?.ok_or_else(|| RuntimeError::NotFound(thread_id.into()))?;
+    if current.session.as_ref() != Some(original) || current.terminal_session_id.is_some() {
+        return Err(RuntimeError::Conflict("The original Agent session changed while editing".into()));
+    }
+    if let Some(replacement) = replacement {
+        current.session = replacement.session;
+        current.history_incomplete = false;
+        current.legacy_media_checked = true;
+        // Forks can assign new IDs to the same retained turns. Keep their Run
+        // and history references while advancing the native continuation anchors.
+        let mut rebind = db.prepare("UPDATE harness_run_sessions SET native_id=?3 WHERE thread_id=?1 AND native_id=?2")?;
+        for (previous, next) in replacement.turns {
+            rebind.execute(params![thread_id, previous, next])?;
+        }
+        db.execute("UPDATE thread_harness_bindings SET namespace=?2,session_id=?3,body=?4 WHERE thread_id=?1",
+            params![thread_id, current.session.as_ref().map(|s| &s.namespace),
+                current.session.as_ref().map(|s| &s.session_id), encode(&current)?])?;
+    }
     Ok(())
 }
 

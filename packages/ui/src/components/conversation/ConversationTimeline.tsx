@@ -36,7 +36,7 @@ import type { StreamingToolCall, StreamingTextPart, ToolExecutionProgress } from
 
 const noStreamingTools: StreamingToolCall[] = [];
 const noToolProgress: ToolExecutionProgress[] = [];
-function Timeline({ api, identity, snapshot, history, runUsage, historyReady, historyReset = 0, earlierHistory, navigation, progress, streamingTools = noStreamingTools, toolProgress = noToolProgress, liveGeneration, cwd, working, readOnly, onQuote, onFork, onRecover, onQuestion, onOpenSection, memory, header, footer, liveUser, liveUserStatus, viewId, onScrollContainerChange, resourceTargets, unavailableResources }: {
+function Timeline({ api, identity, snapshot, history, runUsage, historyReady, historyReset = 0, earlierHistory, navigation, progress, streamingTools = noStreamingTools, toolProgress = noToolProgress, liveGeneration, cwd, working, readOnly, onQuote, onFork, onRecover, onEdit, onQuestion, onOpenSection, memory, header, footer, liveUser, liveUserStatus, viewId, onScrollContainerChange, resourceTargets, unavailableResources }: {
   api: ThreadsAPI; identity: ThreadIdentity; snapshot?: ThreadSnapshot; history: readonly HistoryItem[];
   runUsage?: readonly import('@varin/application-client').ThreadRunUsage[];
   historyReady?: boolean; historyReset?: number; earlierHistory?: ChatTimelineProps['earlierHistory'];
@@ -48,7 +48,7 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
   toolProgress?: ToolExecutionProgress[];
   liveGeneration?: import('@/lib/agent-runtime/thread-projection').ProgressActivity;
   liveUser?: ChatUserMessage; liveUserStatus?: ChatSessionSubmissionStatus;
-  onFork?(id: string): void; onRecover?(id: string): void; memory?: ThreadMemoryAPI;
+  onFork?(id: string): void; onRecover?(id: string): void; onEdit?(id: string): void; memory?: ThreadMemoryAPI;
   onQuestion?(operationId: string): void;
   onOpenSection?(section: 'plan' | 'recovery' | 'context' | 'threads'): void;
   header?: React.ReactNode; footer?: React.ReactNode;
@@ -261,6 +261,7 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
   }, [fileTarget, identity]);
   const forkEntry = React.useCallback<NonNullable<ChatTimelineProps['onFork']>>(entry => onFork?.(entry.id), [onFork]);
   const recoverEntry = React.useCallback<NonNullable<ChatTimelineProps['onRecover']>>(entry => onRecover?.(entry.id), [onRecover]);
+  const editEntry = React.useCallback<NonNullable<ChatTimelineProps['onEdit']>>(entry => onEdit?.(entry.id), [onEdit]);
   const context = React.useMemo(() => {
     const harness = snapshot?.thread.harness;
     const names = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi', acp: harness?.profileId ?? 'ACP' };
@@ -274,7 +275,7 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
     entries={entries} toolExecutions={view.toolExecutions} liveAssistant={liveAssistant} liveUser={liveUser} liveUserStatus={liveUserStatus} leafId={head}
     activeRunId={working ? snapshot?.activeRun?.id : undefined}
     assistantWaiting={working ? presentAssistantWaiting(snapshot) : undefined} onFork={onFork ? forkEntry : undefined}
-    onRecover={onRecover ? recoverEntry : undefined} header={header} footer={footer} inlineViews={<InlineUiViews prefix={`${key}:`} />} />}
+    onRecover={onRecover ? recoverEntry : undefined} onEdit={onEdit ? editEntry : undefined} header={header} footer={footer} inlineViews={<InlineUiViews prefix={`${key}:`} />} />}
   </ConversationContext.Provider>;
 }
 

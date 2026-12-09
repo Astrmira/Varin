@@ -1,6 +1,7 @@
 import {
   CODEX_PERMISSION_PROFILE_OPTION,
   CODEX_SERVICE_TIER_OPTION,
+  ExternalAgentError,
   type ExternalAgentCapabilities,
   type ExternalAgentConfigOption,
   type ExternalItem,
@@ -18,6 +19,7 @@ import { HarnessProtocolError, HarnessTransport, record, text, type RecordValue 
 import { codexChildActivity, codexObservedItem, initializeCodex } from './codex-history.js';
 import { observedPlan } from './plan-content.js';
 import { requestCodexPrediction } from './codex-prediction.js';
+import { nativePages } from './native-sessions.js';
 
 function serviceTierOption(model: RecordValue, current: string): ExternalAgentConfigOption | undefined {
   if (!Array.isArray(model.serviceTiers)) return;
@@ -563,6 +565,48 @@ export async function connectCodex(
   return {
     sessionId,
     capabilities,
+    async editHistory(cut, committing) {
+      const { thread } = await peer.request('thread/read', { threadId: sessionId, includeTurns: false });
+      if (record(record(thread).status).type === 'active' || sink || tasks.size)
+        throw new ExternalAgentError('native_session_busy', 'Wait for Codex to finish before editing a message', 409);
+      const readTurns = async (cursor?: string, limit?: number) => {
+        const { data, nextCursor } = await peer.request('thread/turns/list', { threadId: sessionId, cursor, limit,
+          sortDirection: 'desc', itemsView: 'notLoaded' });
+        if (!Array.isArray(data)) throw new Error('Codex did not return its current history');
+        return { ids: data.map(turn => text(record(turn).id)), nextCursor: text(nextCursor) || undefined };
+      };
+      const newest = async () => (await readTurns(undefined, 1)).ids[0] ?? null;
+      const latest = await newest();
+      if (latest === cut.keptTurnId) { committing(); return; }
+      if (latest !== cut.latestTurnId)
+        throw new ExternalAgentError('native_history_changed', 'The original Codex conversation changed. Refresh it before editing.', 409);
+      let found = false, retained: string | null = null;
+      history: for await (const page of nativePages(undefined, readTurns)) {
+        for (const id of page.ids) {
+          if (found) { retained = id; break history; }
+          found = id === cut.beforeTurnId;
+        }
+      }
+      if (!found || retained !== cut.keptTurnId)
+        throw new ExternalAgentError('native_history_changed', 'The original Codex history no longer matches this message. Refresh it before editing.', 409);
+      committing();
+      try {
+        const result = await peer.request('thread/revert', { threadId: sessionId, beforeTurnId: cut.beforeTurnId });
+        if (record(result.thread).id !== sessionId) throw new Error('Codex returned a different thread');
+      } catch (error) {
+        if (error instanceof HarnessProtocolError && (error.code === -32601 || error.message === 'thread/revert only supports paginated threads'))
+          throw new ExternalAgentError('native_revert_unsupported', 'This Codex conversation does not support in-place editing', 409);
+        // After a lost response, read evidence before allowing another input.
+        const observed = await newest().catch(() => undefined);
+        if (observed !== cut.keptTurnId) {
+          if (observed === latest && error instanceof HarnessProtocolError && error.code !== 'request_timeout')
+            throw new ExternalAgentError('native_edit_rejected', error.message, 409);
+          throw error;
+        }
+      }
+      if (await newest() !== cut.keptTurnId) throw new Error('Codex did not confirm the requested history boundary');
+      context.update();
+    },
     async suggestNextInput(nativeTurnId, signal) {
       if (!predictionsSupported) return { kind: 'unsupported' };
       const result = await requestCodexPrediction(peer, sessionId, nativeTurnId, signal);

@@ -52,7 +52,7 @@ import type { ExternalAgentDeploymentPolicy } from '../deployment/policy.js';
 import type { SourceResourceOwner } from '@varin/protocol';
 import { ExternalConversationLifecycle } from './conversation-lifecycle.js';
 import { nativeSessionProject } from './native-session-projects.js';
-import { askHarnessQuestion, prepareHarnessImport, type HarnessRunInput, type HarnessThreadBinding } from './thread-owner.js';
+import { askHarnessQuestion, prepareHarnessImport, type HarnessRunInput, type HarnessThreadBinding, type HarnessMessageEdit } from './thread-owner.js';
 import type { DriverRunOutcome } from '../kernel/protocol.generated.js';
 import type { ThreadAttachmentOwner } from '../kernel/thread-attachments.js';
 import { permissionService } from '../kernel/permission-service.js';
@@ -134,6 +134,7 @@ export class ExternalAgentsService {
     return this.programs.connectProgramGateway(configuration, launch, signal);
   }
   private readonly connections = new Map<string, Live>();
+  private readonly messageEdits = new Set<string>();
   private readonly threadSteering = new Map<string, (input: QueuedInput, signal?: AbortSignal) => Promise<void>>();
   private readonly connecting = new Map<string, Promise<Live>>();
   private readonly terminalObservers = new Map<string, AbortController>();
@@ -1417,15 +1418,112 @@ export class ExternalAgentsService {
     }, signal);
   }
 
+  private openBoundSession(id: string, binding: HarnessThreadBinding) {
+    return this.connection(id, binding.preparedLaunch ?? binding.delegation?.launch, undefined, {
+      conversation: boundConversation(id, binding),
+      optionsOnly: true,
+      bind: async (sessionId, namespace) => {
+        if (binding.session?.sessionId !== sessionId || binding.session.namespace !== namespace)
+          throw new ExternalAgentError('native_store_changed', 'The original Agent session changed', 409);
+      },
+    });
+  }
+
+  async editThreadMessage(input: import('@varin/application-client').ThreadMessageEdit,
+    principal: string | null, signal?: AbortSignal): Promise<import('../kernel/protocol.generated.js').NavigationReceipt> {
+    const { runtime: _, ...request } = input;
+    const { threadId: id, branchId } = request;
+    if (this.messageEdits.has(id))
+      throw new ExternalAgentError('conversation_busy', 'An edit is already in progress', 409);
+    this.messageEdits.add(id);
+    try {
+      return await this.withLiveUse(id, async () => {
+        const binding = await this.command<HarnessThreadBinding>({ action: 'harness_thread_binding', threadId: id }, signal);
+        type Receipt = import('../kernel/protocol.generated.js').NavigationReceipt;
+        const begun = await this.command<{ receipt: Receipt } | { edit: HarnessMessageEdit; resuming?: boolean }>({
+          action: 'harness_thread_edit_begin', input: request,
+        });
+        if ('receipt' in begun) return begun.receipt;
+        const edit = begun.edit, { session } = edit;
+        const address = { threadId: id, branchId, key: edit.navigation.key };
+        let inPlace = Boolean(begun.resuming && binding.harness === 'codex');
+        try {
+          let replacement: { session: HarnessThreadBinding['session']; turns: Record<string, string> } | undefined;
+          if (binding.harness === 'codex' || binding.harness === 'pi') {
+            const live = await this.openBoundSession(id, binding);
+            const editHistory = live.connection.editHistory;
+            if (!editHistory) throw new ExternalAgentError('native_edit_unsupported', 'This Agent cannot edit sent messages', 409);
+            try {
+              const copy = await editHistory(edit, () => { inPlace = true; });
+              if (copy !== undefined) replacement = { session: copy === null ? null : { ...session, sessionId: copy }, turns: {} };
+            } catch (error) {
+              if (error instanceof ExternalAgentError && error.code === 'native_edit_rejected') inPlace = false;
+              if (!(error instanceof ExternalAgentError) || error.code !== 'native_revert_unsupported') throw error;
+              inPlace = false;
+              replacement = await this.copyThreadHistory(binding, edit, principal);
+            }
+          } else {
+            replacement = await this.copyThreadHistory(binding, edit, principal);
+          }
+          if (replacement !== undefined) await this.closeDelegatedWorkspace(id, new AbortController().signal);
+          return await this.command<Receipt>({ action: 'harness_thread_edit_finish', ...address, replacement });
+        } catch (error) {
+          if (inPlace) {
+            if (error instanceof ExternalAgentError) throw error;
+            this.deps.onError?.(id, error);
+            throw new ExternalAgentError('native_edit_unconfirmed', 'Codex did not confirm the history edit. Retry this same message to check the original conversation.', 409);
+          }
+          await this.command({ action: 'harness_thread_edit_release', ...address });
+          throw error;
+        }
+      });
+    } finally {
+      this.messageEdits.delete(id);
+    }
+  }
+
+  private async copyThreadHistory(binding: HarnessThreadBinding, edit: HarnessMessageEdit, principal: string | null) {
+    const { session, beforeTurnId, latestTurnId, keptTurnId } = edit;
+    const history = await this.readBoundHistory(binding, session);
+    const before = history.turns.findIndex(turn => turn.nativeId === beforeTurnId);
+    if (history.session.state === 'active' || history.turns.at(-1)?.status === 'running')
+      throw new ExternalAgentError('native_session_busy', 'Wait for the original Agent to finish before editing', 409);
+    if (history.turns.at(-1)?.nativeId !== latestTurnId || before < 0 ||
+        (before > 0 ? history.turns[before - 1]?.nativeId : null) !== keptTurnId)
+      throw new ExternalAgentError('native_history_changed', 'The original Agent conversation changed. Refresh it before editing.', 409);
+    if (binding.harness === 'acp' && !history.session.forkAtTurn)
+      throw new ExternalAgentError('native_edit_unsupported', 'This ACP Agent does not offer a checkpoint for editing', 409);
+    if (!keptTurnId) return { session: null, turns: {} };
+    const checkpoint = history.turns[before - 1]?.forkCheckpoint;
+    if (!checkpoint) throw new ExternalAgentError('native_checkpoint_unavailable', 'The Agent cannot resume at this message', 409);
+    const owner = binding.source?.resource_owner;
+    const copy = await this.forkNativeSnapshot({
+      configurationId: binding.configurationId, ...(owner ? { resourceOwner: owner } : {}),
+      key: `edit:${edit.navigation.key}`, checkpoint,
+      reference: this.nativeReference(session.namespace, binding.configurationId, principal, session.sessionId, binding.cwd),
+    }, principal);
+    const replacement = { namespace: copy.namespace, sessionId: copy.nativeId };
+    const kept = await this.readBoundHistory(binding, replacement);
+    const prefix = history.turns.slice(0, before);
+    const conversation = (turn: typeof prefix[number]) => JSON.stringify(turn.items
+      .filter(item => item.kind === 'user' || item.kind === 'assistant')
+      .map(item => [item.kind, item.text, item.images]));
+    if (kept.turns.length !== prefix.length || prefix.some((turn, index) => conversation(turn) !== conversation(kept.turns[index]!)))
+      throw new ExternalAgentError('native_checkpoint_unavailable', 'The copied Agent session did not confirm the selected history boundary', 409);
+    return { session: replacement, turns: Object.fromEntries(prefix.flatMap((turn, index) => {
+      const next = kept.turns[index]!.nativeId;
+      return next === turn.nativeId ? [] : [[turn.nativeId, next]];
+    })) };
+  }
+
   async readThreadOptions(id: string, refresh: boolean, signal?: AbortSignal, canResume = true): ReturnType<import('@varin/application-client').ThreadsAPI['harnessOptions']> {
     return this.withLiveUse(id, async () => {
       const binding = await this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId: id }, signal);
-      const session = binding?.session;
-      if (!binding || !session) throw new ExternalAgentError('harness-session-unavailable', 'The original Agent session is unavailable', 404);
+      if (!binding) throw new ExternalAgentError('harness-session-unavailable', 'The original Agent session is unavailable', 404);
       const existing = this.connections.get(id);
       if ((!refresh || !canResume) && existing && !existing.closing && !existing.failure && !existing.peer.disconnected && !existing.connection.failure)
         return { capabilities: existing.connection.capabilities, source: 'session' };
-      if ((!refresh || !canResume) && binding.capabilities) return { capabilities: binding.capabilities, source: 'session' };
+      if ((!refresh || !canResume || !binding.session || this.messageEdits.has(id)) && binding.capabilities) return { capabilities: binding.capabilities, source: 'session' };
       if (!refresh || !canResume) {
         const cached = (await this.settings(signal, binding.source?.resource_owner)).capabilityCache?.[binding.configurationId]?.capabilities;
         if (cached) {
@@ -1440,14 +1538,9 @@ export class ExternalAgentsService {
       if (binding.terminalSessionId) throw new ExternalAgentError('harness-terminal-active', 'Close the original terminal before reconnecting', 409);
       if (!canResume) throw new ExternalAgentError('conversation_busy', 'The external Agent session is already in use', 409);
       signal?.throwIfAborted();
-      const live = await this.connection(id, binding.preparedLaunch ?? binding.delegation?.launch, undefined, {
-        conversation: boundConversation(id, binding),
-        optionsOnly: true,
-        bind: async (sessionId, namespace) => {
-          if (session.sessionId !== sessionId || session.namespace !== namespace)
-            throw new ExternalAgentError('native_store_changed', 'The original Agent session changed', 409);
-        },
-      });
+      if (!binding.session || this.messageEdits.has(id))
+        throw new ExternalAgentError('conversation_busy', 'Agent settings will be available after the conversation reconnects', 409);
+      const live = await this.openBoundSession(id, binding);
       if (refresh && live.connection.capabilities.modelsError) await live.connection.refreshCapabilities?.();
       return { capabilities: live.connection.capabilities, source: 'session' };
     });

@@ -127,6 +127,7 @@ export function useChatTimelinePresentation(props: ChatTimelineProps, isMobile: 
       onFork={props.onFork}
       onOpenThread={props.onOpenThread}
       onRecover={props.onRecover}
+      onEdit={props.onEdit}
       recoveryBusyEntryId={props.recoveryBusyEntryId}
       sessionId={props.sessionId}
       threadBusyEntryId={props.threadBusyEntryId}
@@ -150,6 +151,7 @@ export function useChatTimelinePresentation(props: ChatTimelineProps, isMobile: 
     props.onFork,
     props.onOpenThread,
     props.onRecover,
+    props.onEdit,
     props.recoveryBusyEntryId,
     props.sessionId,
     props.threadBusyEntryId,
