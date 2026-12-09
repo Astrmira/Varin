@@ -1,7 +1,7 @@
 import React from 'react';
 import { Popover } from '@base-ui/react/popover';
 import { AnimatePresence, motion } from 'motion/react';
-import { CODEX_PERMISSION_PROFILE_OPTION, type ExternalAgentCapabilities } from '@varin/application-client';
+import { CODEX_PERMISSION_PROFILE_OPTION, CODEX_SERVICE_TIER_OPTION, type ExternalAgentCapabilities } from '@varin/application-client';
 import { useI18n } from '@/lib/i18n';
 import { Icon } from '@/components/icon/Icon';
 import { cn } from '@/lib/utils';
@@ -249,27 +249,46 @@ function ModeControls({ options, compact, permission }: { options: ExternalCompo
   </DropdownMenu>;
 }
 
+function parameterLabel(config: ConfigOption, t: Translate) {
+  if (config.id !== CODEX_SERVICE_TIER_OPTION) return config.name;
+  return t(config.type === 'boolean' ? 'external.codex.serviceTier.fast' : 'external.codex.serviceTier');
+}
+
+function serviceTierLabel(option: { value: string; name: string }, t: Translate) {
+  switch (option.value) {
+    case 'default': return t('external.codex.serviceTier.standard');
+    case 'priority':
+    case 'fast': return t('external.codex.serviceTier.fast');
+    case 'ultrafast': return t('external.codex.serviceTier.ultrafast');
+    default: return option.name;
+  }
+}
+
 function Parameter({ options, config }: { options: ExternalComposerOptions; config: ConfigOption }) {
+  const { t } = useI18n();
   const value = configValue(options, config);
   const set = (id: string) => choose(options, { config: config.id }, id);
-  const label = <span className="min-w-0 flex-1">{config.name}</span>;
+  const name = parameterLabel(config, t);
+  const label = <span className="min-w-0 flex-1">{name}</span>;
   if (config.type === 'boolean') return <label className="external-composer-param">
     <Icon name={parameterIcon(config)} className="size-3.5 shrink-0 text-muted-foreground" />{label}
-    <Switch checked={value === 'true'} disabled={options.disabled} aria-label={config.name} onCheckedChange={checked => set(String(checked))} />
+    <Switch checked={value === 'true'} disabled={options.disabled} aria-label={name} onCheckedChange={checked => set(String(checked))} />
   </label>;
   const selected = config.options.findIndex(option => option.value === value);
+  const optionLabel = (option: (typeof config.options)[number]) =>
+    config.id === CODEX_SERVICE_TIER_OPTION ? serviceTierLabel(option, t) : option.name;
   return <div className="external-composer-param">{label}
     {config.options.length <= 4
-      ? <div role="group" aria-label={config.name} className="external-composer-segments"
+      ? <div role="group" aria-label={name} className="external-composer-segments"
           style={{ '--segment-count': config.options.length, '--segment-index': selected } as React.CSSProperties}>
           {selected >= 0 && <span aria-hidden="true" />}
           {config.options.map(option => <button key={option.value} type="button" aria-pressed={option.value === value}
-            disabled={options.disabled} onClick={() => set(option.value)}>{option.name}</button>)}
+            disabled={options.disabled} onClick={() => set(option.value)}>{optionLabel(option)}</button>)}
         </div>
-      : <select aria-label={config.name} className="max-w-[65%] rounded border border-border bg-background px-2 py-1"
+      : <select aria-label={name} className="max-w-[65%] rounded border border-border bg-background px-2 py-1"
           value={value ?? ''} disabled={options.disabled} onChange={event => set(event.target.value)}>
           {selected < 0 && <option value="" disabled />}
-          {config.options.map(option => <option key={option.value} value={option.value}>{option.name}</option>)}
+          {config.options.map(option => <option key={option.value} value={option.value}>{optionLabel(option)}</option>)}
         </select>}
   </div>;
 }
@@ -319,7 +338,7 @@ export function ExternalModelControls({ options, compact }: { options: ExternalC
     <ModelLogo modelId={value} displayName={modelName} className="size-3.5 shrink-0" />
     <span className="external-composer-model-name"><SwapText text={modelName} hold={0} resize /></span>
     {!compact && effort && <span className="flex shrink-0 text-muted-foreground">·&nbsp;<SwapText text={effort} hold={0} resize /></span>}
-    <AnimatePresence initial={false}>{flags.map(flag => <motion.span className="inline-grid shrink-0 place-items-center overflow-hidden" key={flag.id} title={flag.name}
+    <AnimatePresence initial={false}>{flags.map(flag => <motion.span className="inline-grid shrink-0 place-items-center overflow-hidden" key={flag.id} title={parameterLabel(flag, t)}
       initial={reduced ? false : { opacity: 0, scale: .5, width: 0 }} animate={{ opacity: 1, scale: 1, width: 12 }}
       exit={reduced ? undefined : { opacity: 0, scale: .5, width: 0 }} transition={{ type: 'spring', duration: .32, bounce: .25 }}>
       <Icon name={parameterIcon(flag)} className="size-3 text-muted-foreground" />

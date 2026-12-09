@@ -941,7 +941,6 @@ export const ChatTurnUserMessage: React.FC<{
     if (bubble) handoff?.arrive(bubble, submissionKey, entry?.id);
   }, [handoff, submissionKey, entry?.id]);
   const messageText = chatContentText(message.content).trim();
-  const bubble = 'rounded-xl bg-[var(--chat-user-message-bg)] px-4 py-3 text-[var(--chat-user-message)]';
   const pendingFiles = message.pendingFiles?.map((file, index) => <p key={index} className="mt-2 break-words typography-meta">{file.filename} · {attachmentSize(file.byteLength)}</p>);
   const textContent = typeof message.content === 'string' ? message.content : message.content.filter(part => part.type === 'text');
   const copyMessage = React.useCallback(() => {
@@ -952,11 +951,11 @@ export const ChatTurnUserMessage: React.FC<{
     });
   }, [messageText, t]);
   return (
-    <article ref={userMessage} id={entry ? `conversation-entry-${entry.id}` : undefined} data-conversation-user-message data-conversation-message-role="user" data-conversation-entry-id={entry?.id} className="group/message ml-auto max-w-[85%]">
+    <article ref={userMessage} id={entry ? `conversation-entry-${entry.id}` : undefined} data-conversation-user-message data-conversation-message-role="user" data-conversation-entry-id={entry?.id} className="group/message conversation-user-message-frame">
       <ChatUserImages message={message} messageId={messageId} itemId={entry?.id} />
       {message.contentReferences?.length || message.contentReferenceOccurrences?.length
-        ? <ChatUserReferences message={message} messageId={messageId} plain={plain} bubbleClassName={bubble} readAttachment={readAttachment}>{pendingFiles}</ChatUserReferences>
-        : (messageText || pendingFiles?.length) ? <div className={bubble} data-conversation-user-bubble>
+        ? <ChatUserReferences message={message} messageId={messageId} plain={plain} readAttachment={readAttachment}>{pendingFiles}</ChatUserReferences>
+        : (messageText || pendingFiles?.length) ? <div className="conversation-user-bubble" data-conversation-user-bubble>
           <ChatCollapsibleUserContent><ChatUserContentView content={textContent} messageId={messageId} plain={plain} /></ChatCollapsibleUserContent>
           {pendingFiles}
         </div> : null}

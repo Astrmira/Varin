@@ -120,7 +120,7 @@ const showEnd = async (liveAssistant?: ReturnType<typeof assistant>) => {
     entries={[]} leafId="head" toolExecutions={{}} liveAssistant={liveAssistant} />));
 };
 
-it('shows only the previous user message text at the top, leaving its image in the normal timeline', async () => {
+it('pins the previous user message in a text-only user bubble', async () => {
   const prompt = 'Inspect this screenshot';
   const user: ChatSessionEntry = { id: 'prompt', parentId: null, timestamp: '', runId: 'run', type: 'message',
     message: { role: 'user', timestamp: 0, content: [{ type: 'text', text: `${prompt}[Image 1]` }, { type: 'image', mimeType: 'image/png', data: 'AQID' }],
@@ -138,6 +138,7 @@ it('shows only the previous user message text at the top, leaving its image in t
   expect(props.stickyHeaderIndices).toBeUndefined();
   setFirstVisible(userIndex + 1);
   expect(header()?.textContent).toBe(prompt);
+  expect(header()?.querySelector('.conversation-user-message-frame.conversation-user-bubble')?.textContent).toBe(prompt);
   expect(header()?.querySelector('img, button')).toBeNull();
   setFirstVisible(userIndex);
   expect(header()).toBeNull();

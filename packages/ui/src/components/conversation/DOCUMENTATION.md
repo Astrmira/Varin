@@ -4,7 +4,8 @@ Native and external conversations share the timeline, work rows, interactive car
 History loads as the user approaches older messages. [Composer](../chat/composer/DOCUMENTATION.md)
 
 The work rail groups ordinary tool steps between messages. Running work opens by default and completed
-work folds. File changes use a live diff while writing and a summary after the reply. Dispatch cards
+work folds. File changes use a live diff while writing. The summary after the reply shows the total,
+the first three edited files, and controls to expand the list or inspect the recorded diffs. Dispatch cards
 show the dispatcher's avatar and each assigned Agent's avatar. Questions, permissions, deliveries,
 reminders and interactive works remain available as cards.
 
@@ -14,7 +15,7 @@ by the Agent. Hover, focus and touch provide access to actions. Motion respects 
 
 User images appear as thumbnails above the message bubble. Open a thumbnail to see the original, or
 use its context menu to quote, download or save it to the project. When sticky user messages are
-enabled, the top of the timeline shows a single line of message text.
+enabled, the top of the timeline shows a single line of text in the same user bubble style.
 
 [WorkProcessParts.tsx](WorkProcessParts.tsx) supplies shared work presentation; tool renderers provide
 their details. The timeline retains scroll position when history or expanded content changes.

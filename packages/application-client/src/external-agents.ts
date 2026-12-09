@@ -10,6 +10,7 @@ import {
 
 export type ExternalHarness = 'codex' | 'claude' | 'pi' | 'acp';
 export const CODEX_PERMISSION_PROFILE_OPTION = 'codex:permissions';
+export const CODEX_SERVICE_TIER_OPTION = 'codex:service-tier';
 const waitForExternalReconnect = (signal: AbortSignal) => new Promise<void>(resolve => {
   const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); };
   const timer = setTimeout(finish, 1500);

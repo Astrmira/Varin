@@ -1,5 +1,6 @@
 import {
   CODEX_PERMISSION_PROFILE_OPTION,
+  CODEX_SERVICE_TIER_OPTION,
   type ExternalAgentCapabilities,
   type ExternalAgentConfigOption,
   type ExternalItem,
@@ -17,7 +18,6 @@ import { HarnessProtocolError, HarnessTransport, record, text, type RecordValue 
 import { codexChildActivity, codexObservedItem, initializeCodex } from './codex-history.js';
 import { observedPlan } from './plan-content.js';
 import { requestCodexPrediction } from './codex-prediction.js';
-const SERVICE_TIER = 'codex:service-tier';
 
 function serviceTierOption(model: RecordValue, current: string): ExternalAgentConfigOption | undefined {
   if (!Array.isArray(model.serviceTiers)) return;
@@ -25,7 +25,7 @@ function serviceTierOption(model: RecordValue, current: string): ExternalAgentCo
     ? [{ value: text(tier.id), name: text(tier.name) || text(tier.id) }] : []);
   if (!tiers.length) return;
   const fast = tiers.length === 1 && tiers[0]!.value === 'fast';
-  return { id: SERVICE_TIER, name: fast ? tiers[0]!.name : 'Service tier', category: 'model_config',
+  return { id: CODEX_SERVICE_TIER_OPTION, name: fast ? tiers[0]!.name : 'Service tier', category: 'model_config',
     type: fast ? 'boolean' : 'select', currentValue: fast ? current === 'fast' : current,
     options: [{ value: 'default', name: 'Standard' }, ...tiers] };
 }
@@ -602,7 +602,7 @@ export async function connectCodex(
       if (sink) throw new Error('Codex turn already active');
       if (input.control === 'compact' && tasks.size)
         throw new Error('Wait for Codex background tasks to finish before compacting');
-      const { [SERVICE_TIER]: requestedTier, ...config } = input.config ?? {};
+      const { [CODEX_SERVICE_TIER_OPTION]: requestedTier, ...config } = input.config ?? {};
       const selected = dedicatedOptions({ ...input, config }, 'Codex', capabilities.modes);
       compaction = input.control === 'compact';
       const permission = input.permissionProfile;
@@ -612,7 +612,7 @@ export async function connectCodex(
       const modeModel = selected.model ?? (text(preset?.model) || capabilities.current?.model || lastAcceptedModel);
       let turnTier: string | undefined;
       if (requestedTier !== undefined) {
-        const tier = capabilities.models.find(model => model.id === modeModel)?.configOptions?.find(option => option.id === SERVICE_TIER);
+        const tier = capabilities.models.find(model => model.id === modeModel)?.configOptions?.find(option => option.id === CODEX_SERVICE_TIER_OPTION);
         turnTier = tier?.type === 'boolean' ? ({ true: 'fast', false: 'default' } as Record<string, string>)[requestedTier] : requestedTier;
         if (!tier?.options.some(option => option.value === turnTier)) throw new Error('This Codex model does not offer the selected service tier');
       }

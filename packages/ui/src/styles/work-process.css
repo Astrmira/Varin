@@ -105,7 +105,72 @@
 .work-file-counts { display: inline-flex; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .work-file-counts > :first-child { color: var(--status-success); }
 .work-file-counts > :last-child { color: var(--status-error); }
-.work-summary-list { display: grid; gap: 2px; padding: 0 7px 6px; }
+.work-file-summary {
+  --summary-gutter: 14px;
+  overflow: clip;
+  background: color-mix(in srgb, var(--foreground) 1.5%, var(--background));
+}
+.work-file-summary > .work-card-heading {
+  min-height: 54px;
+  padding: 9px var(--summary-gutter);
+  border-block-end: 1px solid var(--border);
+  background: color-mix(in srgb, var(--foreground) 4%, var(--background));
+}
+.work-file-summary .work-card-icon {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--muted-foreground);
+}
+.work-summary-title { display: block; font-weight: 600; }
+.work-summary-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin-block-start: 2px;
+  color: var(--muted-foreground);
+  font-size: var(--text-micro);
+  line-height: 1.4;
+  font-weight: 400;
+}
+.work-summary-review { min-height: 28px; padding-inline: 9px; white-space: nowrap; }
+.work-summary-list { margin: 0; padding: 3px 0; list-style: none; }
+.work-summary-row, .work-summary-more {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 12px;
+  padding-inline: var(--summary-gutter);
+  text-align: start;
+}
+.work-summary-row { min-height: 32px; }
+.work-summary-row:not(:disabled):is(:hover, :focus-visible), .work-summary-more:is(:hover, :focus-visible) {
+  background: var(--interactive-hover);
+}
+.work-summary-row:focus-visible, .work-summary-more:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.work-summary-path { display: flex; flex: 1; min-width: 0; }
+.work-summary-directory, .work-summary-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-summary-directory { min-width: 0; color: var(--muted-foreground); }
+.work-summary-separator { flex: none; color: var(--muted-foreground); }
+.work-summary-name { flex-shrink: 0; max-width: 100%; font-weight: 500; }
+.work-summary-row .work-file-counts { flex: none; }
+.work-summary-row .work-file-counts > span { min-width: 3ch; text-align: end; }
+.work-summary-unknown { color: var(--muted-foreground); font-size: var(--text-micro); text-align: end; }
+.work-summary-diffs { padding: 0 var(--summary-gutter) 4px; }
+.work-summary-more {
+  min-height: 35px;
+  gap: 6px;
+  border-block-start: 1px solid var(--border);
+  background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
+  color: var(--muted-foreground);
+}
+.work-summary-more:is(:hover, :focus-visible) { color: var(--foreground); }
+.work-summary-more-icon { flex: none; transition: transform var(--motion-dur-fade) var(--motion-ease-out); }
+.work-summary-more[aria-expanded=true] .work-summary-more-icon { transform: rotate(180deg); }
 .work-image-grid .tool-viewed-image-media { width: 9.5rem; min-height: 0; }
 .work-image-grid .tool-viewed-image-media > button { width: 100%; min-height: 0; height: 5.5rem; }
 .chat-user-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-block-end: 8px; }
@@ -135,11 +200,19 @@
   .work-row-hit, .work-process-heading { min-height: 40px; }
   .work-row[data-rail] .work-row-node { inset-block-start: 12px; }
   .work-rail-item[data-last]::before { height: 20px; }
+  .work-summary-row, .work-summary-more { min-height: 42px; }
+  .work-summary-review { min-height: 34px; }
 }
-@media (max-width: 480px) { .work-row-meta { max-width: 34%; } .work-card-heading { gap: 6px; padding-inline-start: 8px; } }
+@media (max-width: 480px) {
+  .work-row-meta { max-width: 34%; }
+  .work-card-heading { gap: 6px; padding-inline-start: 8px; }
+  .work-file-summary { --summary-gutter: 10px; }
+  .work-summary-row { gap: 8px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .work-row-node::after { animation: none; }
-  .work-hover-actions, .work-row-chevron, .work-process-chevron, .work-turn-footer { transition: none; }
+  .work-hover-actions, .work-row-chevron, .work-process-chevron, .work-summary-more-icon, .work-turn-footer { transition: none; }
 }
 :root:is([data-motion=reduced],[data-motion=off]) .work-row-node::after { animation: none; }
+:root:is([data-motion=reduced],[data-motion=off]) .work-summary-more-icon { transition: none; }
 :root[data-page-hidden] .work-row-node::after { animation-play-state: paused; }

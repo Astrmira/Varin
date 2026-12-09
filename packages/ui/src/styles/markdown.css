@@ -229,7 +229,8 @@
   }
 }
 
-[data-conversation-user-message] .markdown-content:not(.markdown-tool):not(.markdown-reasoning) {
+[data-conversation-user-message] .markdown-content:not(.markdown-tool):not(.markdown-reasoning),
+.conversation-sticky-prompt-text {
   color: var(--chat-user-message, var(--foreground));
   font-size: var(--text-ui-label);
   line-height: round(1.65em, 1px);

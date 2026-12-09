@@ -58,6 +58,7 @@ export function ChatTurnChangeSummary({ messages, results, executions }: {
 
 function WorkFileSummary({ files, onOpen }: { files: ChangedFile[]; onOpen?: (callId: string, path: string) => void }) {
   const { t } = useI18n();
+  const listId = React.useId();
   const [all, setAll] = React.useState(false);
   const [diffs, setDiffs] = React.useState(false);
   if (!files.length) return null;
@@ -69,30 +70,45 @@ function WorkFileSummary({ files, onOpen }: { files: ChangedFile[]; onOpen?: (ca
   const incomplete = files.some(file => file.incomplete);
   const hasCounts = files.some(file => file.counts);
   const title = t(files.length === 1 ? 'chat.workProcess.singleFileSummary' : 'chat.workProcess.fileSummary', { count: files.length });
-  return <WorkCard icon="file-code" label={title} title={<>
-    <span className="block">{title}</span>
-    {(hasCounts || incomplete) && <span className="typography-micro text-muted-foreground">
-      {incomplete && t(hasCounts ? 'chat.workProcess.partialLineCounts' : 'chat.workProcess.lineCountsUnknown')}
-      {incomplete && hasCounts && ' · '}
+  return <WorkCard className="work-file-summary" icon="file-list-2" label={title} title={<>
+    <span className="work-summary-title">{title}</span>
+    {(hasCounts || incomplete) && <span className="work-summary-meta">
       {hasCounts && <FileLineCounts counts={sum} />}
+      {incomplete && <span>{t(hasCounts ? 'chat.workProcess.partialLineCounts' : 'chat.workProcess.lineCountsUnknown')}</span>}
     </span>}
-  </>} status={canView && <WorkButton aria-expanded={diffs} onClick={() => setDiffs(!diffs)}>
+  </>} status={canView && <WorkButton className="work-summary-review" aria-controls={listId} aria-expanded={diffs}
+    onClick={() => setDiffs(value => !value)}>
     {t(diffs ? 'chat.workProcess.hideChanges' : 'chat.workProcess.viewChanges')}
   </WorkButton>}>
-    <div className="work-summary-list">
-      {visible.map(file => <div key={JSON.stringify([file.callId, file.path])}>
-        <button type="button" disabled={file.deleted || !onOpen} className="tool-file-link w-full"
+    <ul id={listId} className="work-summary-list">
+      {visible.map(file => <li key={JSON.stringify([file.callId, file.path])}>
+        <button type="button" disabled={file.deleted || !onOpen} className="work-summary-row"
           title={file.path} data-varin-file-path={file.path} onClick={() => onOpen?.(file.callId, file.path)}>
-          <Icon name="file-code" className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{file.path}</span>
+          <SummaryFilePath path={file.path} />
           {!file.incomplete && file.counts && <FileLineCounts counts={file.counts} />}
-          {file.incomplete && <span className="typography-micro">{t('chat.workProcess.lineCountsUnknown')}</span>}
+          {file.incomplete && <span className="work-summary-unknown">{t('chat.workProcess.lineCountsUnknown')}</span>}
         </button>
-        {diffs && file.changes.map((change, index) => <ChatFileChangePreview key={change.callId + ':' + index} file={change.diff}
+        {diffs && file.changes.length > 0 && <div className="work-summary-diffs">{file.changes.map((change, index) => <ChatFileChangePreview key={change.callId + ':' + index} file={change.diff}
           previewId={change.callId + ':summary:' + index} phase="applied" openInitially
-          onOpen={file.deleted || !onOpen ? undefined : () => onOpen(change.callId, file.path)} />)}
-      </div>)}
-      {files.length > 3 && !diffs && <WorkButton className="justify-self-start" aria-expanded={all}
-        onClick={() => setAll(!all)}>{all ? t('chat.fileChange.collapse') : t('chat.workProcess.moreFiles', { count: files.length - 3 })}</WorkButton>}
-    </div>
+          onOpen={file.deleted || !onOpen ? undefined : () => onOpen(change.callId, file.path)} />)}</div>}
+      </li>)}
+    </ul>
+    {files.length > 3 && !diffs && <footer>
+      <button type="button" className="work-summary-more" aria-controls={listId} aria-expanded={all} onClick={() => setAll(value => !value)}>
+        <Icon name="arrow-down-s" className="work-summary-more-icon size-4" aria-hidden="true" />
+        {all ? t('chat.fileChange.collapse') : t('chat.workProcess.moreFiles', { count: files.length - 3 })}
+      </button>
+    </footer>}
   </WorkCard>;
+}
+
+function SummaryFilePath({ path }: { path: string }) {
+  const nameStart = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1;
+  return <span className="work-summary-path">
+    {nameStart > 0 && <>
+      <span className="work-summary-directory">{path.slice(0, nameStart - 1)}</span>
+      <span className="work-summary-separator">{path[nameStart - 1]}</span>
+    </>}
+    <span className="work-summary-name">{path.slice(nameStart)}</span>
+  </span>;
 }

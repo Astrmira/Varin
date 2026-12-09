@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { CODEX_PERMISSION_PROFILE_OPTION, ExternalAgentError, type ExternalAgentsAPI, type ExternalAgentSettings, type ExternalConversationSnapshot, type ExternalObservation, type ThreadsAPI } from '@varin/application-client';
+import { CODEX_PERMISSION_PROFILE_OPTION, CODEX_SERVICE_TIER_OPTION, ExternalAgentError, type ExternalAgentsAPI, type ExternalAgentSettings, type ExternalConversationSnapshot, type ExternalObservation, type ThreadsAPI } from '@varin/application-client';
 import { ThreadDraftConversation } from './ThreadDraftConversation';
 import ExternalSessionBrowser from './ExternalSessionBrowser';
 import { ExternalModelControls, ExternalModeControls, ExternalChoiceValidation, ExternalOptionMenu, type ExternalComposerOptions } from './ExternalComposerControls';
@@ -13,10 +13,12 @@ import { useThreadDraftStore } from '@/stores/useThreadDraftStore';
 import { useMessageQueueStore } from '@/stores/messageQueueStore';
 import { insertDraftMarker, referenceMarkerObject, freezeDraftContentReferences } from '@/lib/agent-editor/contentReferences';
 import { externalAgentEn } from '@/lib/i18n/messages/external-agents';
+import { chatExperienceMessages } from '@/lib/i18n/messages/chat-experience';
 import opencodeLogo from '@/assets/harness-logos/opencode.svg';
 
 const f = vi.hoisted(() => ({ host: 1, listeners: new Set<() => void>(), api: undefined as ExternalAgentsAPI | undefined,
   composer: undefined as React.ComponentProps<typeof import('./ThreadComposer').ThreadComposer> | undefined,
+  messages: undefined as Record<string, string> | undefined,
   historyViewport: undefined as { scroll: number; scrollLength: number } | undefined,
   settings: undefined as ExternalAgentSettings | undefined, refresh: vi.fn(async () => {}), select: vi.fn() }));
 vi.mock('@varin/application-client', async original => ({
@@ -27,7 +29,7 @@ vi.mock('@varin/application-client', async original => ({
   createModelConnectionsHttpAPI: () => ({ readSettings: async () => ({ global: {}, project: {} }) }),
 }));
 vi.mock('@/lib/i18n', async original => { const actual = await original<typeof import('@/lib/i18n')>(); const t = (key: string, values: Record<string, unknown> = {}) =>
-  ((externalAgentEn as Record<string, string>)[key] ?? key).replace(/\{(\w+)\}/g, (_match, name) => String(values[name])); return { ...actual, useI18n: () => ({ t }) }; });
+  (f.messages?.[key] ?? (externalAgentEn as Record<string, string>)[key] ?? key).replace(/\{(\w+)\}/g, (_match, name) => String(values[name])); return { ...actual, useI18n: () => ({ t }) }; });
 vi.mock('@/stores/useExternalAgentStore', () => ({ useExternalAgents: () => f.settings,
   useExternalAgentStore: Object.assign(() => null, { getState: () => ({ refresh: f.refresh, select: f.select, setSnapshot: () => {}, clearSnapshot: () => {} }) }) }));
 vi.mock('@/stores/useThreadStore', async original => ({
@@ -160,7 +162,7 @@ const nativeApi = {
 } as unknown as ThreadsAPI;
 beforeEach(() => {
   vi.clearAllMocks(); f.host++; useThreadDraftStore.setState({ drafts: {} });
-  f.historyViewport = undefined;
+  f.historyViewport = undefined; f.messages = undefined;
   useMessageQueueStore.setState({ followUpBehavior: 'queue' });
   f.settings = { revision: 1, defaultAgent: null, agents: [
     { id: 'agent', name: 'Agent', harness: 'acp', enabled: true, command: 'agent', args: [] },
@@ -320,6 +322,25 @@ it('separates current from next choices, clears hidden effort and does not dupli
   expect(chosen.thinking).toBeUndefined(); expect(container.querySelector('[role="slider"]')).toBeNull();
   expect(button('Restore session settings').disabled).toBe(false);
   expect(button('/plan')).toBeUndefined();
+});
+
+it('localizes Codex service tiers while submitting their original values', async () => {
+  f.messages = chatExperienceMessages('zh-CN');
+  const base = capabilities();
+  const onChange = vi.fn();
+  const options: ExternalComposerOptions = {
+    capabilities: { ...base, models: [{
+      ...base.models[0]!, configOptions: [{ id: CODEX_SERVICE_TIER_OPTION, type: 'select', name: 'Service tier',
+        category: 'model_config', currentValue: 'default',
+        options: [{ value: 'default', name: 'Standard' }, { value: 'priority', name: 'Fast' },
+          { value: 'ultrafast', name: 'Ultrafast' }, { value: 'flex', name: 'Flex' }] }],
+    }] }, choice: {}, onChange, onInteract: () => {},
+  };
+  await act(async () => root.render(<ExternalModelControls options={options} />));
+  const tiers = container.querySelector('[role="group"][aria-label="服务档位"]')!;
+  expect([...tiers.querySelectorAll('button')].map(item => item.textContent)).toEqual(['标准', '快速', '极速', 'Flex']);
+  await click('快速');
+  expect(onChange).toHaveBeenCalledWith({ config: { [CODEX_SERVICE_TIER_OPTION]: 'priority' } });
 });
 
 it('cancels preparation through the Host, keeps its binding, and can retry without creating another session', async () => {

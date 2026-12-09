@@ -213,3 +213,15 @@
 .chat-message-column {
   width: min(100%, var(--chat-content-width, 960px));
 }
+
+.conversation-user-message-frame {
+  margin-inline-start: auto;
+  max-inline-size: 85%;
+}
+
+.conversation-user-bubble {
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-xl);
+  background-color: var(--chat-user-message-bg);
+  color: var(--chat-user-message, var(--foreground));
+}

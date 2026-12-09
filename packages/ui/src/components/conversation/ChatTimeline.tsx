@@ -66,7 +66,6 @@ const RETURN_TRAVEL_VIEWPORTS = 1.25;
 /** Distance from the end at which a return hands the spring to following. */
 const RETURN_HANDOVER_PX = 48;
 const RETURN_PILL_ENTER = springTransition('snap');
-const STICKY_PROMPT_HEIGHT = 36;
 
 /** Who owns the scroll spring; a motion stops as soon as its owner is stale. */
 type TimelineScrollMotion =
@@ -172,7 +171,7 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     const list = listRef.current;
     const next = nextIndex !== undefined && nextIndex <= firstVisible + 2 ? list?.getState().elementAtIndex(nextIndex) as HTMLElement | undefined : undefined;
     const scroller = next && timelineScroller(list);
-    if (next && scroller && next.getBoundingClientRect().top < scroller.getBoundingClientRect().top + STICKY_PROMPT_HEIGHT) {
+    if (next && scroller && next.getBoundingClientRect().top < scroller.getBoundingClientRect().top + (stickyPromptRef.current?.offsetHeight ?? 0)) {
       setStickyUserRow(undefined); return;
     }
     setStickyUserRow(block);
@@ -956,7 +955,8 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
           element = view;
         }
         if (!container || !element) { if (target) throw new Error(t('chat.quote.sourceUnavailable')); return; }
-        const inset = stickyPromptRef.current?.offsetHeight ?? 0;
+        const prompt = stickyPromptRef.current;
+        const inset = prompt?.hasAttribute('data-conversation-sticky-prompt') ? prompt.offsetHeight : 0;
         await list.scrollToOffset({ animated: false, offset: Math.max(0,
           list.getState().scroll + element.getBoundingClientRect().top - container.getBoundingClientRect().top - inset - CHAT_TIMELINE_ANCHOR_OFFSET_PX) });
         signal?.throwIfAborted();
@@ -1098,10 +1098,11 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
         data-conversation-timeline="true"
         tabIndex={0}
       />
-      {stickyPrompt && <div ref={stickyPromptRef} data-conversation-sticky-prompt aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 z-10" style={{ height: STICKY_PROMPT_HEIGHT }}>
-        <div className="chat-message-column flex h-full items-start justify-end pt-1">
-          <div className="max-w-[85%] truncate rounded-lg border border-border/70 bg-background px-3 py-1 typography-meta text-muted-foreground shadow-sm">{stickyPrompt}</div>
+      {/* Keep the one-line shell measurable as the next user row approaches it. */}
+      {userRows.length > 0 && <div ref={stickyPromptRef} data-conversation-sticky-prompt={stickyPrompt ? true : undefined} aria-hidden="true"
+        className={cn('pointer-events-none absolute inset-x-0 top-0 z-10', !stickyPrompt && 'invisible')}>
+        <div className="chat-message-column conversation-user-message-sticky bg-background/95 py-1.5">
+          <div className="conversation-user-message-frame conversation-user-bubble conversation-sticky-prompt-text truncate">{stickyPrompt || '\u00a0'}</div>
         </div>
       </div>}
       {props.inlineViews}

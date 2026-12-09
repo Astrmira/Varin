@@ -1,4 +1,8 @@
 const rows = [
+  ['external.codex.serviceTier','Service tier','服务档位','服務等級','Niveau de service','Nivel de servicio','サービスティア','서비스 등급','Poziom usługi','Nível de serviço','Рівень обслуговування'],
+  ['external.codex.serviceTier.standard','Standard','标准','標準','Standard','Estándar','標準','표준','Standardowy','Padrão','Стандартний'],
+  ['external.codex.serviceTier.fast','Fast','快速','快速','Rapide','Rápido','高速','빠름','Szybki','Rápido','Швидкий'],
+  ['external.codex.serviceTier.ultrafast','Ultrafast','极速','極速','Ultra-rapide','Ultrarrápido','超高速','초고속','Ultraszybki','Ultrarrápido','Надшвидкий'],
   ['chat.fileChange.waiting','Waiting for approval','等待审批','等待核准','En attente d’autorisation','En espera de aprobación','承認待ち','승인 대기 중','Oczekiwanie na zatwierdzenie','Aguardando aprovação','Очікується схвалення'],
   ['chat.completedWork','Work details','工作过程','工作過程','Étapes de travail','Pasos de trabajo','作業の詳細','작업 과정','Przebieg pracy','Etapas do trabalho','Перебіг роботи'],
   ['settings.chat.generationSpeed','Show generation speed','显示生成速度','顯示生成速度','Afficher la vitesse de génération','Mostrar velocidad de generación','生成速度を表示','생성 속도 표시','Pokaż szybkość generowania','Mostrar velocidade de geração','Показувати швидкість генерації'],
