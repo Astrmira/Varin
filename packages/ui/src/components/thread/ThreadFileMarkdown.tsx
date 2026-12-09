@@ -1,11 +1,13 @@
 import React from 'react';
-import { getRuntimeEndpointGeneration, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, getRuntimeKey, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
-import type { ParsedFileReference } from '@/components/chat/fileReferenceParser';
+import { parseFileLink, type ParsedFileReference } from '@/components/chat/fileReferenceParser';
 import { useOptionalConversationPresentation, useTimelinePresentation, ConversationPreviewContext } from '@/components/conversation/ConversationContext';
+import { useChatFileTarget, type ChatFileTarget } from '@/components/conversation/chatFileTargets';
 import { useMobilePages } from '@/contexts/mobile-pages';
 import { revealResourceInEditor } from '@/lib/agent-editor/navigation';
 import { workspacePathFromResourceId } from '@/lib/documents/path';
+import { getDirectoryForFilePath } from '@/lib/path-utils';
 import { useI18n } from '@/lib/i18n';
 import { useBotWorkspaceNavigation } from '@/workbenches/bot/botWorkspaceViews';
 
@@ -24,6 +26,13 @@ export function ThreadFileMarkdown({ history, onFileOpened, ...props }: Markdown
   const threadId = identity?.threadId, branchId = identity?.branchId, runtime = identity?.runtime;
   React.useLayoutEffect(() => () => request.current?.abort(), [resolveFileTarget, itemId, threadId, branchId, runtime, props.isStreaming]);
 
+  const resolve = async (file: ParsedFileReference, signal?: AbortSignal) => {
+    if (!resolveFileTarget || !identity || !itemId) throw new Error(t('chat.files.no_source'));
+    const target = await resolveFileTarget({ ...identity, itemId, path: file.path }, signal);
+    if (target.kind === 'unavailable') throw new Error(t(`chat.files.${target.reason}`));
+    return target;
+  };
+
   const openFileLink = (file: ParsedFileReference) => {
     if (!resolveFileTarget || !identity || !itemId) return;
     setFailure(undefined);
@@ -34,9 +43,8 @@ export function ThreadFileMarkdown({ history, onFileOpened, ...props }: Markdown
     const current = () => !controller.signal.aborted && generation === getRuntimeEndpointGeneration();
     void (async () => {
       try {
-        const target = await resolveFileTarget({ ...identity, itemId, path: file.path }, controller.signal);
+        const target = await resolve(file, controller.signal);
         if (!current()) return;
-        if (target.kind === 'unavailable') throw new Error(t(`chat.files.${target.reason}`));
         const location = { resourceOwner: target.resourceOwner ?? { kind: 'local' as const }, root: target.root, workspaceId: target.workspaceId };
         const position = { line: file.line, column: file.column };
         const path = workspacePathFromResourceId(target.root, target.resourceId);
@@ -52,8 +60,26 @@ export function ThreadFileMarkdown({ history, onFileOpened, ...props }: Markdown
       }
     })();
   };
+  const hasHistoryLinks = Boolean(resolveFileTarget && itemId && identity && !props.isStreaming);
+  const fileOwner = useChatFileTarget(hasHistoryLinks ? (href): ChatFileTarget | null => {
+    const file = parseFileLink(href);
+    if (!file) return null;
+    return {
+      path: file.path,
+      runtimeKey: getRuntimeKey(),
+      open: () => openFileLink(file),
+      resolve: async () => {
+        const { root, workspaceId, resourceId, resourceOwner } = await resolve(file);
+        const path = workspacePathFromResourceId(root, resourceId);
+        return { path, directory: getDirectoryForFilePath(resourceId ? root : undefined, path),
+          resource: { workspaceId, resourceId },
+          ...(resourceOwner?.kind === 'managed_host' ? { location: { root, workspaceId, resourceOwner } } : {}) };
+      },
+    };
+  } : null);
+  const markdown = <MarkdownRenderer {...props} openFileLink={hasHistoryLinks ? openFileLink : props.openFileLink} />;
   return <>
-    <MarkdownRenderer {...props} openFileLink={resolveFileTarget && itemId && identity && !props.isStreaming ? openFileLink : props.openFileLink} />
+    {hasHistoryLinks ? <div ref={fileOwner} data-chat-history-file-owner className="contents">{markdown}</div> : markdown}
     {failure && <p role="alert" className="mt-2 typography-meta text-destructive">{failure}</p>}
   </>;
 }

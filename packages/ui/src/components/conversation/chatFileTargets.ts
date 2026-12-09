@@ -12,9 +12,11 @@ export interface ChatFileTarget {
   /** Captured by the link's own conversation, including nested retrieval sources. */
   resolve?(): Promise<ChatFileResource>;
 }
-export const ChatFileTargetsContext = React.createContext<Map<HTMLElement, ChatFileTarget> | null>(null);
+type ChatFileTargetFactory = (href: string) => ChatFileTarget | null;
+export type ChatFileTargetRegistration = ChatFileTarget | ChatFileTargetFactory;
+export const ChatFileTargetsContext = React.createContext<Map<HTMLElement, ChatFileTargetRegistration> | null>(null);
 
-export function useChatFileTarget(target: ChatFileTarget | null) {
+export function useChatFileTarget(target: ChatFileTargetRegistration | null) {
   const targets = React.useContext(ChatFileTargetsContext);
   const previous = React.useRef<HTMLElement | null>(null);
   return React.useCallback((element: HTMLElement | null) => {

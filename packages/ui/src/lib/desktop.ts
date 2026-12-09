@@ -807,7 +807,7 @@ export const revealDesktopPath = async (path: string): Promise<boolean> => {
     });
     return true;
   } catch {
-    return openDesktopPath(trimmed);
+    return false;
   }
 };
 

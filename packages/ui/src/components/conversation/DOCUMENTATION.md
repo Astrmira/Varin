@@ -11,7 +11,9 @@ show the dispatcher's avatar and each assigned Agent's avatar. Questions, permis
 reminders and interactive works remain available as cards.
 
 The context menu provides actions for the selected text, message, link, image or attachment. Quotes
-retain their source conversation and item. External session copies use a checkpoint when supported
+retain their source conversation and item. Historical file links use the same file target for opening and
+context actions. The desktop can reveal a file on the local Host in the system file manager.
+External session copies use a checkpoint when supported
 by the Agent. Hover, focus and touch provide access to actions. Motion respects the user's preference.
 
 User images appear as thumbnails above the message bubble. Open a thumbnail to see the original, or

@@ -1,5 +1,7 @@
 import { isAbsoluteFilePath, normalizeFilePath } from '@/lib/path-utils';
 
+export const HISTORY_FILE_LINK = 'data-varin-history-file';
+
 export type ParsedFileReference = {
     path: string;
     line?: number;

@@ -22,7 +22,8 @@ import { addContentReference, beginContentReferenceInsertion } from '@/lib/agent
 import { ReferenceNavigationContext } from './ReferenceNavigation';
 import { fileToImageAttachment } from '@/components/chat/composer/imageAttachments';
 import { ChatFileMenu } from './ChatFileMenu';
-import { ChatFileTargetsContext, type ChatFileTarget } from './chatFileTargets';
+import { ChatFileTargetsContext, type ChatFileTarget, type ChatFileTargetRegistration } from './chatFileTargets';
+import { HISTORY_FILE_LINK } from '@/components/chat/fileReferenceParser';
 import { WorkAction } from './WorkProcessParts';
 const BotHandoffDialog = React.lazy(() => import('@/components/sections/bots/BotHandoffDialog').then(module => ({ default: module.BotHandoffDialog })));
 
@@ -117,7 +118,7 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & NativeCha
   }, [navigation, revealEntry]);
   const root = React.useRef<HTMLDivElement>(null);
   const [sources] = React.useState(() => new Map<HTMLElement, ChatSourceData>());
-  const [fileTargets] = React.useState(() => new Map<HTMLElement, ChatFileTarget>());
+  const [fileTargets] = React.useState(() => new Map<HTMLElement, ChatFileTargetRegistration>());
   const [open, setOpen] = React.useState(false);
   const [target, setTarget] = React.useState<MenuTarget | null>(null);
   const targetRef = React.useRef<MenuTarget | null>(null);
@@ -152,6 +153,9 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & NativeCha
   const capture = (node: EventTarget | null): MenuTarget | null => {
     const element = node instanceof Element ? node : null;
     const file = element?.closest<HTMLElement>('[data-varin-file-link="true"]');
+    const historyFile = element?.closest<HTMLElement>(`[${HISTORY_FILE_LINK}]`);
+    const historyOwner = historyFile?.closest<HTMLElement>('[data-chat-history-file-owner]');
+    const createFileTarget = historyOwner && fileTargets.get(historyOwner);
     const sourceButton = element?.closest<HTMLButtonElement>('button[data-chat-source-url]');
     if (!element || !root.current?.contains(element)
       || element.closest('input,textarea,[contenteditable="true"],[data-interactive-ui],[data-conversation-ui-fragment]')
@@ -199,9 +203,14 @@ export const ChatContextMenu: React.FC<{ children: React.ReactNode } & NativeCha
         userImage, imageFilename: imageFrame?.dataset.chatImageFilename,
         sourceEntryId, ...common };
     }
+    if (historyFile && typeof createFileTarget === 'function') {
+      const target = createFileTarget(historyFile.getAttribute(HISTORY_FILE_LINK)!);
+      if (target) return { kind: 'file', text: target.path, element: historyFile, ...common, file: target };
+    }
     if (file) {
       const path = file.getAttribute('data-varin-file-path') || file.textContent || '';
-      const captured = fileTargets.get(file) ?? {
+      const registered = fileTargets.get(file);
+      const captured = registered && typeof registered !== 'function' ? registered : {
         path, directory: file.getAttribute('data-varin-file-directory') || undefined, runtimeKey,
         open: () => {
           if (!file.isConnected || file.getAttribute('data-varin-file-path') !== path) throw new Error(t('chat.context.sourceUnavailable'));
