@@ -190,19 +190,26 @@ const choose = (label: string, value: string) => act(async () => {
 });
 const submit = () => act(async () => container.querySelector('form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
 
-it('adds a batch without opening it and retries only the failed item with the original key', async () => {
+it('scans the chosen Agent on request and tracks each batch result, keeping the retry key', async () => {
   vi.stubGlobal('Element', window.Element);
   vi.stubGlobal('HTMLElement', window.HTMLElement);
   const { api, views } = fixture();
-  const scan = vi.fn<ExternalAgentsAPI['scanNativeSessions']>(async ({ configurationId }) => ({ unavailableCount: configurationId === 'agent' ? 1 : 0,
-    sessions: [{ reference: configurationId, title: configurationId === 'agent' ? 'First session' : 'Second session', cwd: '/project', state: 'idle',
-      ...(configurationId === 'agent' ? {} : { previouslyDeleted: true }) }],
-  }));
+  const scan = vi.fn<ExternalAgentsAPI['scanNativeSessions']>(async () => ({ unavailableCount: 1, sessions: [
+    { reference: 'first', title: 'First session', cwd: '/project', state: 'idle' },
+    { reference: 'second', title: 'Second session', cwd: '/project', state: 'idle', previouslyDeleted: true },
+  ] }));
   const adopt = vi.fn<ExternalAgentsAPI['joinNativeSession']>(async ({ reference }) => ({ ...views.get('prepared')!.conversation, id: reference, adoptionStatus: 'added' }));
-  adopt.mockImplementationOnce(async () => { throw new Error('Native read failed'); });
+  let failFirst!: (error: Error) => void;
+  let finishSecond!: (result: Awaited<ReturnType<ExternalAgentsAPI['joinNativeSession']>>) => void;
+  adopt.mockImplementationOnce(() => new Promise((_resolve, reject) => { failFirst = reject; }))
+    .mockImplementationOnce(() => new Promise(resolve => { finishSecond = resolve; }));
   Object.assign(api, { scanNativeSessions: scan, joinNativeSession: adopt });
-  await act(async () => root.render(<ExternalSessionBrowser open onOpenChange={() => {}} />));
-  expect(scan.mock.calls.map(([selection]) => selection.configurationId)).toEqual(['agent', 'other']);
+  await act(async () => root.render(<ExternalSessionBrowser open selection={{ configurationId: 'agent' }} onOpenChange={() => {}} />));
+  expect(scan).not.toHaveBeenCalled();
+  expect(container.querySelector('[aria-label="Search session titles"]')).toBeNull();
+  await click('Start scan');
+  expect(scan.mock.calls.map(([selection]) => selection.configurationId)).toEqual(['agent']);
+  expect(api.settings.mock.calls.map(call => call[2])).toEqual([undefined]);
   for (const title of ['First session', 'Second session']) {
     const checkbox = container.querySelector<HTMLInputElement>(`[aria-label="Select ${title}"]`)!;
     await act(async () => { checkbox.checked = true; checkbox.dispatchEvent(new window.Event('click', { bubbles: true })); });
@@ -210,7 +217,15 @@ it('adds a batch without opening it and retries only the failed item with the or
   await click('Add selected');
   expect(adopt).not.toHaveBeenCalled();
   await click('Add again');
-  expect(adopt.mock.calls.map(([request]) => [request.reference, request.rejoinDeleted])).toEqual([['agent', undefined], ['other', true]]);
+  const progress = () => container.querySelector('[role="progressbar"]');
+  expect(progress()?.getAttribute('aria-valuemax')).toBe('2');
+  expect(progress()?.getAttribute('aria-valuenow')).toBe('0');
+  await act(async () => failFirst(new Error('Native read failed')));
+  expect(progress()?.getAttribute('aria-valuenow')).toBe('1');
+  expect(container.querySelector('[role="status"]')?.textContent).toContain('Second session');
+  expect(adopt.mock.calls.map(([request]) => [request.reference, request.rejoinDeleted])).toEqual([['first', undefined], ['second', true]]);
+  await act(async () => finishSecond({ id: 'second', adoptionStatus: 'added' }));
+  expect(progress()).toBeNull();
   expect(container.textContent).toContain('Native read failed');
   await click('Add selected');
   expect(adopt.mock.calls[2]![0]).toEqual(adopt.mock.calls[0]![0]);
