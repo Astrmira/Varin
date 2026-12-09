@@ -2,7 +2,7 @@ import path from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { ExternalAgentError, type ExternalContentBlock, type ExternalItem, type ExternalNativeActivity, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { HarnessProtocolError, clientInfo, record, text, type HarnessTransport, type RecordValue } from './transport.js';
-import { nativePages, selectNativeHistory, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
+import { nativePages, selectNativeHistory, type NativeHistoryPage, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { observedDataImage, readObservedImage } from './observed-images.js';
 
 type HistoryItem = Omit<ExternalItem, 'turnId'>;
@@ -10,6 +10,7 @@ type HistoryItem = Omit<ExternalItem, 'turnId'>;
 export async function queryCodexSessions(
   peer: HarnessTransport, namespace: string, query: NativeSessionQuery,
   canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal, progress?: (fraction: number) => Promise<void>, store?: string,
+  publishPage?: NativeHistoryPage,
 ): Promise<NativeSessionResult> {
   if (query.action === 'list') {
     const page = await listCodexSessions(peer, query, signal);
@@ -48,22 +49,28 @@ export async function queryCodexSessions(
       return { action: 'fork', namespace, session: fork };
     } finally { stop(); }
   }
+  const metadata = { action: 'read' as const, namespace, session };
+  if (publishPage && session.state === 'active') return { ...metadata, turns: [] };
+  // App Server returns complete turns. Keep the full-history response small
+  // enough to release each batch before requesting the next one.
   const read = (cursor?: string) => readCodexHistory(peer, query.nativeId, cursor, signal,
-    filename => readObservedImage(filename, canRead, signal), query.complete ? undefined : 20);
+    filename => readObservedImage(filename, canRead, signal), query.complete ? 8 : 20);
   if (!query.complete) return { action: 'read', namespace, session, ...await read(query.cursor) };
   const pages: ExternalNativeHistoryTurn[][] = [];
   const start = session.createdAt, end = session.updatedAt;
   let fraction = 0;
   for await (const page of nativePages(undefined, read, signal)) {
-    pages.push(page.turns);
+    const anchor = query.through === undefined ? -1 : page.turns.findIndex(turn => turn.nativeId === query.through);
+    if (publishPage) await publishPage({ ...metadata, turns: anchor > 0 ? page.turns.slice(anchor) : page.turns });
+    else pages.push(page.turns);
     if (progress && page.nextCursor && start !== undefined && end !== undefined && end > start) {
       const oldest = page.turns.reduce((minimum, turn) => Math.min(minimum, turn.createdAt ?? Infinity), Infinity);
       const next = Math.min(.99, (end - oldest) / (end - start));
       if (next > fraction) { fraction = next; await progress(next); }
     }
-    if (query.through && page.turns.some(turn => turn.nativeId === query.through)) break;
+    if (anchor !== -1) break;
   }
-  return { action: 'read', namespace, session, ...selectNativeHistory(pages.reverse().flat(), query) };
+  return { ...metadata, ...selectNativeHistory(pages.reverse().flat(), query) };
 }
 
 

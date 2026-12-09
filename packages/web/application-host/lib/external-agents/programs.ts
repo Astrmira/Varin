@@ -15,7 +15,7 @@ import { initializeCodex, queryCodexSessions } from './codex-history.js';
 import { queryClaudeSessions } from './claude-history.js';
 import { createPiSessionReader } from './pi-history.js';
 import { createAcpSessionReader } from './acp-history.js';
-import { nativeSessionStore, requireNativeSessionReader, scanNativeDirectory, type NativeHistoryRead, type NativeHistoryReceipt,
+import { nativeSessionStore, requireNativeSessionReader, scanNativeDirectory, type NativeHistoryPage, type NativeHistoryRead, type NativeHistoryReceipt,
   type NativeHistoryReporter, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 
 const defaults: ExternalAgentConfiguration[] = [
@@ -69,7 +69,7 @@ export function createExternalPrograms(options: {
   const gateways = new Set<() => Promise<void>>();
   const probeDirectory = path.join(options.directory, 'probe');
   const readPiSessions = createPiSessionReader();
-  type Read = (query: NativeSessionQuery, readProgress?: (fraction: number) => Promise<void>) => Promise<NativeSessionResult>;
+  type Read = (query: NativeSessionQuery, readProgress?: (fraction: number) => Promise<void>, publishPage?: NativeHistoryPage) => Promise<NativeSessionResult>;
   async function withNativeReader<T>(config: ExternalAgentConfiguration, hostId: string, canRead: (cwd: string) => Promise<boolean>,
     use: (read: Read) => Promise<T>, signal?: AbortSignal, programDirectory?: string): Promise<T> {
     const harness = requireNativeSessionReader(config);
@@ -78,14 +78,14 @@ export function createExternalPrograms(options: {
     const store = await nativeSessionStore(config, env, hostId);
     if (!store) throw new ExternalAgentError('native_store_unavailable', 'Configure an absolute Agent session directory to browse sessions');
     const { root, namespace } = store;
-    const read = (reader: Read) => use(async (query, readProgress) => {
+    const read = (reader: Read) => use(async (query, readProgress, publishPage) => {
       signal?.throwIfAborted();
       if (query.action !== 'list' && query.namespace !== namespace)
         throw new ExternalAgentError('native_reference_expired', 'The original Agent session store changed', 409);
       if (query.action === 'fork' && harness === 'pi')
         throw new ExternalAgentError('native_fork_unsupported', 'This Agent has no supported native fork operation', 409);
       return query.action === 'list' && query.scan && (harness === 'codex' || harness === 'acp')
-        ? scanNativeDirectory(query, namespace, reader, signal) : reader(query, readProgress);
+        ? scanNativeDirectory(query, namespace, reader, signal) : reader(query, readProgress, publishPage);
     });
     if (harness === 'pi') return read(input => readPiSessions(root, namespace, input, canRead, signal));
     await mkdir(probeDirectory, { recursive: true });
@@ -104,7 +104,7 @@ export function createExternalPrograms(options: {
         if (harness === 'claude') return await read(input => queryClaudeSessions(peer, namespace, input, canRead, signal));
         if (harness === 'acp') return await read(await createAcpSessionReader(peer, namespace, canRead, signal));
         await initializeCodex(peer, signal);
-        return await read((input, progress) => queryCodexSessions(peer, namespace, input, canRead, signal, progress, root));
+        return await read((input, progress, publishPage) => queryCodexSessions(peer, namespace, input, canRead, signal, progress, root, publishPage));
       } finally { await peer.close(); }
     } finally {
       await gateway?.release();
@@ -127,12 +127,26 @@ export function createExternalPrograms(options: {
           // The scan lists ACP sessions across directories. Retain the verified
           // directory in this reader as it visits each requested native ID.
           const { cwd, ...selected } = query;
-          const history = await read(config.harness === 'acp' ? selected : query, progress);
+          const publishPage: NativeHistoryPage = async page => {
+            for (let i = page.turns.length - 1; i >= 0; --i) {
+              signal?.throwIfAborted();
+              await report({ index, page: { ...page, turns: [page.turns[i]!] } });
+            }
+          };
+          const publish = query.complete && query.stream ? publishPage : undefined;
+          const history = await read(config.harness === 'acp' ? selected : query, progress, publish);
           if (history.action !== 'read') throw new Error('Invalid native history result');
-          receipt = { index, history };
+          if (publish && history.nextCursor === undefined) {
+            if (history.session.state !== 'active') await publish(history);
+            receipt = { index, history: { ...history, turns: [] } };
+          } else {
+            receipt = { index, history };
+          }
         } catch (error) {
           signal?.throwIfAborted();
-          receipt = { index, error: error instanceof Error ? error.message : String(error) };
+          receipt = error instanceof ExternalAgentError
+            ? { index, error: error.message, code: error.code, status: error.status }
+            : { index, error: error instanceof Error ? error.message : String(error) };
         }
         if ('history' in receipt) await progress(1);
         if (await report(receipt) === false) return;

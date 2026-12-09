@@ -107,25 +107,15 @@ export async function askHarnessQuestion(
   return optionId === undefined ? { text: first?.text ?? '' } : { optionId };
 }
 
-/** The caller commits these chronological turns and their binding together. */
-export function prepareHarnessImport(
-  binding: HarnessThreadBinding,
-  turns: ExternalNativeHistoryTurn[],
-  { anchor, restoreImages }: { anchor?: string | null; restoreImages?: boolean } = {},
-) {
-  const anchorIndex = anchor ? turns.findIndex(turn => turn.nativeId === anchor) : -1;
-  return turns.flatMap((turn, index) => {
-    // A native conversation may currently be in use in the original application.
-    // Observe the open turn on the next synchronization, after its original owner settles it.
-    if (turn.status === 'running') return [];
-    // Keep the anchor for the Catalog. Older turns need projection only for
-    // restoring an image that was missing from a previous import.
-    const items = index > anchorIndex ? turn.items : restoreImages ? turn.items.filter(item => item.kind === 'user' && item.images?.length) : [];
-    if (index < anchorIndex && !items.length) return [];
-    const state = turn.status === 'recorded' ? 'completed' : turn.status;
-    return [{
-      nativeId: turn.nativeId, state, configuration: {},
-      entries: items.map(item => harnessHistoryEntry(binding.harness, item, binding.cwd)),
-    }];
-  });
+export function prepareHarnessImportTurn(binding: HarnessThreadBinding, turn: ExternalNativeHistoryTurn,
+  contents: 'all' | 'images' | 'anchor') {
+  // The original owner may still settle an open turn on a later synchronization.
+  if (turn.status === 'running') return;
+  const items = contents === 'all' ? turn.items
+    : contents === 'images' ? turn.items.filter(item => item.kind === 'user' && item.images?.length) : [];
+  const state = turn.status === 'recorded' ? 'completed' : turn.status;
+  return {
+    nativeId: turn.nativeId, state, configuration: {},
+    entries: items.map(item => harnessHistoryEntry(binding.harness, item, binding.cwd)),
+  };
 }

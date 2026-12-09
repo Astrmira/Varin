@@ -70,7 +70,6 @@ pub struct HarnessThreadImport {
     pub principal_id: Option<String>,
     pub title: String,
     pub binding: HarnessBinding,
-    pub turns: Vec<HarnessImportedTurn>,
     pub organization: Option<organization::Placement>,
     #[serde(default)]
     pub rejoin_deleted: bool,
@@ -179,9 +178,9 @@ pub struct HarnessTurnMetrics {
 }
 
 pub struct HarnessImportPreparation {
-    import: HarnessThreadImport,
+    prepared: PreparedHarnessImport,
     content: crate::content::ContentStore,
-    _publication: crate::content::ContentPublication,
+    native_ids: BTreeSet<String>,
 }
 
 pub struct PreparedHarnessImport {
@@ -533,12 +532,8 @@ impl Catalog {
         Ok(runs)
     }
 
-    pub fn prepare_harness_import(&self, import: HarnessThreadImport) -> HarnessImportPreparation {
-        HarnessImportPreparation {
-            import,
-            content: self.content.clone(),
-            _publication: self.content.begin_read(),
-        }
+    pub fn prepare_harness_import(&self, import: HarnessThreadImport) -> Result<HarnessImportPreparation> {
+        HarnessImportPreparation::new(import, self.content.clone())
     }
 
     pub fn import_harness_thread(
@@ -1471,8 +1466,7 @@ pub(super) fn insert_binding(
 }
 
 impl HarnessImportPreparation {
-    pub fn load(mut self) -> Result<PreparedHarnessImport> {
-        let spec = &self.import;
+    fn new(spec: HarnessThreadImport, content: crate::content::ContentStore) -> Result<Self> {
         if spec.thread_id.trim().is_empty()
             || spec.branch_id.trim().is_empty()
             || spec.title.trim().is_empty()
@@ -1494,37 +1488,44 @@ impl HarnessImportPreparation {
                 "A native session requires both namespace and identity".into(),
             ));
         }
-        if !spec.turns.is_empty() && spec.binding.session.is_none() {
+        let publication = content.begin_publication();
+        Ok(Self {
+            prepared: PreparedHarnessImport { command: spec, turns: Vec::new(), _publication: publication },
+            content,
+            native_ids: BTreeSet::new(),
+        })
+    }
+
+    pub fn append(&mut self, turn: HarnessImportedTurn) -> Result<()> {
+        if self.prepared.command.binding.session.is_none() {
             return Err(RuntimeError::Invalid(
                 "Imported history requires its native session binding".into(),
             ));
         }
-        let mut native_ids = BTreeSet::new();
-        let mut turns = Vec::with_capacity(spec.turns.len());
-        for turn in std::mem::take(&mut self.import.turns) {
-            if !turn.state.terminal()
-                || turn.native_id.is_empty()
-                || !native_ids.insert(turn.native_id.clone())
-            {
-                return Err(RuntimeError::Invalid(
-                    "Imported turns must have distinct native identities and final states".into(),
-                ));
-            }
-            let run_id = id();
-            let entries = prepare_entries(&self.content, &run_id, turn.entries, None)?;
-            turns.push(PreparedTurn {
-                id: run_id,
-                native_id: turn.native_id,
-                state: turn.state,
-                configuration: turn.configuration,
-                entries,
-            });
+        if !turn.state.terminal()
+            || turn.native_id.is_empty()
+            || self.native_ids.contains(&turn.native_id)
+        {
+            return Err(RuntimeError::Invalid(
+                "Imported turns must have distinct native identities and final states".into(),
+            ));
         }
-        Ok(PreparedHarnessImport {
-            command: self.import,
-            turns,
-            _publication: self._publication,
-        })
+        let run_id = id();
+        let entries = prepare_entries(&self.content, &run_id, turn.entries, None)?;
+        self.native_ids.insert(turn.native_id.clone());
+        self.prepared.turns.push(PreparedTurn {
+            id: run_id,
+            native_id: turn.native_id,
+            state: turn.state,
+            configuration: turn.configuration,
+            entries,
+        });
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> PreparedHarnessImport {
+        self.prepared.turns.reverse();
+        self.prepared
     }
 }
 

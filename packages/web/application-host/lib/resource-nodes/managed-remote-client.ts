@@ -705,7 +705,7 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
         for await (const event of readJsonLines<NativeHistoryBatchEvent>(response.body, signal)) {
           if (event.kind === 'done') return;
           if (await report(event.update) === false) return;
-          if (!('stage' in event.update) && event.update.index + 1 < input.reads.length) {
+          if (('history' in event.update || 'error' in event.update) && event.update.index + 1 < input.reads.length) {
             const advance = { coordinatorHostId: input.coordinatorHostId, batchId: input.batchId, index: event.update.index };
             await sourceResponse('externalNativeHistoryAdvance', advance, signal);
           }

@@ -27,6 +27,10 @@ Users can scan saved native sessions, join or copy them, and continue supported 
 or a terminal. Native session history and images are written into the Thread for the shared conversation UI.
 Full scans use each Agent's directory reader once. A batch join keeps one reader per Agent on the execution
 device, with a separate Catalog transaction and streamed stage updates and receipt for each session.
+Codex history is read in pages on that connection. Joining and opening a Thread transfer turns to
+the Catalog newest first, writing each turn's content objects as it arrives. The binding and history
+are published together in chronological order once reading finishes. An interruption before commit leaves
+the Thread unchanged and releases unpublished content for collection. A retry after commit finds the saved binding.
 The coordinator settles each session before a managed execution device starts the next one.
 Stopping a batch leaves its current session to finish. Import and open-time synchronization share the history writer.
 The `external_sessions` tool lists and reads native history with a cursor.

@@ -354,7 +354,7 @@ export function registerManagedRemoteRoutes(
       await whileResponseOpen(response, async signal => {
         const send = (event: NativeHistoryBatchEvent) => writeJsonLine(response, event, signal);
         await service.sources().externalNativeHistoryBatch(principals.get(request)!, input, async update => {
-          if ('stage' in update || update.index + 1 === input.reads.length) return send({ kind: 'update', update });
+          if ('stage' in update || 'page' in update || update.index + 1 === input.reads.length) return send({ kind: 'update', update });
           // The coordinator settles this session before giving the reader its next one.
           const ready = new EventEmitter();
           nativeHistoryGates.set(key, { index: update.index, ready });

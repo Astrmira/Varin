@@ -17,7 +17,7 @@ export interface NativeTerminalSession {
 export type NativeSessionQuery =
   | { action: 'list'; cwd?: string; search?: string; cursor?: string; scan?: true }
   | { action: 'describe'; nativeId: string; namespace: string }
-  | { action: 'read'; nativeId: string; namespace: string; cursor?: string; cwd?: string; complete?: true; through?: string }
+  | { action: 'read'; nativeId: string; namespace: string; cursor?: string; cwd?: string; complete?: true; through?: string; stream?: true }
   | { action: 'fork'; nativeId: string; namespace: string; checkpoint?: string; cwd?: string };
 export type NativeSessionResult = { namespace: string } & (
   | { action: 'list'; sessions: NativeSessionMetadata[]; nextCursor?: string | undefined }
@@ -31,11 +31,14 @@ export type NativeSessionReader = (
 
 export type NativeHistoryRead = Extract<NativeSessionQuery, { action: 'read' }>;
 export type NativeHistoryResult = Extract<NativeSessionResult, { action: 'read' }>;
+export type NativeHistoryPage = (page: NativeHistoryResult) => Promise<void>;
 export type NativeHistoryReceipt = { index: number } & (
   | { history: NativeHistoryResult }
-  | { error: string }
+  | { error: string; code?: string; status?: number }
 );
-export type NativeHistoryUpdate = NativeHistoryReceipt | { index: number; stage: ExternalNativeJoinStage };
+export type NativeHistoryUpdate = NativeHistoryReceipt | { index: number } & (
+  { stage: ExternalNativeJoinStage } | { page: NativeHistoryResult }
+);
 export type NativeHistoryReporter = (update: NativeHistoryUpdate) => Promise<boolean | void>;
 export type NativeHistoryBatchEvent = { kind: 'update'; update: NativeHistoryUpdate } | { kind: 'done' };
 export type NativeHistoryBatchReader = (configurationId: string, reads: NativeHistoryRead[], hostId: string,

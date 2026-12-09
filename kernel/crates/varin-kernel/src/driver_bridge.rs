@@ -1,10 +1,11 @@
 //! Original Run-driver rendezvous. Host callbacks choose algorithms; native contexts
 //! admit work and retain their real executors until drainage, including after cancellation.
+use crate::error::KernelError;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
-use varin_runtime::catalog::harness_threads::HarnessRunInput;
+use varin_runtime::catalog::harness_threads::{HarnessImportPreparation, HarnessRunInput};
 use varin_runtime::driver::*;
 use varin_runtime::execution::{CancellationToken, ExecutionError, ExecutionEvent, ExecutionReport, ProviderEvent};
 use varin_runtime::supervisor::HarnessRunContext;
@@ -33,6 +34,7 @@ impl InvocationOwner {
 struct State {
     epoch: Option<String>,
     pending: HashMap<String, Pending>,
+    imports: HashMap<String, Arc<Mutex<HarnessImportPreparation>>>,
 }
 #[derive(Clone)]
 pub(crate) struct DriverBridge {
@@ -56,12 +58,40 @@ impl DriverBridge {
     pub fn close(&self) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.epoch = None;
+        state.imports.clear();
         for pending in state.pending.values_mut() {
             pending.owner.identity().2.cancel();
             pending.reply = Some(Err(failed(
                 "original driver transport closed; work will not be replayed",
             )));
             let _ = pending.wake.try_send(());
+        }
+    }
+    pub fn start_import(
+        &self,
+        id: String,
+        import: impl FnOnce() -> Result<HarnessImportPreparation, KernelError>,
+    ) -> Result<(), KernelError> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.epoch.is_none() {
+            return Err(KernelError::Cancelled);
+        }
+        match state.imports.entry(id) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(Arc::new(Mutex::new(import()?)));
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {
+                Err(KernelError::Operation("Harness import already started".into()))
+            }
+        }
+    }
+    pub fn history_import(&self, id: &str, take: bool) -> Option<Arc<Mutex<HarnessImportPreparation>>> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if take {
+            state.imports.remove(id)
+        } else {
+            state.imports.get(id).cloned()
         }
     }
     pub fn release(&self, run_id: &str) {
