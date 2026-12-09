@@ -4039,11 +4039,12 @@ it('keeps the Codex conversation and its unsent draft while editing, then sends 
   const composer = '[aria-label="Message thread"]';
   await edit(composer, 'Unsent draft');
   await act(async () => button('chat.messageEdit.action').click());
-  expect(container.querySelector<HTMLTextAreaElement>(composer)?.value).toBe('Original user instruction');
+  const inlineForm = container.querySelector<HTMLFormElement>(`[data-conversation-entry-id="${f.user.id}"] [data-inline-message-editor] form`);
+  expect(inlineForm?.querySelector<HTMLTextAreaElement>(composer)?.value).toBe('Original user instruction');
   expect(f.navigate).not.toHaveBeenCalled();
   expect(f.submit).not.toHaveBeenCalled();
   await edit(composer, 'Revised instruction');
-  await submitForm(container.querySelector('form')!);
+  await submitForm(inlineForm!);
   expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     ...identity, editEntryId: f.user.id, expectedHead: f.user.id, text: 'Revised instruction',
     images: [expect.objectContaining({ data: imageData, mimeType: 'image/png' })],

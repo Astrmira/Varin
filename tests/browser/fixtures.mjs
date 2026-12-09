@@ -64,7 +64,8 @@ export const test = playwright.extend({
       provider = await startProvider();
       const models = [
         { id: 'fixture-chat', name: 'Fixture Chat', enabled: true, operations: ['chat'] },
-        { id: 'fixture-alternate', name: 'Fixture Alternate', enabled: true, operations: ['chat'] },
+        { id: 'fixture-alternate', name: 'Fixture Alternate', enabled: true, operations: ['chat'], reasoning: true,
+          thinking: { mode: 'levels', levels: ['low', 'high'], allowOff: true } },
       ];
       const config = {
         'models.json': { channels: [{

@@ -23,6 +23,10 @@ Selections retain their source identity. A new conversation is created on its fi
 new input follows the user's queue or current-task setting; a queued message can be sent now. Drafts
 and pending input remain available when delivery fails or its outcome needs reconciliation.
 
+Editing a sent message moves the conversation's composer into that message row. Its model and thinking
+controls apply to the edited send. Before sending, Escape or a click outside restores the message and
+the previous unsent draft.
+
 ## Interactive content
 
 Interactive chat content can fill the appropriate draft or offer an explicit Send action. Edits to an

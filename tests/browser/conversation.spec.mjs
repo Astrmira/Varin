@@ -3,6 +3,66 @@ import { test, expect } from './fixtures.mjs';
 const composer = page => page.locator('.cm-content[contenteditable="true"]');
 const send = page => page.getByRole('button', { name: 'Send message', exact: true });
 
+test('editing opens the full composer on the sent message and sends its selected model and thinking level', async ({ page, product }) => {
+  const prompt = 'Original browser message';
+  const reply = Array.from({ length: 50 }, (_, index) => `Original reply paragraph ${index + 1}.`).join('\n\n');
+  const revisions = [];
+  product.provider.respond(prompt, ({ event }) => event({ content: reply }));
+  product.provider.respond('Revised browser message', ({ input, event }) => {
+    revisions.push({ model: input.model, thinking: input.reasoning_effort });
+    event({ content: 'Reply to the revision.' });
+  });
+  await page.goto(product.url);
+  const input = composer(page);
+  await expect(input).toBeVisible({ timeout: 30_000 });
+  await input.fill(prompt);
+  await send(page).click();
+  await expect(page.getByText('Original reply paragraph 50.', { exact: true })).toBeInViewport({ timeout: 30_000 });
+  await input.fill('Unsent draft');
+
+  const message = page.locator('[data-conversation-message-role="user"]').filter({ hasText: prompt });
+  const id = await message.getAttribute('data-conversation-entry-id');
+  const row = page.locator(`[data-conversation-message-role="user"][data-conversation-entry-id="${id}"]`);
+  const edit = row.getByRole('button', { name: 'Edit message', exact: true });
+  const inline = row.locator('[data-inline-message-editor]');
+  const editor = composer(inline);
+  const save = inline.getByRole('button', { name: 'Save and resend', exact: true });
+  await edit.click();
+  await expect(editor).toHaveText(prompt);
+  await expect(editor).toBeFocused();
+  await expect(editor).toBeInViewport();
+  await expect(page.getByText('Original reply paragraph 1.', { exact: true })).toBeAttached();
+  await editor.fill('Discard this edit');
+  await page.keyboard.press('Escape');
+  await expect(inline).toHaveCount(0);
+  await expect(row).toContainText(prompt);
+  await expect(input).toHaveText('Unsent draft');
+
+  await row.getByText(prompt, { exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Edit message', exact: true }).click();
+  await expect(editor).toBeVisible();
+  await page.getByText('Original reply paragraph 1.', { exact: true }).click();
+  await expect(inline).toHaveCount(0);
+  await expect(input).toHaveText('Unsent draft');
+
+  await edit.click();
+  await inline.getByRole('button', { name: 'Fixture Chat', exact: true }).click();
+  await page.getByText('Fixture Alternate', { exact: true }).click();
+  const thinking = inline.getByRole('button', { name: 'Thinking level', exact: true });
+  await thinking.click();
+  await page.getByRole('button', { name: 'High', exact: true }).click();
+  await expect(page.getByRole('slider', { name: 'Thinking level' })).toHaveAttribute('aria-valuetext', 'High');
+  await thinking.click();
+  await editor.fill('Revised browser message');
+  await expect(save).toHaveAttribute('data-conversation-composer-primary-action', 'send');
+  await expect(save).toHaveText('');
+  await save.click();
+  await expect(page.getByText('Reply to the revision.', { exact: true })).toBeInViewport({ timeout: 30_000 });
+  expect(revisions).toEqual([{ model: 'fixture-alternate', thinking: 'high' }]);
+  await expect(row).toHaveCount(0);
+  await expect(input).toHaveText('Unsent draft');
+});
+
 test('choosing a model in a fresh conversation preserves the draft and sends with that model', async ({ page, product }) => {
   const requests = [];
   const prompt = 'Model selection browser regression';

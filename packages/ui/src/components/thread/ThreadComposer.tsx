@@ -76,7 +76,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   onReferenceSelect?(reference: ComposerReference): void;
   suggestion?: string; suggestionError?: string; onSuggestionDismiss?(): void;
   prepareSendMode?(mode: 'boundary' | 'next_run' | undefined): void;
-  identityKey?: string; messageHistory?: readonly string[]; placement?: 'center' | 'bottom'; queue?: React.ReactNode; onCompact?(): void | Promise<void>; onOpenHistory?(): void;
+  identityKey?: string; messageHistory?: readonly string[]; placement?: 'center' | 'bottom' | 'inline'; queue?: React.ReactNode; onCompact?(): void | Promise<void>; onOpenHistory?(): void;
   models: ThreadModelInfo[]; providerId: string; modelId: string; thinkingLevel: ThreadThinkingLevel;
   onModelChange(provider: string, model: string, thinking: ThreadThinkingLevel): void | Promise<void>;
   modelDisabled: boolean; attachmentDisabled: boolean; imageDisabled: boolean; sendDisabled: boolean; sendTitle?: string;
@@ -105,14 +105,16 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   const reducedMotion = usePrefersReducedMotion();
   const motionId = React.useId();
   const isMobile = useUIStore(state => state.isMobile);
+  const inline = placement === 'inline';
   const compactToolbar = isMobile && !groupDelivery;
-  const isExpandedInput = useUIStore(state => state.isExpandedInput);
+  const isExpandedInput = useUIStore(state => !inline && state.isExpandedInput);
   const goalEnabled = useUIStore(state => state.sessionGoalEnabled);
   const spellCheck = useUIStore(state => state.inputSpellcheckEnabled);
   const shortcuts = useUIStore(state => state.shortcutOverrides);
   const modelPickerOpen = useUIStore(state => state.isModelSelectorOpen);
   const setModelPickerOpen = useUIStore(state => state.setModelSelectorOpen);
   const inputRef = React.useRef<ComposerEditorHandle | null>(null);
+  const inlineFocused = React.useRef(false);
   const frameRef = React.useRef<HTMLDivElement>(null);
   const inputFrameRef = React.useRef<HTMLDivElement>(null);
   const inputContentRef = React.useRef<HTMLDivElement>(null);
@@ -188,6 +190,11 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   React.useLayoutEffect(() => {
     if (identityKey && inputRef.current) return registerUiComposer(identityKey, inputRef.current);
   }, [identityKey]);
+  React.useEffect(() => {
+    if (!inline || pending || inlineFocused.current || !inputRef.current) return;
+    inputRef.current.focus({ preventScroll: true });
+    inlineFocused.current = true;
+  }, [inline, pending]);
   const [autocomplete, setAutocomplete] = React.useState<AutocompleteTrigger | null>(null);
   const returnToEditor = React.useRef(false);
   const [knownAgentNames, setKnownAgentNames] = React.useState<Set<string>>(() => new Set());
@@ -466,10 +473,10 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
       layoutDependency={`${placement}:${attachmentNames.length}`}
       initial={false} transition={COMPOSER_LAYOUT_TRANSITION}
       className={cn(
-      'varin-mobile-composer relative z-40 shrink-0 bg-background', !isMobile && 'bottom-safe-area pb-3',
+      'relative z-40 shrink-0', !inline && 'varin-mobile-composer bg-background', !inline && !isMobile && 'bottom-safe-area pb-3',
       isExpandedInput && 'fixed inset-0 flex items-end bg-transparent',
     )} data-conversation-composer-shell="true">
-      <div className={cn('chat-input-column', isExpandedInput && 'flex h-full flex-col justify-end py-6')}>
+      <div className={cn(!inline && 'chat-input-column', isExpandedInput && 'flex h-full flex-col justify-end py-6')}>
         {queue}
 
         {/* Expansion projects this frame; docking and ordinary height glides keep their existing owners. */}
@@ -552,9 +559,9 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
               acceptFiles(files);
             }}
             onKeyDown={handleEditorKeyDown}
-            editable={!groupDelivery || !sending}
+            editable={!(groupDelivery || inline) || !sending}
             spellCheck={spellCheck}
-            aria-label={placeholder}
+            aria-label={inline ? t('chat.messageEdit.action') : placeholder}
             languageContext={languageContext}
             placeholder={placeholder}
             suggestion={ghostSuggestion}
@@ -703,8 +710,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
                     }}
                     disabled={composerActions.primary === 'stop' ? !onStop || aborting : sendDisabled}
                     className={cn(
-                      'flex h-8 shrink-0 items-center justify-center rounded-full transition-colors',
-                      sendTitle && composerActions.primary === 'send' ? 'gap-1.5 px-3 typography-meta' : 'w-8',
+                      'flex size-8 shrink-0 items-center justify-center rounded-full transition-colors',
                       composerActions.primary === 'stop'
                         ? aborting
                           ? 'cursor-wait bg-primary/70 text-primary-foreground'
@@ -723,7 +729,6 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
                     <SwapIcon swapKey={primaryIcon.name} enter={primaryIcon.name === 'stop' ? 'settle' : 'glide'}>
                       <Icon name={primaryIcon.name} className={cn('size-4', primaryIcon.spin && 'animate-spin')} />
                     </SwapIcon>
-                    {sendTitle && composerActions.primary === 'send' && <span>{sendTitle}</span>}
                   </button>
                 </TooltipTrigger>
                 <TooltipContent side="top">

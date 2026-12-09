@@ -15,6 +15,7 @@ import { computerResultSummary } from './computerToolPresentation';
 import { toolSubject } from './toolSubject';
 import React from 'react';
 import { MessageHandoffContext } from './messageHandoff';
+import { MessageEditTarget } from './MessageEditTarget';
 import { ConversationImage } from '@/components/images/ConversationImage';
 import { InteractiveUiCard } from '@/components/interactive-ui/InteractiveUiCard';
 import type { JsonValue } from '@varin/protocol';
@@ -936,6 +937,8 @@ export const ChatTurnUserMessage: React.FC<{
   const readAttachment = useTimelinePresentation()?.readAttachment;
   const messageId = entry?.id ?? `live-user:${message.timestamp}`;
   const transfer = React.useContext(MessageHandoffContext);
+  const editTarget = React.useContext(MessageEditTarget);
+  const editing = editTarget !== null && entry?.id === editTarget.entryId;
   const submissionKey = message.submissionKey ?? (entry && transfer?.previewEntryId === entry.id ? transfer.previewKey : undefined);
   const handoff = transfer?.handoff;
   const userMessage = React.useRef<HTMLElement>(null);
@@ -955,6 +958,7 @@ export const ChatTurnUserMessage: React.FC<{
   }, [messageText, t]);
   return (
     <article ref={userMessage} id={entry ? `conversation-entry-${entry.id}` : undefined} data-conversation-user-message data-conversation-message-role="user" data-conversation-entry-id={entry?.id} className="group/message conversation-user-message-frame">
+      {editing ? <div ref={editTarget.mount} /> : <>
       <ChatUserImages message={message} messageId={messageId} itemId={entry?.id} />
       {message.contentReferences?.length || message.contentReferenceOccurrences?.length
         ? <ChatUserReferences message={message} messageId={messageId} plain={plain} readAttachment={readAttachment}>{pendingFiles}</ChatUserReferences>
@@ -1037,6 +1041,7 @@ export const ChatTurnUserMessage: React.FC<{
               <TooltipTrigger asChild>
                 <button type="button" onClick={() => onEdit(entry)}
                   className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
+                  data-message-edit-action
                   aria-label={t('chat.messageEdit.action')}>
                   <Icon name="edit" className="size-3.5" />
                 </button>
@@ -1067,6 +1072,7 @@ export const ChatTurnUserMessage: React.FC<{
         </div>
       ) : null}
       <EntryExtras itemId={entry?.id} hideImages />
+      </>}
     </article>
   );
 };

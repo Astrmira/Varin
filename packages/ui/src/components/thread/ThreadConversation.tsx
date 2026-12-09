@@ -19,6 +19,7 @@ import { useOpenThreadContext } from '@/lib/openThreadContext';
 import { toast } from '@/components/ui';
 import { ActiveEditorSuggestion } from '../conversation/ActiveEditorSuggestion';
 import { MessageHandoff, MessageHandoffContext } from '../conversation/messageHandoff';
+import { MessageEditTarget } from '../conversation/MessageEditTarget';
 import { isChatTimelineTailVisible } from '../conversation/chatTimelineScrollState';
 import { useTimelineViewStore } from '../conversation/timelineViewStore';
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
@@ -82,6 +83,7 @@ import { createModelConnectionsHttpAPI, decodeManagedTerminalRef, defaultConvers
 import type { ExternalAgentCapabilities, ThreadIdentity, ThreadInboxRejection, ThreadModel, ThreadModelInfo, ThreadThinkingLevel, ThreadSnapshot, ThreadsAPI, ThreadPreparedSource } from '@varin/application-client';
 import { Button } from '@/components/ui/button';
 import { ThreadComposer } from './ThreadComposer';
+import { InlineMessageEditor } from './InlineMessageEditor';
 import { useThreadNextStep } from './useThreadNextStep';
 import { useBoundHarnessOptions } from './useBoundHarnessOptions';
 import { externalAttachmentSupported } from './externalAttachments';
@@ -146,6 +148,10 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   React.useLayoutEffect(() => { handoff.select(String(host), draftKey, !readOnly, reducedMotion); }, [handoff, host, draftKey, readOnly, reducedMotion]);
   React.useLayoutEffect(() => () => { if (!messageHandoff) handoff.dispose(); }, [handoff, messageHandoff]);
   const draft = useThreadDraftStore(state => state.drafts[draftKey] ?? EMPTY_THREAD_DRAFT);
+  const messageEdit = readOnly ? undefined : draft.messageEdit;
+  const editedEntryId = messageEdit?.request.entryId;
+  const [inlineEditorTarget, setInlineEditorTarget] = React.useState<HTMLDivElement | null>(null);
+  const editTarget = React.useMemo(() => editedEntryId ? { entryId: editedEntryId, mount: setInlineEditorTarget } : null, [editedEntryId]);
   const setText = React.useCallback((value: React.SetStateAction<string>) => useThreadDraftStore.getState().patch(draftKey, current => ({ text: typeof value === 'function' ? value(current.text) : value })), [draftKey]);
   const setImages = React.useCallback((value: React.SetStateAction<ImageAttachment[]>) => useThreadDraftStore.getState().patch(draftKey, current => ({ images: typeof value === 'function' ? value(current.images) : value })), [draftKey]);
   const setMaterials = React.useCallback((value: React.SetStateAction<ThreadMaterialAttachment[]>) => useThreadDraftStore.getState().patch(draftKey, current => ({ materials: typeof value === 'function' ? value(current.materials) : value })), [draftKey]);
@@ -158,12 +164,12 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const workspacePath = draft.workspacePath;
   const preparedSource = draft.preparedSource;
   React.useSyncExternalStore(subscribeEditorContextAttachments, getEditorContextAttachmentsRevision, () => 0);
-  const editorContext = listEditorContextAttachments(sessionHost, draftKey);
+  const editorContext = messageEdit ? [] : listEditorContextAttachments(sessionHost, draftKey);
   const inlineBuckets = useInlineCommentDraftStore(state => state.drafts);
-  const inlineContext = React.useMemo(() => Object.entries(inlineBuckets).flatMap(([key, drafts]) => {
+  const inlineContext = React.useMemo(() => editedEntryId ? [] : Object.entries(inlineBuckets).flatMap(([key, drafts]) => {
     const captured = drafts.filter(item => item.sessionKey === draftKey);
     return captured.length ? [{ key, drafts: captured }] : [];
-  }), [inlineBuckets, draftKey]);
+  }), [inlineBuckets, draftKey, editedEntryId]);
   const inlineDrafts = inlineContext.flatMap(bucket => bucket.drafts);
   const pendingInput = React.useMemo(() => ({
     get current() { return useThreadDraftStore.getState().drafts[draftKey]?.pendingInput; },
@@ -461,7 +467,6 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     await projection.current?.refresh();
   } });
   const pending = actionPending || recovery.blocked || draft.firstSend?.status === 'sending';
-  const messageEdit = draft.messageEdit;
   const canEditMessage = !readOnly && !active && !pending && !messageEdit && !history.connecting && snapshot &&
     !draft.pendingInput && (!delegated || harness) && !harness?.terminalOpen && !snapshot.inputs.some(input => input.state === 'queued') &&
     (harness?.harness !== 'acp' || harnessCapabilities?.historyFork === true);
@@ -480,8 +485,15 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       return { ...restoreDraftReferences({ ...original, identity }), files: [], materials: [], directoryImports: undefined,
         messageEdit: { previous, request: { ...identity, key: crypto.randomUUID(), entryId, expectedHeadId: original.expectedHeadId } } };
     });
-    messageInput.current?.focus();
   });
+  const cancelMessageEdit = React.useCallback(() => {
+    const store = useThreadDraftStore.getState();
+    const current = store.drafts[draftKey];
+    if (pendingAction.current || current?.pendingInput || !current?.messageEdit) return false;
+    store.patch(draftKey, { ...current.messageEdit.previous, messageEdit: undefined });
+    setError(undefined);
+    return true;
+  }, [draftKey]);
   const recoveryAttention = recovery.unavailable || (recovery.savedPending ? t('chat.recovery.attention') : undefined);
   const suggestionRunId = (harness && history.items.find(item => item.id === branch?.head)?.run_id) || run?.id;
   const nextStep = useThreadNextStep(api, identity, { owner: `${host}:${draftKey}`, runId: suggestionRunId, headId: branch?.head,
@@ -724,6 +736,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     {run?.state === 'cancelled' && <p role="status" aria-label="Run cancelled" className="mx-auto w-full max-w-3xl px-4 py-2 text-sm text-muted-foreground">{t('harness.threads.state.cancelled')}</p>}
     <div className={cn('relative flex min-h-0 flex-1', empty && 'hidden')}>
     {snapshot && loadError && <p role="alert" className="mx-auto w-full max-w-3xl break-words px-4 py-2 text-sm text-destructive">{loadError}</p>}
+    <MessageEditTarget.Provider value={editTarget}>
     <ConversationSurface owner={sceneOwner} identity={draftKey} ready={Boolean(history.ready || snapshot || submissionPreview.message || loadError)} loadingLabel={[loadingTitle, t('common.loading')].filter(Boolean).join(' · ')}>
     {loadError && !snapshot ? <div role="alert" className="mx-auto flex h-full max-w-3xl flex-col items-center justify-center gap-3 px-6 py-8 text-sm">
       <p className="break-words text-destructive">{loadError}</p>
@@ -776,6 +789,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         onCancel={operationId => void act(() => api.cancelOperation(operationId))} />}
 </>} />}
     </ConversationSurface>
+    </MessageEditTarget.Provider>
     {readOnly && error && <p role="alert" className="px-4 text-sm text-destructive">{error}</p>}
     </div>
     {empty && <div className="min-h-6 flex-1" />}
@@ -799,7 +813,9 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         return saved;
       }} onCancel={input => act(() => api.cancelInput(input.id, input.revision), true)}
       onSendNow={(!harness || harnessCapabilities?.steering) && active && run ? input => act(() => api.sendInputNow(input.id, input.revision, run.id)) : undefined} />}</div>
-    {workflows.directed ?? <form className="space-y-2" onSubmit={event => {
+    <InlineMessageEditor target={inlineEditorTarget} editing={Boolean(messageEdit)}
+      detached={messageEdit?.appliedHead !== undefined && !visibleHistory.some(item => item.id === editedEntryId)} cancel={cancelMessageEdit}>
+    {(!messageEdit && workflows.directed) || <form className="space-y-2" onSubmit={event => {
       event.preventDefault();
       const requestedMode = submitMode.current ?? inputMode;
       submitMode.current = undefined;
@@ -926,13 +942,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           ? { outgoingMessage: undefined } : {});
       }));
     }}>
-      {messageEdit && <div className="chat-input-column flex items-center justify-between gap-3 px-2 py-1 typography-meta text-muted-foreground">
-        <span>{t(messageEdit.appliedHead === undefined ? 'chat.messageEdit.description' : 'chat.messageEdit.retryDescription')}</span>
-        <Button variant="outline" size="sm" type="button" disabled={pending || Boolean(draft.pendingInput)}
-          onClick={() => useThreadDraftStore.getState().patch(draftKey, { ...messageEdit.previous, messageEdit: undefined })}>
-          {t(messageEdit.appliedHead === undefined ? 'settings.common.actions.cancel' : 'chat.messageEdit.finish')}
-        </Button>
-      </div>}
+      {messageEdit?.appliedHead !== undefined && <p role="status" className="px-1 typography-meta text-muted-foreground">{t('chat.messageEdit.retryDescription')}</p>}
       {sourceCannotBeApplied && <p role="status" className="text-sm text-muted-foreground">The prepared workspace needs a new run. Keep the current workspace to queue this message, or wait for this run to finish.</p>}
       {pause && <p role="status" aria-label="Policy pause" className="text-sm text-muted-foreground">Paused: {pause.reason || 'Waiting for your explicit resume.'} Messages can be queued while paused.</p>}
       {policy?.preparation && <p role="status" aria-label="Strategy preparation" className="text-sm text-muted-foreground">{policy.preparation.status === 'preparing' ? 'The Host is preparing a strategy candidate.' : `The Host could not prepare the strategy candidate: ${policy.preparation.code ?? 'preparation failed'}`}</p>}
@@ -976,7 +986,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       {harness?.terminalOpen && <Button type="button" variant="outline" disabled={pending} onClick={() => void act(() => openHarnessTerminal('resume'))}>{t('external.terminal.active')}</Button>}
       <ThreadComposer onReferenceSelect={reference => selectComposerFile(draftKey, reference)} attachmentCandidates={[...(draft.files ?? []).map(file => ({ id: file.id, name: file.filename, fileId: file.id })), ...composerHistoryAttachments(visibleHistory).map(attachment => ({ id: attachment.ref, name: attachment.filename, attachment }))]} referenceScope={referenceScope} commandActions={{ ...composerCommands, ...workflows.actions,
         ...(harnessTerminal ? { 'terminal-resume': { run: () => openHarnessTerminal('resume') },
-          'terminal-copy': { run: () => openHarnessTerminal('copy') } } : {}) }} onOpenHistory={() => openConversationTree(surface)} identityKey={draftKey} placement={empty ? 'center' : 'bottom'}
+          'terminal-copy': { run: () => openHarnessTerminal('copy') } } : {}) }} onOpenHistory={() => openConversationTree(surface)} identityKey={draftKey} placement={messageEdit ? 'inline' : empty ? 'center' : 'bottom'}
         backendIdentity={harness ? JSON.stringify([host, identity.threadId, harness.configurationId]) : undefined}
         backendCommands={harnessCapabilities?.commands}
         executor={harness && harnessChoice ? { kind: 'harness', options: { capabilities: harnessCapabilities, source: harnessOptions.source, loadError: harnessOptions.error, choice: harnessChoice, disabled: pending,
@@ -1018,7 +1028,10 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         onWorkspace={harness || botSurface || botSession ? undefined : () => showOverview('sources')} workspaceLabel={harness?.cwd ?? (draft.sourceDisabled || confirmedWorkspaceSource === null && !preparedSource ? t('thread.composer.chatOnly') : workLocation.label)}
         workspacePath={localWorkspacePath}
         skills={harness ? [] : snapshot?.context.checkpoint?.resources?.snapshot.skills.map(skill => skill.name) ?? []}>
-        <div className="space-y-2 px-3 empty:hidden">{!botSurface && emptyWorkspacePath && <ActiveEditorSuggestion threadKey={draftKey} />}      <EditorContextAttachmentChips threadKey={draftKey} /><DraftContentReferences draftKey={draftKey} locked={pending || Boolean(draft.firstSend || draft.pendingInput)} />
+        <div className="space-y-2 px-3 empty:hidden">{!messageEdit && <>
+          {!botSurface && emptyWorkspacePath && <ActiveEditorSuggestion threadKey={draftKey} />}
+          <EditorContextAttachmentChips threadKey={draftKey} />
+        </>}<DraftContentReferences draftKey={draftKey} locked={pending || Boolean(draft.firstSend || draft.pendingInput)} />
       {inlineContext.length > 0 && <div className="flex flex-wrap gap-1" aria-label="Attached context">
         {inlineContext.flatMap(bucket => bucket.drafts.map(item => <Button key={item.id} type="button" size="sm" variant="outline"
           title={item.text || item.fileLabel} onClick={() => useInlineCommentDraftStore.getState().acknowledgeDrafts(bucket.key, [item])}>
@@ -1040,6 +1053,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         {run && run.state !== 'failed' && launch?.startable && launch.requires_rebind && launch.preparation_failure && !pause && <Button type="button" variant="ghost" disabled={pending} onClick={() => void act(() => api.retryPreparation(run.id))}>{t('chat.run.retryPreparation')}</Button>}
       </div>
     </form>}
+    </InlineMessageEditor>
     {!harness && !botSurface && <Departure present={empty} animated={sendDeparts} exit="sink" stagger=".varin-draft-starters > *" className="conversation-starters"><DraftPresetChips cwd={workspacePath ?? initialWorkspacePath} sessionId={identity.threadId} className="varin-draft-starters"
       onSubmit={starter => {
         if (starter.ref.type === 'command' && starter.ref.name === 'craft-goal') { useThreadDraftStore.getState().patch(draftKey, { goalArmed: true }); messageInput.current?.focus(); return; }
