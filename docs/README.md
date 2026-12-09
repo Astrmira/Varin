@@ -36,4 +36,4 @@ Module-level invariants and code entrypoints live next to their code:
 - **Client & UI**: [application-client](../packages/application-client/README.md), [protocol](../packages/protocol/README.md), [ui](../packages/ui/DOCUMENTATION.md), [electron](../packages/electron/README.md), [mobile](../packages/mobile/README.md)
 - **Extensions**: [extension-contract](../packages/extension-contract/README.md), [extension-host](../packages/extension-host/README.md), [extension-sdk](../packages/extension-sdk/README.md)
 
-Code, schemas, tests and package scripts are the executable truth; historical designs and migration logs remain in Git.
+Code, schemas and package scripts are the executable truth; historical designs and migration logs remain in Git.
