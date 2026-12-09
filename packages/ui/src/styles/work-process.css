@@ -137,7 +137,8 @@
   font-weight: 400;
 }
 .work-summary-review { min-height: 28px; padding-inline: 9px; white-space: nowrap; }
-.work-summary-list { margin: 0; padding: 3px 0; list-style: none; }
+.work-summary-files { padding-block: 3px; }
+.work-summary-list { margin: 0; padding: 0; list-style: none; }
 .work-summary-row, .work-summary-more {
   display: flex;
   align-items: center;

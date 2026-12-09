@@ -5,7 +5,8 @@ History loads as the user approaches older messages. [Composer](../chat/composer
 
 The work rail groups ordinary tool steps between messages. Running work opens by default and completed
 work folds. File changes use a live diff while writing. The summary after the reply shows the total,
-the first three edited files, and controls to expand the list or inspect the recorded diffs. Dispatch cards
+the first three edited files, and controls to expand the list or inspect the recorded diffs. The extra
+rows expand beneath the initial files while the timeline keeps the summary in place. Dispatch cards
 show the dispatcher's avatar and each assigned Agent's avatar. Questions, permissions, deliveries,
 reminders and interactive works remain available as cards.
 

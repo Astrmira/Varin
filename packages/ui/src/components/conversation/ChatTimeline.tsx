@@ -781,11 +781,16 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
       if (modeRef.current === 'following-end') scheduleFollowEnd();
       else if (!pinnedDisclosure.current) readingAnchor.current?.capture();
     };
+    const pinDisclosure = (disclosure: Element) => {
+      const anchorId = disclosure.getAttribute('data-scroll-anchor');
+      const anchor = anchorId ? node.ownerDocument.getElementById(anchorId) : null;
+      readingAnchor.current?.pin(anchor ?? disclosure);
+    };
     const pointer = (event: PointerEvent) => {
       if (event.button !== 0 || !ownsScrollTarget(node, event.target)) return;
       const disclosure = event.target instanceof Element ? event.target.closest('button[aria-expanded], summary') : null;
       pinnedDisclosure.current = !!disclosure;
-      if (disclosure) readingAnchor.current?.pin(disclosure);
+      if (disclosure) pinDisclosure(disclosure);
       else readingAnchor.current?.capture();
     };
     const disclosureClick = (event: MouseEvent) => {
@@ -801,7 +806,7 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
       takeManualOwnership();
       manualIntent.current.direction = 0;
       pinnedDisclosure.current = true;
-      readingAnchor.current?.pin(disclosure);
+      pinDisclosure(disclosure);
     };
     const selection = () => {
       const selected = node.ownerDocument.getSelection?.();
