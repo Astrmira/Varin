@@ -31,7 +31,7 @@ vi.mock('@legendapp/list/react', () => ({ LegendList: React.forwardRef((props: V
   React.useImperativeHandle(ref, () => ({
     getScrollableNode: () => node.current,
     getState: () => ({ data: props.data, scroll: viewport.top, scrollLength: viewport.height,
-      contentLength: viewport.content, positionAtIndex: (index: number) => index * 100, sizeAtIndex: () => 100 }),
+      contentLength: viewport.content, positionAtIndex: (index: number) => index * 100, sizeAtIndex: () => 100, elementAtIndex: () => undefined }),
     scrollToOffset: async ({ offset }: { offset: number }) => { viewport.top = offset; viewport.writes.push(offset); },
     scrollToIndex: async () => {}, scrollToEnd: async () => {},
   }), [props.data]);
@@ -92,7 +92,7 @@ beforeEach(() => {
   viewport.props = null; viewport.initial = []; viewport.writes = [];
   viewport.height = 600; viewport.content = 2000; viewport.top = 1500; viewport.nodes = null;
   useTimelineViewStore.setState({ views: {} });
-  useUIStore.setState({ chatRenderMode: 'live', promptNavigatorEnabled: false, motionPreference: 'full' });
+  useUIStore.setState({ chatRenderMode: 'live', promptNavigatorEnabled: false, motionPreference: 'full', stickyUserHeader: false });
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount);
 });
 afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -119,6 +119,29 @@ const showEnd = async (liveAssistant?: ReturnType<typeof assistant>) => {
   await act(async () => root.render(<ChatTimeline sessionId="end-fixture" cwd="/workspace"
     entries={[]} leafId="head" toolExecutions={{}} liveAssistant={liveAssistant} />));
 };
+
+it('shows only the previous user message text at the top, leaving its image in the normal timeline', async () => {
+  const prompt = 'Inspect this screenshot';
+  const user: ChatSessionEntry = { id: 'prompt', parentId: null, timestamp: '', runId: 'run', type: 'message',
+    message: { role: 'user', timestamp: 0, content: [{ type: 'text', text: `${prompt}[Image 1]` }, { type: 'image', mimeType: 'image/png', data: 'AQID' }],
+      contentReferenceOccurrences: [{ kind: 'image', reference: 1, start: prompt.length, end: prompt.length + '[Image 1]'.length }] } };
+  const reply: ChatSessionEntry = { id: 'reply', parentId: user.id, timestamp: '', runId: 'run', type: 'message',
+    message: assistant('reply', [{ type: 'text', text: 'Reply' }], {}) };
+  useUIStore.setState({ stickyUserHeader: true });
+  await act(async () => root.render(<ChatTimeline sessionId="sticky-prompt" cwd="/workspace" entries={[user, reply]} leafId={reply.id} toolExecutions={{}} />));
+  const props = viewport.props!;
+  const data = props.data!;
+  const userIndex = data.findIndex(item => item.kind === 'user');
+  const setFirstVisible = (index: number) => act(() => props.onFirstVisibleItemChanged?.({ index, item: data[index]!, key: data[index]!.id }));
+  const header = () => mount.querySelector('[data-conversation-sticky-prompt]');
+  expect(userIndex).toBeGreaterThanOrEqual(0);
+  expect(props.stickyHeaderIndices).toBeUndefined();
+  setFirstVisible(userIndex + 1);
+  expect(header()?.textContent).toBe(prompt);
+  expect(header()?.querySelector('img, button')).toBeNull();
+  setFirstVisible(userIndex);
+  expect(header()).toBeNull();
+});
 
 it('corrects an overshot entry before following and places static layout changes without a spring', async () => {
   await showEnd(assistant('answer', [{ type: 'text', text: 'Saved answer' }], {}, false));

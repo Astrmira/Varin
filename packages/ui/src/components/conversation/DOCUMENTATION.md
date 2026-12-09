@@ -12,5 +12,9 @@ The context menu provides actions for the selected text, message, link, image or
 retain their source conversation and item. External session copies use a checkpoint when supported
 by the Agent. Hover, focus and touch provide access to actions. Motion respects the user's preference.
 
+User images appear as thumbnails above the message bubble. Open a thumbnail to see the original, or
+use its context menu to quote, download or save it to the project. When sticky user messages are
+enabled, the top of the timeline shows a single line of message text.
+
 [WorkProcessParts.tsx](WorkProcessParts.tsx) supplies shared work presentation; tool renderers provide
 their details. The timeline retains scroll position when history or expanded content changes.

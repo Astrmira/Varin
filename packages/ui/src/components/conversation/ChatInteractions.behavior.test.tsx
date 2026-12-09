@@ -14,6 +14,11 @@ import { renderMarkdownSync } from '@/components/chat/markdown/markdownCore';
 import { bindRenderedMarkdownSource } from '@/components/chat/markdown/sourceBlocks';
 import { ChatToolQuoteGroup } from './ChatToolQuotes';
 import { threadComposerKey, threadHostKey } from '@/stores/useThreadStore';
+import { ThreadMedia } from '@/components/thread/ThreadMedia';
+import { ThreadAttachments } from '@/components/thread/ThreadAttachments';
+import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
+import type { RuntimeAPIs, ThreadsAPI } from '@varin/application-client';
+import type { StoredMedia } from '@varin/protocol';
 
 vi.mock('@/lib/i18n', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/i18n')>(), useI18n: () => ({ t: (key: string) => key }),
@@ -79,6 +84,43 @@ it('opens the image actions from a read-only thumbnail button', async () => {
   expect(menu.textContent).not.toContain('chat.context.quoteImage');
   await act(async () => [...menu.querySelectorAll('button')].find(button => button.textContent === 'chat.context.openImage')!.click());
   expect(openImage).toHaveBeenCalledOnce();
+});
+
+it.each(['media', 'file'])('keeps %s image actions in the thumbnail menu and downloads the original bytes', async kind => {
+  const identity = { runtime: 'agent' as const, threadId: 'thread', branchId: 'branch' };
+  const original = new Blob(['original'], { type: 'image/png' });
+  const preview = new Blob(['preview'], { type: 'image/webp' });
+  const mediaContent = vi.fn<NonNullable<ThreadsAPI['mediaContent']>>(async input => input.representation === 'original' ? original : preview);
+  const read = vi.fn<ThreadsAPI['attachments']['read']>(async () => original);
+  const api = { mediaRead: vi.fn(), mediaContent, attachments: { read, preview: async () => preview } } as unknown as ThreadsAPI;
+  const media: StoredMedia = { media_type: 'image/png', source: { kind: 'operation', operation_id: 'capture' }, content_ref: { content_object: 'sha256-original' } };
+  const attachment = { ref: 'attachment:original', filename: 'screenshot.png', mimeType: 'image/png', byteLength: original.size };
+  const presentation = { identity, api, head: user.id, toolExecutions: {} } as ConversationPresentation;
+  await act(async () => root.render(<RuntimeAPIContext.Provider value={{ workspace: {} } as RuntimeAPIs}>
+    <ConversationContext.Provider value={presentation}>
+      <ChatContextMenu sessionId="thumbnail" entries={entries} projection={projection} onRevealEntry={() => {}}>
+        <article data-conversation-entry-id={user.id}>
+          {kind === 'media' ? <ThreadMedia api={api} identity={identity} holder={{ kind: 'history', itemId: user.id }} media={media} partIndex={1} userImage />
+            : <ThreadAttachments api={api} identity={identity} attachments={[attachment]} userImages />}
+        </article>
+      </ChatContextMenu>
+    </ConversationContext.Provider>
+  </RuntimeAPIContext.Provider>));
+  const tile = container.querySelector('[data-chat-user-image]')!;
+  expect(tile.querySelector('.chat-user-image-preview')).not.toBeNull();
+  expect(tile.textContent).not.toContain('chat.media.saveToProject');
+  const saveBlob = vi.spyOn(URL, 'createObjectURL');
+  await act(async () => tile.querySelector('button')!.dispatchEvent(new window.Event('contextmenu', { bubbles: true, cancelable: true })));
+  const menu = container.querySelector('[role="menu"]')!;
+  expect(menu.textContent).toContain('chat.context.quoteImage');
+  expect(menu.textContent).toContain('chat.media.saveToProject');
+  const download = [...menu.querySelectorAll('button')].find(button => button.textContent === 'chat.media.download')!;
+  await act(async () => download.click());
+  if (kind === 'media') expect(mediaContent).toHaveBeenLastCalledWith(expect.objectContaining({ holder: { kind: 'history', itemId: user.id }, partIndex: 1, representation: 'original' }), expect.any(AbortSignal));
+  else expect(read).toHaveBeenCalledWith(identity, { ref: attachment.ref }, expect.any(AbortSignal));
+  const downloaded = saveBlob.mock.lastCall?.[0];
+  expect(downloaded).toBeInstanceOf(Blob);
+  expect(await (downloaded as Blob).text()).toBe('original');
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); resetEditorContextAttachments(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 

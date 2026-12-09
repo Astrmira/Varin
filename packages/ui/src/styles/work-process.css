@@ -108,6 +108,20 @@
 .work-summary-list { display: grid; gap: 2px; padding: 0 7px 6px; }
 .work-image-grid .tool-viewed-image-media { width: 9.5rem; min-height: 0; }
 .work-image-grid .tool-viewed-image-media > button { width: 100%; min-height: 0; height: 5.5rem; }
+.chat-user-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-block-end: 8px; }
+.chat-user-image { width: clamp(4.25rem, 16vw, 5rem); max-width: 100%; }
+.chat-user-image-preview {
+  position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1;
+  overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--background);
+  color: var(--muted-foreground); cursor: zoom-in;
+}
+.chat-user-image-preview:hover { border-color: var(--muted-foreground); }
+.chat-user-image-preview:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.chat-user-image-preview > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.chat-user-image-number {
+  position: absolute; inset-inline-start: 4px; inset-block-end: 4px; border-radius: 4px;
+  padding-inline: 5px; background: var(--background); color: var(--muted-foreground); font-size: var(--text-micro); font-variant-numeric: tabular-nums;
+}
 .work-quote-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 6px; }
 .work-quote-chip { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--muted-foreground); padding: 2px 6px; text-align: start; font-size: var(--text-micro); }
 .work-quote-chip:hover { background: var(--interactive-hover); color: var(--foreground); }

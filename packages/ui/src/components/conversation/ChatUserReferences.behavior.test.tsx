@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import type { ContentReference, ThreadHistoryItem, ThreadsAPI } from '@varin/application-client';
-import { ChatUserReferences } from './ChatUserReferences';
+import { ChatUserImages, ChatUserReferences } from './ChatUserReferences';
 import { HistoryPresentation } from './historyPresentation';
 import { ContentReferencePreview } from './ContentReferencePreview';
 import { ReferenceNavigationContext, type ReferenceNavigation } from './ReferenceNavigation';
@@ -19,7 +19,7 @@ vi.mock('@/lib/images/annotations', async original => ({ ...await original<typeo
 
 vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: keyof typeof dict, params?: Record<string, unknown>) =>
   (dict[key] ?? key).replace(/\{(\w+)\}/g, (_match, name: string) => String(params?.[name] ?? name)) }) }));
-vi.mock('./ChatContextMenu', () => ({ ChatTextSource: ({ children }: React.PropsWithChildren) => children }));
+vi.mock('./ChatContextMenu', () => ({ ChatTextSource: ({ children }: React.PropsWithChildren) => children, ChatMoreButton: () => null }));
 vi.mock('./ChatCollapsibleUserContent', () => ({ ChatCollapsibleUserContent: ({ children }: React.PropsWithChildren) => children }));
 vi.mock('@/components/ui/dialog', () => ({
   Dialog: ({ children, open }: React.PropsWithChildren<{ open: boolean }>) => open ? <section role="dialog">{children}</section> : null,
@@ -172,10 +172,10 @@ it('shows only frozen flattened pixels while an optimistic annotated image is pr
   let finish!: (value: { data: string; mimeType: string }) => void;
   vi.mocked(flattenAnnotations).mockReturnValue(new Promise(resolve => { finish = resolve; }));
   const message: ChatUserMessage = { role: 'user', timestamp: 1, content: [{ type: 'image', data: annotation.source.data, mimeType: 'image/png', reference: 2, annotation }] };
-  await act(async () => root.render(<ChatUserReferences message={message} messageId="pending-image" plain />));
+  await act(async () => root.render(<ChatUserImages message={message} messageId="pending-image" />));
   expect(container.querySelector('img')).toBeNull();
   await act(async () => finish({ data: 'ZWRpdGVk', mimeType: 'image/png' }));
   expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,ZWRpdGVk');
-  await act(async () => root.render(<ChatUserReferences message={{ ...message }} messageId="pending-image" plain />));
+  await act(async () => root.render(<ChatUserImages message={{ ...message }} messageId="pending-image" />));
   expect(flattenAnnotations).toHaveBeenCalledExactlyOnceWith(annotation);
 });

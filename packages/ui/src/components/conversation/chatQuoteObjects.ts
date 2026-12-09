@@ -1,5 +1,5 @@
 import React from 'react';
-import { getRuntimeKey, readThreadMedia, type ContentReference, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
+import { getRuntimeKey, readThreadMedia, readThreadMediaBlob, type ContentReference, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
 import type { Attachment, OutputMediaHolder, StoredMedia } from '@varin/protocol';
 import { fileToImageAttachment } from '@/components/chat/composer/imageAttachments';
 import type { ChatToolCall, ChatToolExecutionState, ChatToolResultMessage } from './types';
@@ -49,6 +49,16 @@ export function captureMediaReference(identity: ThreadIdentity, holder: OutputMe
   quoteResources.set(reference, [{ kind: 'media', holder: structuredClone(holder), media: structuredClone(media), partIndex }]);
   resourceOnly.add(reference);
   return reference;
+}
+
+export function readChatImageReference(identity: ThreadIdentity, reference: ContentReference, api: ThreadsAPI, signal: AbortSignal): Promise<Blob> | undefined {
+  const attachment = attachmentImages.get(reference);
+  if (attachment && api.attachments) return api.attachments.read(identity, { ref: attachment.ref }, signal);
+  const resource = resourceOnly.has(reference) ? quoteResources.get(reference)?.[0] : undefined;
+  if (resource?.kind === 'media' && resource.media.media_type.startsWith('image/')) {
+    const { holder, partIndex, media } = resource;
+    return readThreadMediaBlob(api, { ...identity, holder, partIndex }, media, signal);
+  }
 }
 /** All resources are typed original output parts. JSON paths never confer access. */
 export async function addChatObjectReference(identity: ThreadIdentity, reference: ContentReference, api: Pick<ThreadsAPI, 'attachments'> & Partial<Pick<ThreadsAPI, 'mediaRead' | 'mediaContent'>>) {

@@ -11,6 +11,7 @@ import { useI18n } from '@/lib/i18n';
 import { attachmentSize, updateDraftFileAnnotation } from '@/lib/agent-runtime/fileAttachments';
 import type { DraftFileAttachment } from '@/stores/useThreadDraftStore';
 import { WorkAction, WorkButton } from '@/components/conversation/WorkProcessParts';
+import { ChatMoreButton } from '@/components/conversation/ChatContextMenu';
 
 type Reader = { api: Pick<ThreadsAPI, 'attachments'>; identity: ThreadIdentity };
 type AttachmentReaders = {
@@ -19,12 +20,12 @@ type AttachmentReaders = {
 };
 type ExternalQuote = { source: Extract<ContentReference['source'], { kind: 'external' }>; quote?(reference: ContentReference): Promise<void> };
 /** Fixed typed objects only: names, Markdown paths and arbitrary tool JSON never become file grants. */
-export function ThreadAttachments({ attachments, api, identity, read, readPreview, external }: Partial<Reader> & AttachmentReaders & { attachments?: readonly Attachment[]; external?: ExternalQuote }) {
+export function ThreadAttachments({ attachments, api, identity, read, readPreview, external, userImages = false }: Partial<Reader> & AttachmentReaders & { attachments?: readonly Attachment[]; external?: ExternalQuote; userImages?: boolean }) {
   const { t } = useI18n();
   if (!attachments?.length) return null;
-  return <div role="group" className="work-file-grid" aria-label={t('chat.attachments.files')}>
+  return <div role="group" className={userImages ? 'contents' : 'work-file-grid'} aria-label={t('chat.attachments.files')}>
     {attachments.map((attachment, index) => <AttachmentCard key={JSON.stringify([getRuntimeEndpointGeneration(), identity, attachment.ref, index])}
-      attachment={attachment} api={api} identity={identity} read={read} readPreview={readPreview} external={external} />)}
+      attachment={attachment} api={api} identity={identity} read={read} readPreview={readPreview} external={external} userImage={userImages} />)}
   </div>;
 }
 
@@ -49,7 +50,7 @@ export function ThreadFileDrafts({ files = [], locked, onRemove, draftKey, onRef
   </div> : null;
 }
 
-function AttachmentCard({ attachment, data, api, identity, read, readPreview, draft, external }: { attachment: Attachment; data?: Blob; draft?: boolean; external?: ExternalQuote } & Partial<Reader> & AttachmentReaders) {
+function AttachmentCard({ attachment, data, api, identity, read, readPreview, draft, external, userImage }: { attachment: Attachment; data?: Blob; draft?: boolean; external?: ExternalQuote; userImage?: boolean } & Partial<Reader> & AttachmentReaders) {
   const { t } = useI18n();
   const localId=React.useId();
   const host = getRuntimeEndpointGeneration();
@@ -137,11 +138,25 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [data, host, image]);
+  const photo = imagePreview ?? url;
+  const imageViewer = open && url && image && <ConversationImageViewer src={url} identity={identity} sourceId={attachment.ref || localId}
+    sourceReference={identity ? captureReference().source : undefined} label={attachment.filename} onClose={() => setOpen(false)} />;
+  if (image && userImage) return <div ref={node => { card.current = node; quoteTarget(node); }} data-chat-quote-object={hasTarget ? true : undefined}
+    data-attachment-ref={attachment.ref} data-chat-image data-chat-user-image data-chat-image-filename={attachment.filename} className="chat-user-image work-image">
+    <button type="button" data-chat-image-open className="chat-user-image-preview" disabled={busy}
+      aria-label={t('chat.attachments.preview', { name: attachment.filename })} title={error ?? attachment.filename}
+      onClick={() => { setOpen(true); void load(); }}>
+      {photo ? <img src={photo} alt={attachment.filename} decoding="async" /> : <Icon name={busy ? 'loader-4' : 'file-image'} className={busy ? 'size-5 motion-safe:animate-spin' : 'size-5'} />}
+    </button>
+    <div className="work-hover-actions"><ChatMoreButton /></div>
+    {error && <span role="alert" className="sr-only">{error}</span>}
+    {imageViewer}
+  </div>;
   return <div ref={node => { card.current = node; quoteTarget(node); }} data-chat-quote-object={hasTarget ? true : undefined} role="group" aria-label={attachment.filename} aria-busy={busy}
     className={draft ? 'min-w-0 max-w-full typography-meta' : 'work-file-tile typography-meta'} data-attachment-ref={attachment.ref || undefined}>
     <button type="button" title={attachment.filename} aria-label={t('chat.attachments.preview', { name: attachment.filename })}
       className="work-file-open flex max-w-full items-center gap-2 text-left" onClick={() => { setOpen(true); void load(); }}>
-      {image && (imagePreview || url) ? <img src={imagePreview ?? url} alt={attachment.filename} className="size-12 rounded object-cover" /> : <Icon name={image ? 'file-image' : pdf ? 'file-pdf' : 'file'} className="size-5 shrink-0" />}
+      {image && photo ? <img src={photo} alt={attachment.filename} className="size-12 rounded object-cover" /> : <Icon name={image ? 'file-image' : pdf ? 'file-pdf' : 'file'} className="size-5 shrink-0" />}
       <span className="min-w-0"><span className="block max-w-64 break-words" title={attachment.filename}>{attachment.filename}</span>
         <span className="block typography-micro text-muted-foreground">{attachment.filename.includes('.') && `${attachment.filename.split('.').at(-1)!.toUpperCase()} · `}{attachmentSize(attachment.byteLength)}</span></span>
     </button>
@@ -152,7 +167,7 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
     </div>}
     {busy && <p role="status">{t('chat.media.loading')}</p>}
     {error && <p role="alert" className="break-words text-destructive">{error}</p>}
-    {open && url && image ? <ConversationImageViewer src={url} identity={identity} sourceId={attachment.ref || localId} sourceReference={identity ? captureReference().source : undefined} label={attachment.filename} onClose={()=>setOpen(false)}/> : <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-w-[90vw]" aria-describedby={undefined}><DialogTitle className="break-words">{attachment.filename}</DialogTitle>
+    {imageViewer || <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-w-[90vw]" aria-describedby={undefined}><DialogTitle className="break-words">{attachment.filename}</DialogTitle>
       {url && image ? <img src={url} alt={attachment.filename} className="max-h-[70vh] max-w-full object-contain" />
         : url && pdf ? <iframe sandbox="" src={url} title={attachment.filename} className="h-[65vh] w-full" />
           : preview !== undefined ? <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap break-words text-sm">{preview}</pre>

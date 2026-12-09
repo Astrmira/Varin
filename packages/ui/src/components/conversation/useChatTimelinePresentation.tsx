@@ -97,7 +97,7 @@ export function useChatTimelinePresentation(props: ChatTimelineProps, isMobile: 
     showThinking, blockAliases, props.toolExecutions, isActivityExpanded, activityTransitions, activityRevision]);
   blocksRef.current = blocks;
   const lastFooterId = React.useMemo(() => blocks.items.filter(item => item.kind === 'footer').at(-1)?.id, [blocks.items]);
-  const stickyHeaders = React.useMemo(() => !isMobile && stickyUserHeader ? blocks.items.flatMap((block, index) => block.kind === 'user' ? [index] : []) : [], [blocks.items, isMobile, stickyUserHeader]);
+  const userRows = React.useMemo(() => !isMobile && stickyUserHeader ? blocks.items.flatMap((block, index) => block.kind === 'user' ? [index] : []) : [], [blocks.items, isMobile, stickyUserHeader]);
   const waitingGroupId = React.useMemo(() => {
     if (!props.assistantWaiting) return undefined;
     let runGroup: string | undefined, turnGroup: string | undefined;
@@ -157,7 +157,7 @@ export function useChatTimelinePresentation(props: ChatTimelineProps, isMobile: 
   const extraData = React.useMemo(() => ({ renderItem, activityRevision }), [renderItem, activityRevision]);
 
   return {
-    projection, projectionRef, projectionSessionRef, blocks, blocksRef, stickyHeaders,
+    projection, projectionRef, projectionSessionRef, blocks, blocksRef, userRows,
     sortedMessages, dialogueMessages, showThinking, isActivityExpanded, setActivityExpanded, renderItem, extraData,
   };
 }

@@ -1,10 +1,11 @@
 import { useChatQuoteObject, captureMediaReference, addChatObjectReference } from '@/components/conversation/chatQuoteObjects';
 import { useI18n } from '@/lib/i18n';
 import { ConversationImageViewer } from '@/components/images/ConversationImage';
+import { ImageSaveForm } from '@/components/images/ImageSaveForm';
+import { ChatMoreButton } from '@/components/conversation/ChatContextMenu';
 import { Icon } from '@/components/icon/Icon';
 import React from 'react';
 import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
-import { Input } from '@/components/ui/input';
 import { ThreadAttachments } from './ThreadAttachments';
 import { ThreadMaterialLinks } from './ThreadMaterials';
 import type { OutputBody, OutputMediaHolder, StoredMedia } from '@varin/protocol';
@@ -18,27 +19,22 @@ type Reader = ThreadMediaReader & Partial<Pick<ThreadsAPI, 'attachments'>>;
 type Scope = { api: Reader; identity: ThreadIdentity; holder: OutputMediaHolder };
 
 /** Only an explicit typed part reaches the byte reader. The holder supplies authority. */
-export function ThreadMedia(props: Scope & { media: StoredMedia; partIndex: number; thumbnail?: boolean; imageReference?: number }) {
+export function ThreadMedia(props: Scope & { media: StoredMedia; partIndex: number; thumbnail?: boolean; userImage?: boolean; imageReference?: number }) {
   const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   const key = JSON.stringify([host, props.identity, props.holder, props.partIndex, props.media]);
   return <MediaView key={key} {...props} host={host} />;
 }
-function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = false, imageReference }: Scope & { media: StoredMedia; partIndex: number; host: number; thumbnail?: boolean; imageReference?: number }) {
+function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = false, userImage = false, imageReference }: Scope & { media: StoredMedia; partIndex: number; host: number; thumbnail?: boolean; userImage?: boolean; imageReference?: number }) {
   const { t } = useI18n();
   const figure = React.useRef<HTMLElement | null>(null);
   const captureReference = React.useCallback(() => captureMediaReference(identity, holder, media, partIndex), [identity, holder, media, partIndex]);
-  const quoteTarget = useChatQuoteObject(api.attachments ? captureReference : undefined);
+  const quoteTarget = useChatQuoteObject(api.attachments || userImage ? captureReference : undefined);
   const [expanded, setExpanded] = React.useState(false);
   const runtime = React.useContext(RuntimeAPIContext);
-  const [saveDirectory, setSaveDirectory] = React.useState('');
   const [kind, subtype] = media.media_type.split(';', 1)[0]!.split('/');
   const player = kind === 'audio' || kind === 'video' ? kind : undefined;
   const extension = subtype === 'jpeg' ? 'jpg' : media.media_type === 'audio/mpeg' ? 'mp3' : subtype || 'bin';
-  const [saveName, setSaveName] = React.useState(`${kind === 'image' ? 'image' : player ?? 'attachment'}-${partIndex}.${extension}`);
-  const [saving, setSaving] = React.useState(false);
-  const [savedPath, setSavedPath] = React.useState<string>();
-  const [saveError, setSaveError] = React.useState<string>();
-  const savingRef = React.useRef(false);
+  const saveName = `${kind === 'image' ? 'image' : player ?? 'attachment'}-${partIndex}.${extension}`;
   const loaded = React.useRef<Blob | null>(null);
   const [url, setUrl] = React.useState<string>();
   const [previewUrl, setPreviewUrl] = React.useState<string>();
@@ -116,32 +112,31 @@ function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = 
     link.href = objectUrl.current; link.download = saveName;
     link.hidden = true; document.body.append(link); link.click(); link.remove();
   };
-  const save = async () => {
-    if (!runtime?.workspace || savingRef.current || host !== getRuntimeEndpointGeneration()) return;
-    if (!saveName.trim() || /[/\\]/.test(saveName) || saveName === '.' || saveName === '..') { setSaveError('Enter a file name without a directory.'); return; }
-    const destination = saveDirectory.trim();
-    savingRef.current = true; setSaving(true); setSaveError(undefined); setSavedPath(undefined);
-    try {
-      const original = await load();
-      if (!original || host !== getRuntimeEndpointGeneration()) return;
-      const file = new File([original], saveName, { type: media.media_type });
-      // The selected Host's existing upload/file owner handles writes and recovery.
-      // This operation never calls the image provider or changes its retained resource.
-      const result = await runtime.workspace.upload(destination, [file]);
-      if (host !== getRuntimeEndpointGeneration()) return;
-      const entry = result.entries.find(value => value.type === 'file');
-      if (!result.success || !entry?.path) throw new Error('The file service did not confirm an image save.');
-      setSavedPath(entry.path);
-    } catch (error) {
-      if (host === getRuntimeEndpointGeneration()) setSaveError(error instanceof Error ? error.message : 'Image save failed. The original image is still available.');
-    } finally { savingRef.current = false; setSaving(false); }
-  };
   const quote = async () => {
     if (!api.attachments || host !== getRuntimeEndpointGeneration()) return;
     try { await addChatObjectReference(identity, captureReference(), { ...api, attachments: api.attachments }); }
     catch (value) { if (host === getRuntimeEndpointGeneration()) setError(value instanceof Error ? value.message : String(value)); }
   };
   const imageUrl = previewUrl ?? url;
+  const viewer = (footer?: React.ReactNode) => url && image && expanded && <ConversationImageViewer src={url} identity={identity}
+    sourceId={JSON.stringify([holder, partIndex, media])} sourceReference={{ kind: 'chat', thread: identity, itemId: holder.kind === 'history' ? holder.itemId : undefined, passages: [] }}
+    label={saveName} onClose={() => setExpanded(false)} footer={footer} />;
+  const onImageError = () => {
+    if (previewUrl) { setPreviewUrl(undefined); return; }
+    setDisplayFailed(true); setError('The browser could not display this image.');
+  };
+  if (userImage && image) return <figure ref={element => { figure.current = element; quoteTarget(element); }}
+    data-chat-quote-object data-chat-image data-chat-user-image data-chat-image-filename={saveName} className="chat-user-image work-image">
+    <button type="button" data-chat-image-open disabled={loading} className="chat-user-image-preview"
+      onClick={() => void openOriginal()} aria-label={t(error ? 'chat.media.retry' : 'chat.media.view')} title={error ?? t('chat.media.view')}>
+      {imageUrl && !displayFailed ? <img src={imageUrl} alt={t('chat.media.image')} decoding="async" onError={onImageError} />
+        : <Icon name={loading ? 'loader-4' : 'file-image'} className={loading ? 'size-5 motion-safe:animate-spin' : 'size-5'} />}
+      {imageReference !== undefined && <span className="chat-user-image-number">{imageReference}</span>}
+    </button>
+    <div className="work-hover-actions"><ChatMoreButton /></div>
+    {error && <span role="alert" className="sr-only">{error}</span>}
+    {viewer()}
+  </figure>;
   const actions = <>
     {api.attachments && <button type="button" className="typography-micro text-muted-foreground hover:text-foreground" onClick={() => void quote()}>{t(image ? 'chat.context.quoteImage' : 'chat.context.quoteFile')}</button>}
     {(image || url) && <div className="flex items-center gap-3 typography-micro text-muted-foreground">
@@ -150,13 +145,7 @@ function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = 
       {url && <button type="button" className="hover:text-foreground" onClick={() => { setExpanded(false); clear(); setUrl(undefined); }}>{t('chat.media.close')}</button>}
     </div>}
     {image && runtime?.workspace && <details className="typography-meta text-muted-foreground"><summary className="cursor-pointer">{t('chat.media.saveToProject')}</summary>
-      <div className="my-2 flex flex-wrap gap-2">
-        <Input aria-label={t('chat.media.folder')} placeholder={t('chat.media.folder')} value={saveDirectory} disabled={saving} onChange={event => setSaveDirectory(event.target.value)} />
-        <Input aria-label={t('chat.media.filename')} value={saveName} disabled={saving} onChange={event => setSaveName(event.target.value)} />
-        <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void save()}>{t(saving ? 'chat.media.saving' : 'chat.media.save')}</Button>
-      </div>
-      {savedPath && <p role="status">{t('chat.media.saved', { path: savedPath })}</p>}
-      {saveError && <p role="alert">{saveError}</p>}
+      <ImageSaveForm filename={saveName} read={load} />
     </details>}
   </>;
   return <figure ref={element => { figure.current = element; quoteTarget(element); }} data-chat-quote-object={api.attachments ? true : undefined} className={thumbnail ? "work-image tool-viewed-image-media" : "my-2 max-w-full space-y-2"} aria-label="Stored media">
@@ -164,10 +153,7 @@ function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = 
     {!image && !player && <figcaption className="typography-meta text-muted-foreground">{media.media_type}</figcaption>}
     {error && <p role="alert" className={thumbnail ? "sr-only" : "typography-meta text-destructive"}>{error}</p>}
     {imageUrl && image && !displayFailed && <button type="button" disabled={loading} className={thumbnail ? "tool-viewed-image" : "block max-w-full overflow-hidden rounded-lg border border-border/70 bg-background"} onClick={() => void openOriginal()} aria-label={t('chat.media.view')}>
-      <img src={imageUrl} alt={t('chat.media.image')} className={thumbnail ? "h-full w-full object-contain" : "max-h-[32rem] max-w-full object-contain"} decoding="async" onError={() => {
-        if (previewUrl) { setPreviewUrl(undefined); return; }
-        setDisplayFailed(true); setError('The browser could not display this image.');
-      }} />
+      <img src={imageUrl} alt={t('chat.media.image')} className={thumbnail ? "h-full w-full object-contain" : "max-h-[32rem] max-w-full object-contain"} decoding="async" onError={onImageError} />
     </button>}
     {url && player && !displayFailed && React.createElement(player, {
       src: url, controls: true, autoPlay: true, preload: 'metadata', playsInline: player === 'video' ? true : undefined,
@@ -184,7 +170,7 @@ function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = 
       {player && !error && <Icon name="play" className="size-4" />}{t(error ? 'chat.media.retry' : image ? 'chat.media.view' : player === 'audio' ? 'chat.media.playAudio' : player === 'video' ? 'chat.media.playVideo' : 'chat.media.read')}
     </Button>}
     {loading && <span role="status" className="inline-flex items-center gap-2 typography-meta text-muted-foreground"><Icon name="loader-4" className="size-3.5 animate-spin" />{t('chat.media.loading')}</span>}
-    {url && image && expanded && <ConversationImageViewer src={url} identity={identity} sourceId={JSON.stringify([holder,partIndex,media])} sourceReference={{ kind: 'chat', thread: identity, itemId: holder.kind === 'history' ? holder.itemId : undefined, passages: [] }} label={saveName} onClose={()=>setExpanded(false)} footer={thumbnail?actions:undefined} />}
+    {viewer(thumbnail ? actions : undefined)}
   </figure>;
 }
 

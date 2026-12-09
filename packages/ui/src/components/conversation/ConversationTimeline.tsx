@@ -227,7 +227,9 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
     const item = nativeItems.get(itemId); if (!item) return null;
     const parts = historyParts(item.content, item.source);
     return <>
-      <ThreadContent api={api} identity={identity} holder={{ kind: 'history', itemId }} messageId={itemId} parts={parts.filter(part => part.kind === 'attachment' || part.kind === 'media' && !(options?.hideImages && part.media.media_type.startsWith('image/')))} />
+      <ThreadContent api={api} identity={identity} holder={{ kind: 'history', itemId }} messageId={itemId} parts={parts.filter(part => part.kind === 'attachment'
+        ? !(options?.hideImages && item.source === 'user' && part.attachment.mimeType.startsWith('image/'))
+        : part.kind === 'media' && !(options?.hideImages && part.media.media_type.startsWith('image/')))} />
       {parts.flatMap(part => part.kind !== 'output' ? [] : part.output.parts.flatMap((part, index) => part.kind === 'media' && !(options?.hideImages && part.media.media_type.startsWith('image/'))
         ? [<ThreadMedia key={index} api={api} identity={identity} holder={{ kind: 'history', itemId }} media={part.media} partIndex={index} />] : part.kind === 'attachment' ? [<ThreadAttachments key={index} api={api} identity={identity} attachments={[part.attachment]} />] : []))}
       <ThreadSkillMaterials content={item.content} />

@@ -2,6 +2,7 @@ import React from 'react';
 import { ReferenceNavigationContext, type ReferenceSourceTarget } from './ReferenceNavigation';
 import { findChatSourceElement } from './chatSelection';
 import { chatContentText } from './extensionPresentation';
+import { validReferenceOccurrences } from './chatBoundReferenceMarkers';
 import { documentMotionLevel } from '@/lib/motion/preference';
 import { springTiming } from '@/lib/motion/tokens';
 import { AnimatePresence, motion } from 'motion/react';
@@ -65,6 +66,7 @@ const RETURN_TRAVEL_VIEWPORTS = 1.25;
 /** Distance from the end at which a return hands the spring to following. */
 const RETURN_HANDOVER_PX = 48;
 const RETURN_PILL_ENTER = springTransition('snap');
+const STICKY_PROMPT_HEIGHT = 36;
 
 /** Who owns the scroll spring; a motion stops as soon as its owner is stale. */
 type TimelineScrollMotion =
@@ -107,10 +109,22 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
   const pinnedDisclosure = React.useRef(false);
   const scrollbarDraggingRef = React.useRef(false);
   const surfaceRef = React.useRef<HTMLDivElement>(null);
+  const stickyPromptRef = React.useRef<HTMLDivElement>(null);
+  const [stickyUserRow, setStickyUserRow] = React.useState<Extract<ChatTimelineBlock, { kind: 'user' }>>();
+  const stickyPrompt = React.useMemo(() => {
+    const message = stickyUserRow?.turn.user;
+    if (!message) return '';
+    let text = chatContentText(message.content);
+    const occurrences = validReferenceOccurrences(text, message.contentReferenceOccurrences);
+    for (const occurrence of occurrences.reverse()) {
+      if (occurrence.kind === 'image') text = text.slice(0, occurrence.start) + text.slice(occurrence.end);
+    }
+    return text.trim();
+  }, [stickyUserRow]);
   const turnNavigatorRef = React.useRef<ChatTurnNavigatorHandle>(null);
   const endSpaceRef = React.useRef<HTMLDivElement>(null);
   const {
-    projection, projectionRef, projectionSessionRef, blocks, blocksRef, stickyHeaders,
+    projection, projectionRef, projectionSessionRef, blocks, blocksRef, userRows,
     sortedMessages, dialogueMessages, showThinking, isActivityExpanded, setActivityExpanded, renderItem, extraData,
   } = useChatTimelinePresentation(props, isMobile);
   const navigationRef = React.useRef(props.navigation);
@@ -143,6 +157,27 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     : -1, [entryTarget, blocks.items]);
   const initialScrollAtEnd = entryTarget.kind === 'end' || entryTargetIndex < 0;
   const firstVisibleIndexRef = React.useRef(-1);
+  const syncStickyPrompt = React.useCallback((firstVisible: number) => {
+    let low = 0, high = userRows.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (userRows[middle]! <= firstVisible) low = middle + 1;
+      else high = middle;
+    }
+    const promptIndex = userRows[low - 1];
+    const block = promptIndex === undefined || promptIndex === firstVisible ? undefined : blocks.items[promptIndex];
+    if (block?.kind !== 'user') { setStickyUserRow(undefined); return; }
+    const nextIndex = userRows[low];
+    // Hand the top edge back to the next prompt as its normal row arrives.
+    const list = listRef.current;
+    const next = nextIndex !== undefined && nextIndex <= firstVisible + 2 ? list?.getState().elementAtIndex(nextIndex) as HTMLElement | undefined : undefined;
+    const scroller = next && timelineScroller(list);
+    if (next && scroller && next.getBoundingClientRect().top < scroller.getBoundingClientRect().top + STICKY_PROMPT_HEIGHT) {
+      setStickyUserRow(undefined); return;
+    }
+    setStickyUserRow(block);
+  }, [blocks.items, userRows]);
+  React.useLayoutEffect(() => { syncStickyPrompt(firstVisibleIndexRef.current); }, [syncStickyPrompt]);
   const historyCursorFor = React.useRef(props.historyCursorFor);
   historyCursorFor.current = props.historyCursorFor;
   const viewportRef = React.useRef<ChatTimelineViewportAnchor | undefined>(timelineView.viewport);
@@ -631,7 +666,8 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     if (modeRef.current === 'free-scrolling' && !readingCorrection.current && !pinnedDisclosure.current && !returnTravel.current?.active) readingAnchor.current?.capture();
     scheduleViewportCapture();
     scheduleHistoryPrefetch();
-  }, [completeTimelineReturn, endSpaceHeight, props.leafId, props.sessionId, recordHistoryScroll, requestTimelineReturn, scheduleViewportCapture, scheduleHistoryPrefetch]);
+    if (userRows.length) syncStickyPrompt(firstVisibleIndexRef.current);
+  }, [completeTimelineReturn, endSpaceHeight, props.leafId, props.sessionId, recordHistoryScroll, requestTimelineReturn, scheduleViewportCapture, scheduleHistoryPrefetch, syncStickyPrompt, userRows.length]);
 
   const handleReturnToLatest = React.useCallback(() => {
     navigationAbort.current?.abort(); navigationRequestRef.current = null;
@@ -920,8 +956,7 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
           element = view;
         }
         if (!container || !element) { if (target) throw new Error(t('chat.quote.sourceUnavailable')); return; }
-        const sticky = element.closest('[data-turn-id]')?.querySelector(':scope > .sticky');
-        const inset = sticky && !sticky.contains(element) ? sticky.getBoundingClientRect().height : 0;
+        const inset = stickyPromptRef.current?.offsetHeight ?? 0;
         await list.scrollToOffset({ animated: false, offset: Math.max(0,
           list.getState().scroll + element.getBoundingClientRect().top - container.getBoundingClientRect().top - inset - CHAT_TIMELINE_ANCHOR_OFFSET_PX) });
         signal?.throwIfAborted();
@@ -1023,12 +1058,12 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
         ListFooterComponent={endBreathingSpace}
         maintainScrollAtEnd={false}
         drawDistance={viewportHeight || undefined}
-        stickyHeaderIndices={stickyHeaders}
         maintainVisibleContentPosition={timelineView.scrollMode === 'following-end'
           ? false
           : { data: true, size: true }}
         onFirstVisibleItemChanged={({ index }) => {
           firstVisibleIndexRef.current = index;
+          if (userRows.length) syncStickyPrompt(index);
           updateNavigationPosition();
           captureViewport();
         }}
@@ -1050,6 +1085,7 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
           setScrollViewport(timelineScroller(listRef.current));
           onScrollContainerChange?.(listRef.current?.getScrollableNode() ?? null);
           applyEntryIntent();
+          if (userRows.length) syncStickyPrompt(listRef.current?.getState().start ?? firstVisibleIndexRef.current);
           updateNavigationPosition();
           scheduleHistoryPrefetch();
         }}
@@ -1062,6 +1098,12 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
         data-conversation-timeline="true"
         tabIndex={0}
       />
+      {stickyPrompt && <div ref={stickyPromptRef} data-conversation-sticky-prompt aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 z-10" style={{ height: STICKY_PROMPT_HEIGHT }}>
+        <div className="chat-message-column flex h-full items-start justify-end pt-1">
+          <div className="max-w-[85%] truncate rounded-lg border border-border/70 bg-background px-3 py-1 typography-meta text-muted-foreground shadow-sm">{stickyPrompt}</div>
+        </div>
+      </div>}
       {props.inlineViews}
       <AnimatePresence initial={false}>
         {timelineView.scrollMode === 'free-scrolling' ? (
