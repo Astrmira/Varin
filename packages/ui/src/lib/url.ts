@@ -2,9 +2,9 @@ type DesktopBridgeGlobal = {
   openExternal?: (url: string) => Promise<unknown>;
 };
 
-const parseUrlSafely = (value: string): URL | null => {
+export const parseUrlSafely = (value: string, base?: string): URL | null => {
   try {
-    return new URL(value);
+    return new URL(value, base);
   } catch {
     return null;
   }

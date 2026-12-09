@@ -21,6 +21,7 @@ connection owner.
 
 Updates follow the selected release channel. Signed macOS packages prepare an update for restart;
 unsigned macOS builds offer manual DMG replacement. Windows per-user updates use the installer.
+The shared update dialog renders GitHub feed HTML and Markdown release notes as formatted text.
 Unsaved work can interrupt restart or quit. [Security](../../docs/security.md)
 
 ## Main Files

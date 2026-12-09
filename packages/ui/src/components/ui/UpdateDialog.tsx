@@ -6,7 +6,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
-import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { UpdateReleaseNotes } from '@/components/ui/UpdateReleaseNotes';
 import { RiCheckLine, RiClipboardLine, RiDownloadCloudLine, RiDownloadLine, RiExternalLinkLine, RiLoaderLine, RiRestartLine, RiTerminalLine } from '@remixicon/react';
 import { cn } from '@/lib/utils';
 import type { UpdateInfo, UpdateProgress } from '@/lib/desktop';
@@ -45,22 +45,8 @@ function formatUpdateSize(bytes: number): string {
 type ChangelogSection = {
   version: string;
   date: string;
-  start: number;
-  end: number;
   raw: string;
 };
-
-type ParsedChangelog =
-  | {
-      kind: 'raw';
-      title: string;
-      content: string;
-    }
-  | {
-      kind: 'sections';
-      title: string;
-      sections: Array<{ version: string; dateLabel: string; content: string }>;
-    };
 
 function formatIsoDateForUI(isoDate: string): string {
   const d = new Date(`${isoDate}T00:00:00`);
@@ -76,11 +62,6 @@ function formatIsoDateForUI(isoDate: string): string {
 
 function stripChangelogHeading(sectionRaw: string): string {
   return sectionRaw.replace(/^## \[[^\]]+\] - \d{4}-\d{2}-\d{2}\s*\n?/, '').trim();
-}
-
-function processChangelogMentions(content: string): string {
-  // Convert @username to markdown links so they can be styled via css
-  return content.replace(/(^|[^a-zA-Z0-9])@([a-zA-Z0-9-]+)/g, '$1[@$2](https://github.com/$2)');
 }
 
 function compareSemverDesc(a: string, b: string): number {
@@ -116,7 +97,7 @@ function parseChangelogSections(body: string): ChangelogSection[] {
   return matches.map((match, idx) => {
     const end = matches[idx + 1]?.start ?? body.length;
     const raw = body.slice(match.start, end).trim();
-    return { version: match.version, date: match.date, start: match.start, end, raw };
+    return { version: match.version, date: match.date, raw };
   });
 }
 
@@ -289,37 +270,9 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
   const isWebUpdating = webUpdateState !== 'idle' && webUpdateState !== 'error';
   const interactionLocked = isWebUpdating || isDesktopRestarting;
 
-  const changelog = useMemo<ParsedChangelog | null>(() => {
-    if (!info?.body) {
-      return null;
-    }
-
-    const body = info.body.trim();
-    if (!body) {
-      return null;
-    }
-
-    const sections = parseChangelogSections(body);
-
-    if (sections.length === 0) {
-      return {
-        kind: 'raw',
-        title: t('updateDialog.changelog.title'),
-        content: processChangelogMentions(body),
-      };
-    }
-
-    const sorted = [...sections].sort((a, b) => compareSemverDesc(a.version, b.version));
-    return {
-      kind: 'sections',
-      title: t('updateDialog.changelog.title'),
-      sections: sorted.map((section) => ({
-        version: section.version,
-        dateLabel: formatIsoDateForUI(section.date),
-        content: processChangelogMentions(stripChangelogHeading(section.raw) || body),
-      })),
-    };
-  }, [info?.body, t]);
+  const changelogBody = info?.body?.trim() ?? '';
+  const changelogSections = useMemo(() => parseChangelogSections(changelogBody)
+    .sort((a, b) => compareSemverDesc(a.version, b.version)), [changelogBody]);
 
   return (
     <Dialog open={open} onOpenChange={interactionLocked ? undefined : onOpenChange}>
@@ -396,53 +349,29 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
           )}
 
           {/* Changelog Rendering */}
-          {changelog && !isWebUpdating && !isDesktopRestarting && (
+          {changelogBody && !isWebUpdating && !isDesktopRestarting && (
             <div className="rounded-lg border border-[var(--surface-subtle)] bg-[var(--surface-elevated)]/20 overflow-hidden">
               <ScrollableOverlay
                 className="max-h-[400px] p-0"
                 fillContainer={false}
               >
-                {changelog.kind === 'raw' ? (
-                  <div
-                    className="p-4 typography-markdown-body text-foreground leading-relaxed break-words [&_a]:!text-[var(--primary-base)] [&_a]:!no-underline [&_a:hover]:!underline"
-                    onClickCapture={(e) => {
-                      const target = e.target as HTMLElement;
-                      const a = target.closest('a');
-                      if (a && a.href) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        void handleOpenExternal(a.href);
-                      }
-                    }}
-                  >
-                    <SimpleMarkdownRenderer content={changelog.content} disableLinkSafety={true} enableFileReferences={false} />
+                {changelogSections.length === 0 ? (
+                  <div className="p-4">
+                    <UpdateReleaseNotes content={changelogBody} releaseUrl={releaseUrl} />
                   </div>
                 ) : (
                   <div className="divide-y divide-[var(--surface-subtle)]">
-                    {changelog.sections.map((section) => (
+                    {changelogSections.map((section) => (
                       <div key={section.version} className="p-4">
                         <div className="flex items-center gap-3 mb-3">
                           <span className="typography-ui-label font-mono text-[var(--primary-base)] bg-[var(--primary-base)]/10 px-1.5 py-0.5 rounded">
                             v{section.version}
                           </span>
                           <span className="text-sm font-medium text-muted-foreground">
-                            {section.dateLabel}
+                            {formatIsoDateForUI(section.date)}
                           </span>
                         </div>
-                        <div
-                          className="typography-markdown-body text-foreground leading-relaxed break-words [&_a]:!text-[var(--primary-base)] [&_a]:!no-underline [&_a:hover]:!underline"
-                          onClickCapture={(e) => {
-                            const target = e.target as HTMLElement;
-                            const a = target.closest('a');
-                            if (a && a.href) {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              void handleOpenExternal(a.href);
-                            }
-                          }}
-                        >
-                          <SimpleMarkdownRenderer content={section.content} disableLinkSafety={true} enableFileReferences={false} />
-                        </div>
+                        <UpdateReleaseNotes content={stripChangelogHeading(section.raw)} releaseUrl={releaseUrl} />
                       </div>
                     ))}
                   </div>
