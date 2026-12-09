@@ -296,6 +296,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     'operation/effect-retry': ['operationId'],
   };
   fields['operation/calls'] = ['operationId'];
+  fields['harness/options'] = ['runtime', 'threadId', 'branchId', 'refresh'];
   fields['operation/retrieval-trace'] = ['operationId', 'headId', 'beforeId'];
   fields['operation/retrieval-file'] = ['operationId', 'itemId', 'path'];
   const post = (method: string, mode: 'read' | 'write',
@@ -828,6 +829,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     return adapter.openHarnessTerminal(identity(body), text(body.key), body.mode, signal);
   });
   post('harness/refresh-history', 'write', (body, signal) => adapter.synchronizeHarnessHistory(identity(body), signal));
+  post('harness/options', 'write', (body, signal) => adapter.readHarnessOptions(identity(body), body.refresh === true, signal));
   post('run/retry-preparation', 'write', async body => { await adapter.retryPreparation(text(body.runId)); return {}; });
   post('operation', 'read', body => adapter.requireOperation(text(body.operationId)));
   post('operation/calls', 'read', async (body, signal) => {

@@ -8,6 +8,7 @@ import type { KernelManagedProcess } from '../kernel/process-service.js';
 import { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import { permissionService } from '../kernel/permission-service.js';
 import { ConversationOrganizationService } from '../conversation-organization/service.js';
+import { createNextStepService } from '../model-text/next-step.js';
 import type { ExternalNativeJoinReceipt } from '@varin/application-client';
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -40,7 +41,7 @@ if (process.argv[2] === 'resume') {
 else {
 if (${options.descendant === true}) spawn(process.execPath, ['-e',
   'const fs = require("node:fs"); setInterval(() => fs.writeFileSync("descendant-heartbeat", String(Date.now())), 20)'], { stdio: 'ignore' });
-let count = 0, active, goal = null, session = 'native-thread';
+let count = 0, active, session = 'native-thread';
 const reply = (id, result) => send({jsonrpc:'2.0',id,result});
 const event = (method, params) => send({jsonrpc:'2.0',method,params:{threadId:session,turnId:active,...params}});
 createInterface({ input: process.stdin }).on('line', line => {
@@ -48,7 +49,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (m.method === 'initialize') reply(m.id, {userAgent:'fixture'});
   if (m.method === 'thread/start' || m.method === 'thread/resume') {
     session = m.params?.threadId ?? 'native-thread';
-    reply(m.id,{thread:{id:session}});
+    reply(m.id,{thread:{id:session},model:'fixture-model',reasoningEffort:'high'});
   }
   const cwd = fileURLToPath(new URL('.', import.meta.url));
   const stored = id => ({id, cwd, name: 'Stored Codex session', status: {type: 'idle'},
@@ -83,12 +84,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     appendFileSync(new URL('./copy-requests', import.meta.url), JSON.stringify(m.params)+'\\n');
     reply(m.id, {thread:{...stored('copied-thread'),forkedFromId:m.params.threadId}});
   }
-  if (m.method === 'thread/goal/get') reply(m.id, {goal});
-  if (m.method === 'thread/goal/set') {
-    goal = {...m.params, status:'active', tokensUsed:0};
-    reply(m.id, {goal});
+  if (m.method === 'thread/prediction/request') {
+    reply(m.id, {});
+    event('thread/prediction/updated', {sourceTurnId: 'wrong-turn', result: {type: 'completed', text: 'Wrong turn'}});
+    event('thread/prediction/updated', {sourceTurnId: m.params.sourceTurnId, result: {type: 'completed', text: 'Open the next result'}});
   }
-  if (m.method === 'thread/goal/clear') { goal = null; reply(m.id, {}); }
   if (m.method === 'thread/compact/start') {
     active = 'compact-' + ++count;
     event('turn/started', {turn:{id:active}});
@@ -196,6 +196,12 @@ it('imports a harness session into Thread and continues it through the native qu
   const imported = await service.importNativeThread({ ...selection, reference: sessions[0]!.reference, key: 'harness-thread' }, null);
   const { threadId, branchId } = imported;
   const runtime = new AgentRuntimeClient(native.client);
+  const identity = { runtime: 'agent' as const, threadId, branchId };
+  const unavailable = async () => { throw new Error('Unexpected call in the fixture'); };
+  const nextSteps = createNextStepService({ runtime, onError: () => {}, readSettings: async () => ({ harness: { nextStep: { enabled: true } } }),
+    modelText: { prepareBudget: unavailable, original: unavailable, resumeUnsent: unavailable } });
+  cleanups.push(nextSteps.close);
+  service.bindNextSteps(nextSteps);
   const view = () => runtime.threadView({ threadId, branchId, historyLimit: 40 });
   expect((await view()).history[0]?.content).toMatchObject({ content: { text: 'Saved reply' } });
   await writeFile(path.join(directory, 'offline-history.json'), JSON.stringify([{
@@ -205,7 +211,11 @@ it('imports a harness session into Thread and continues it through the native qu
   expect(refreshed).toMatchObject({ threadId, branchId, created: false });
   expect((await view()).history.map(item => (item.content as { content: { text: string } }).content.text))
     .toEqual(['Saved reply', 'Offline reply']);
-  const unavailable = async () => { throw new Error('The fixture has no attachments'); };
+  expect((await view()).thread.harness?.capabilities).toBeNull();
+  expect(await service.readThreadOptions(threadId, false)).toMatchObject({
+    source: 'session', capabilities: { models: [{ id: 'fixture-model' }], current: { model: 'fixture-model', thinking: 'high' } },
+  });
+  expect((await view()).activeRun).toBeNull();
   native.client.setHarnessExecutor((input, instance, signal) => service.executeThreadRun(input, instance, signal, {
     read: unavailable, path: unavailable,
   }));
@@ -229,8 +239,11 @@ it('imports a harness session into Thread and continues it through the native qu
   await expect(permissionService(native.client).decide(operation.id, permission.id, 'allow_once', 'acceptForSession')).rejects.toThrow();
   await permissionService(native.client).decide(operation.id, permission.id, 'allow_always', 'acceptForSession');
   await expect.poll(async () => (await runtime.run(second.run_id)).state, { timeout: 15_000 }).toBe('completed');
+  expect((await view()).thread.harness?.capabilities).toMatchObject({ models: [{ id: 'fixture-model' }] });
   expect((await view()).history.map(item => item.run_id)).toContain(second.run_id);
   expect((await view()).history.at(-1)?.content).toMatchObject({ content: { text: '收到：继续' } });
+  const head = (await view()).thread.branches.find(branch => branch.branch_id === branchId)!.head!;
+  expect(await nextSteps.read(identity, second.run_id, head)).toMatchObject({ status: 'ready', text: 'Open the next result' });
   const [metrics] = await runtime.modelPresentations([`harness/${second.run_id}/`]);
   expect(metrics).toMatchObject({ contextTokens: 250, generation: { finished: true } });
   const submitted = await runtime.enqueue({ threadId, branchId, key: 'harness-form', mode: 'next_run', input: { text: 'form' } });

@@ -24,6 +24,7 @@ export async function connectClaude(
   launcher: { command: string; args: string[] },
   cwd: string,
   existing?: string,
+  promptSuggestions = false,
 ): Promise<HarnessConnection> {
   let sink: HarnessSink | undefined;
   let finish: ((result: Awaited<ReturnType<HarnessConnection['prompt']>>) => void) | undefined;
@@ -335,6 +336,7 @@ export async function connectClaude(
   const initialized = await peer.request('initialize', {
     launcher,
     cwd,
+    ...(promptSuggestions ? { promptSuggestions } : {}),
     ...(existing ? { sessionId: existing } : {}),
   });
   sessionId = text(initialized.sessionId);
@@ -369,8 +371,24 @@ export async function connectClaude(
   opening = false;
   for (const frame of earlyActivity) receive(frame);
   await refreshContext();
+  let suggestionStreamUsable = true;
   return {
     sessionId,
+    async suggestNextInput(nativeTurnId, signal) {
+      if (initialized.promptSuggestions !== true) return { kind: 'unsupported' };
+      if (!suggestionStreamUsable) return { kind: 'native' };
+      try {
+        // Claude can suppress this notification entirely, for example in plan mode.
+        const result = await peer.request('suggestion', { turnId: nativeTurnId }, { signal, timeoutMs: 5_000 });
+        const value = text(result.text).trim();
+        return value ? { kind: 'native', text: value } : { kind: 'native' };
+      } catch {
+        // The SDK event has no source-turn ID. A later turn cannot use this suggestion stream.
+        suggestionStreamUsable = false;
+        if (!background.size) await peer.close().catch(() => {});
+        return { kind: 'native' };
+      }
+    },
     get contextUsage() { return context.value; },
     onContextUsage: context.subscribe,
     get backgroundTasks() { return background.size; },

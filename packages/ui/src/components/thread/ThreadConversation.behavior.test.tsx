@@ -103,14 +103,17 @@ function ComposerCommandFixture({ actions }: { actions: React.ComponentProps<typ
 vi.mock('./ThreadComposer', () => ({ ThreadComposer: (props: React.ComponentProps<typeof import('./ThreadComposer').ThreadComposer>) => <div
   onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); props.onFiles([...event.dataTransfer.files]); }}>
   {props.children}
-  <select aria-label="Registered model" disabled={props.modelDisabled} value={JSON.stringify([props.providerId, props.modelId])}
+  {props.executor.kind === 'harness' && <output aria-label="Harness options" data-catalogue={props.executor.options.source}
+    data-current-model={props.executor.options.capabilities?.current?.model}
+    data-thinking={props.executor.options.capabilities?.current?.thinking} />}
+  {props.executor.kind === 'native' && <><select aria-label="Registered model" disabled={props.modelDisabled} value={JSON.stringify([props.providerId, props.modelId])}
     onChange={event => { const [provider, model] = JSON.parse(event.currentTarget.value); props.onModelChange(provider, model, props.thinkingLevel); }}>
     <option value={JSON.stringify(['', ''])}>Choose a registered model</option>
     {props.models.map(model => <option key={`${model.providerId}:${model.modelId}`} value={JSON.stringify([model.providerId, model.modelId])}>{model.name ?? model.modelId}</option>)}
   </select>
   <select aria-label="Thinking level" disabled={props.modelDisabled} value={props.thinkingLevel} onChange={event => props.onModelChange(props.providerId, props.modelId, event.currentTarget.value as typeof props.thinkingLevel)}>
     {(props.models.find(model => model.providerId === props.providerId && model.modelId === props.modelId)?.thinkingLevels ?? ['off']).map(level => <option key={level}>{level}</option>)}
-  </select>
+  </select></>}
   <textarea aria-label="Message thread" ref={element => {
     const insertAt = (from: number, to: number, text: string) => {
       if (element) props.onChange(element.value.slice(0, from) + text + element.value.slice(to));
@@ -231,7 +234,7 @@ function fixture(active = false) {
     sources: { files: unused, draftFiles: unused, list: async () => ({ targets: [{ resourceOwner: { kind: 'local' }, label: 'This Host', capabilities: [] }], unavailable: [] }),
       resolve: async (_identity, request) => ({ resourceOwner: request.resourceOwner, path: request.path, workspaceId: (await getRegisteredRuntimeAPIs()!.documents.resolveWorkspace({ path: request.path })).workspaceId }) },
     recoverySource: unused, prepareNavigation: unused, navigate: unused, navigationReceipt: unused,
-    inspectTools: unused, inspectPolicy: unused, restartPolicy: unused, cancelPolicyUpdate: unused, selectModel: unused, decidePermission: unused, answerQuestion: unused, prepareSource: unused, fork: unused, compact: unused, publishContext: unused, cancelContext: unused, resumeContext: unused, historyPage: unused, run: unused, toolCalls: async () => [], operation: unused, cancelOperation: unused, retrievalTrace: unused, retrievalFileTarget: unused, resume: unused, reconcileHarnessRun: unused, openHarnessTerminal: unused, refreshHarnessHistory: unused, retryPreparation: unused, events: async () => [],
+    inspectTools: unused, inspectPolicy: unused, restartPolicy: unused, cancelPolicyUpdate: unused, selectModel: unused, decidePermission: unused, answerQuestion: unused, prepareSource: unused, fork: unused, compact: unused, publishContext: unused, cancelContext: unused, resumeContext: unused, historyPage: unused, run: unused, toolCalls: async () => [], operation: unused, cancelOperation: unused, retrievalTrace: unused, retrievalFileTarget: unused, resume: unused, reconcileHarnessRun: unused, openHarnessTerminal: unused, refreshHarnessHistory: unused, harnessOptions: unused, retryPreparation: unused, events: async () => [],
     observe: async (_cursor, onEvent, { signal }) => new Promise<void>(resolve => { if (signal.aborted) { resolve(); return; } listeners.add(onEvent); signal.addEventListener('abort', () => { listeners.delete(onEvent); resolve(); }, { once: true }); }),
   };
   return { api, view, submit, enqueue, editInput, cancelInput, cancelRun, emit: (event: import('@varin/protocol').AgentRuntimeStreamEvent | Omit<import('@varin/protocol').RuntimeEvent, 'thread_id' | 'branch_id'> & Partial<Pick<import('@varin/protocol').RuntimeEvent, 'thread_id' | 'branch_id'>>) => { for (const listener of listeners) listener('stream' in event ? event : { thread_id: identity.threadId, branch_id: identity.branchId, ...event }); } };
@@ -1721,6 +1724,28 @@ it('keeps an unrelated request failure when the resource snapshot changes', asyn
   expect(container.querySelector<HTMLTextAreaElement>('[aria-label="Message thread"]')?.value).toBe('Keep this draft');
 });
 
+it('opens an imported Codex Thread with cached options and fills in the original model without sending a turn', async () => {
+  const f = fixture();
+  f.view.thread.harness = { configurationId: 'codex', harness: 'codex', profileId: 'codex',
+    cwd: '/execution/original', capabilities: null, hasSession: true };
+  f.api.refreshHarnessHistory = vi.fn(async () => {});
+  const capabilities = { resume: true, images: true, steering: true,
+    models: [{ id: 'original-model', name: 'Original model', thinkingLevels: ['low', 'high'] }] };
+  let resolveSession!: (value: Awaited<ReturnType<ThreadsAPI['harnessOptions']>>) => void;
+  const read = vi.fn<ThreadsAPI['harnessOptions']>().mockResolvedValueOnce({ source: 'cache', capabilities })
+    .mockImplementationOnce(() => new Promise(resolve => { resolveSession = resolve; }));
+  f.api.harnessOptions = read;
+  await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
+  const control = () => container.querySelector('[aria-label="Harness options"]');
+  expect(control()?.getAttribute('data-catalogue')).toBe('cached');
+  expect(container.querySelector('[aria-label="Registered model"]')).toBeNull();
+  expect(read.mock.calls.map(([target, refresh]) => [target, refresh])).toEqual([[identity, false], [identity, true]]);
+  await act(async () => resolveSession({ source: 'session', capabilities: { ...capabilities, current: { model: 'original-model', thinking: 'high' } } }));
+  expect(control()?.getAttribute('data-current-model')).toBe('original-model');
+  expect(control()?.getAttribute('data-thinking')).toBe('high');
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
 it('projects frozen skill metadata separately from original history and editable queued input', async () => {
   const f = fixture(true);
   const mediaContent = vi.fn<NonNullable<ThreadsAPI['mediaContent']>>(async input => input.holder.kind === 'input' && input.representation === 'preview'
@@ -1758,7 +1783,7 @@ it('projects frozen skill metadata separately from original history and editable
   expect(container.querySelectorAll('[aria-label="Skill materials"]')).toHaveLength(2);
   expect(history.textContent).toContain(text);
   expect(queued()!.state.doc.toString()).toBe(text);
-  await act(async () => [...history.querySelectorAll('button')].find(value => value.textContent === 'chat.media.view')!.click());
+  await act(async () => history.querySelector<HTMLButtonElement>('button[aria-label="chat.media.view"]')!.click());
   expect(history.querySelector('img')?.getAttribute('src')).toBe('blob:test-image');
   expect(container.textContent).not.toContain(invocation.body);
   expect(container.textContent).not.toContain('Private skill body');

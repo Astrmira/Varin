@@ -425,7 +425,7 @@ function artifactConversationFixture() {
     inspectTools: unused, inspectPolicy: unused, restartPolicy: unused, cancelPolicyUpdate: unused, selectModel: unused,
     decidePermission: unused, answerQuestion: unused, prepareSource: unused, fork: unused, compact: unused, publishContext: unused,
     cancelContext: unused, resumeContext: unused, historyPage: unused, run: unused, toolCalls: async () => [], operation: unused, cancelOperation: unused, retrievalTrace: unused, retrievalFileTarget: unused,
-    resume: unused, reconcileHarnessRun: unused, openHarnessTerminal: unused, refreshHarnessHistory: unused,
+    resume: unused, reconcileHarnessRun: unused, openHarnessTerminal: unused, refreshHarnessHistory: unused, harnessOptions: unused,
     retryPreparation: unused, events: async () => [],
     observe: async (_cursor, _onEvent, { signal }) => new Promise<void>(resolve => {
       if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true });

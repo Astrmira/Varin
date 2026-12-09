@@ -16,6 +16,7 @@ import { dedicatedOptions } from './dedicated-options.js';
 import { HarnessProtocolError, HarnessTransport, record, text, type RecordValue } from './transport.js';
 import { codexChildActivity, codexObservedItem, initializeCodex } from './codex-history.js';
 import { observedPlan } from './plan-content.js';
+import { requestCodexPrediction } from './codex-prediction.js';
 const SERVICE_TIER = 'codex:service-tier';
 
 function serviceTierOption(model: RecordValue, current: string): ExternalAgentConfigOption | undefined {
@@ -157,11 +158,13 @@ export async function connectCodex(
     current: {
       ...(text(opened.model) ? { model: text(opened.model) } : {}),
       ...(text(opened.reasoningEffort) ? { thinking: text(opened.reasoningEffort) } : {}),
+      ...(text(record(opened.collaborationMode).mode) ? { mode: text(record(opened.collaborationMode).mode) } : {}),
     },
     models: models(),
     modes: modes.map(preset => ({ id: text(preset.mode), name: text(preset.name) })),
     ...(permissionOption ? { configOptions: [permissionOption] } : {}),
   };
+  let predictionsSupported = true;
   let sink: HarnessSink | undefined;
   let turnId: string | undefined;
   let dispatched = false;
@@ -560,6 +563,12 @@ export async function connectCodex(
   return {
     sessionId,
     capabilities,
+    async suggestNextInput(nativeTurnId, signal) {
+      if (!predictionsSupported) return { kind: 'unsupported' };
+      const result = await requestCodexPrediction(peer, sessionId, nativeTurnId, signal);
+      if (result.kind === 'unsupported') predictionsSupported = false;
+      return result;
+    },
     get contextUsage() { return context.value; },
     onContextUsage: context.subscribe,
     get backgroundTasks() { return tasks.size; },

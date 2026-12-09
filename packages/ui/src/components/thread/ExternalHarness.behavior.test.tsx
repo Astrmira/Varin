@@ -49,10 +49,10 @@ vi.mock('./useThreadMessagePreview', () => ({ useThreadMessagePreview: () => ({ 
 vi.mock('./ThreadAgentControls', () => ({ ThreadAgentControls: () => null }));
 vi.mock('./HarnessSelector', () => ({ HarnessSelector: ({ disabled, onChange }: { disabled?: boolean; onChange?(id: string): void }) => onChange
   ? <><button type="button" disabled={disabled} onClick={() => onChange('other')}>Choose another Agent</button><button type="button" disabled={disabled} onClick={() => onChange('third')}>Choose third Agent</button></> : <span>Harness</span> }));
-vi.mock('./ThreadComposer', () => ({ ThreadComposer: (props: React.ComponentProps<typeof import('./ThreadComposer').ThreadComposer>) => { f.composer = props; return <div>
-  {props.agentControls}{props.backendControls}{props.children}{props.connectionStatus}
-  {props.external && <><ExternalModelControls options={props.external} /><ExternalModeControls options={props.external} /><ExternalChoiceValidation options={props.external} /></>}
-  <textarea aria-label="Message" value={props.value} onFocus={() => props.external?.onInteract('focus')} onInput={event => { props.onChange(event.currentTarget.value); props.external?.onInteract('input'); }} />
+vi.mock('./ThreadComposer', () => ({ ThreadComposer: (props: React.ComponentProps<typeof import('./ThreadComposer').ThreadComposer>) => { f.composer = props; const external = props.executor.kind === 'harness' ? props.executor.options : undefined; return <div>
+  {props.agentControls}{props.executorSelector}{props.children}{props.connectionStatus}
+  {external && <><ExternalModelControls options={external} /><ExternalModeControls options={external} /><ExternalChoiceValidation options={external} /></>}
+  <textarea aria-label="Message" value={props.value} onFocus={() => external?.onInteract('focus')} onInput={event => { props.onChange(event.currentTarget.value); external?.onInteract('input'); }} />
   <button type="submit" disabled={props.sendDisabled}>Send</button>
   <button type="button" onClick={props.onWorkspace}>Workspace</button>
   {props.onStop && <button type="button" onClick={props.onStop}>Stop</button>}
@@ -180,7 +180,7 @@ afterEach(() => { act(() => root.unmount()); handoff.dispose(); container.remove
 const renderDraft = () => act(async () => root.render(<ThreadDraftConversation api={nativeApi} draftKey="draft" handoff={handoff} />));
 const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === label)!;
 const click = (label: string) => act(async () => button(label).click());
-const focusComposer = () => act(async () => { f.composer?.external?.onInteract('focus'); });
+const focusComposer = () => act(async () => { if (f.composer?.executor.kind === 'harness') f.composer.executor.options.onInteract('focus'); });
 const choose = (label: string, value: string) => act(async () => {
   const control = ['Model', 'chat.context.thinking', 'Verbosity'].includes(label) ? 'Model and thinking'
     : label === 'Codex permissions' ? 'Permissions' : label;
@@ -580,7 +580,7 @@ it('uses source Host configuration and model defaults, never the coordinating Ho
   useThreadDraftStore.getState().patch('draft', { sourceSelection: { resourceOwner: owner, path: '/project', mode: 'live_root', contentMode: 'saved-files', captureScopes: [] }, externalModels: { agent: 'coordinator-model' } });
   await renderDraft();
   expect(api.settings).toHaveBeenCalledWith(expect.any(AbortSignal), owner, false);
-  expect(f.composer?.external?.choice.model).toBe('source-model');
+  expect(f.composer?.executor.kind === 'harness' && f.composer.executor.options.choice.model).toBe('source-model');
   expect(api.create).not.toHaveBeenCalled();
   await focusComposer();
   expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ source: { resourceOwner: owner, path: '/project' }, title: 'Source Agent' }));
@@ -593,7 +593,7 @@ it('does not fall back to coordinating Host agents or cached capabilities when s
   useThreadDraftStore.getState().patch('draft', { sourceSelection: { resourceOwner: { kind: 'managed_host', hostId: 'offline', connectionId: 'offline-connection', endpointIdentity: 'offline-endpoint' }, path: '/project', mode: 'live_root', contentMode: 'saved-files', captureScopes: [] } });
   await renderDraft();
   expect(button('Send').disabled).toBe(true);
-  expect(f.composer?.external?.capabilities).toBeUndefined();
+  expect(f.composer?.executor.kind === 'harness' && f.composer.executor.options.capabilities).toBeUndefined();
   await focusComposer();
   expect(api.create).not.toHaveBeenCalled();
   expect(useThreadDraftStore.getState().drafts.draft?.text).toBe('Original question');

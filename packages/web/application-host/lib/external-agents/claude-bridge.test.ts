@@ -76,12 +76,13 @@ function fixture() {
     wake?.();
     await vi.waitFor(() => expect(queue).toHaveLength(0));
   };
-  const initialize = () =>
+  const initialize = (promptSuggestions = false) =>
     bridge.handle({
       method: 'initialize',
       params: {
         cwd: '/workspace',
         sessionId,
+        promptSuggestions,
         launcher: { command: 'not-executed', args: ['entry.js', '--flag'] },
       },
     });
@@ -184,6 +185,20 @@ it('labels SDK messages with their active admission and excludes late results ca
       .filter((frame) => frame.method === 'message')
       .map((frame) => record(frame.params).turnId),
   ).toEqual([first, first, second]);
+  f.bridge.close();
+});
+
+it('reads a prediction emitted after the completed Claude turn without adding it to the transcript', async () => {
+  const f = fixture();
+  await f.initialize(true);
+  expect(f.options.promptSuggestions).toBe(true);
+  await f.bridge.handle({ method: 'prompt', params: { uuid: first, text: 'first' } });
+  await f.emit({ type: 'result', subtype: 'success', user_message_uuid: first, is_error: false });
+  const prediction = f.bridge.handle({ method: 'suggestion', params: { turnId: first } });
+  await f.emit({ type: 'prompt_suggestion', suggestion: '  Continue the work  ' });
+  await expect(prediction).resolves.toEqual({ supported: true, text: 'Continue the work' });
+  await expect(f.bridge.handle({ method: 'suggestion', params: { turnId: second } })).resolves.toEqual({ supported: true, text: '' });
+  expect(f.frames.filter(frame => frame.method === 'message')).toHaveLength(1);
   f.bridge.close();
 });
 

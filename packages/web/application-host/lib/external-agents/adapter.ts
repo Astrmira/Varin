@@ -136,6 +136,7 @@ export function describeTurnExecution(
 export interface HarnessConnection {
   sessionId: string;
   capabilities: ExternalAgentCapabilities;
+  suggestNextInput?(nativeTurnId: string, signal: AbortSignal): Promise<NativeNextStep>;
   /** Native protocol occupancy, never billing counters or guessed model limits. */
   readonly contextUsage?: ExternalContextUsage | undefined;
   onContextUsage?(listener: (usage: ExternalContextUsage | undefined) => void): () => void;
@@ -161,3 +162,5 @@ export interface HarnessConnection {
   stop(): Promise<void>;
   close(): Promise<void>;
 }
+
+export type NativeNextStep = { kind: 'native'; text?: string } | { kind: 'unsupported' };

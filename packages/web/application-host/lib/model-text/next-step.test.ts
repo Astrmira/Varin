@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { HistoryItem, HistoryReference, Run, RuntimeEvent, ThreadSummary, AgentRuntimeStreamEvent } from '@varin/protocol';
+import type { HistoryItem, HistoryReference, QueuedInput, Run, RuntimeEvent, ThreadSummary, AgentRuntimeStreamEvent } from '@varin/protocol';
 import { createNextStepService } from './next-step.js';
 import { buildNextStepContext, NEXT_STEP_SYSTEM, NEXT_STEP_SCHEMA } from './next-step-context.js';
 import type { ModelTextInput, ModelTextResult } from './service.js';
@@ -21,7 +21,7 @@ function fixture(status: () => Promise<{ eventCursor: number }> = async () => ({
   let listener: (event: AgentRuntimeStreamEvent) => void = () => {};
   const events: RuntimeEvent[] = [];
   const runtime = {
-    thread: vi.fn(async () => thread), run: vi.fn(async () => run),
+    thread: vi.fn(async () => thread), run: vi.fn(async () => run), inputs: vi.fn(async () => []),
     context: vi.fn(async () => null), activeOperations: vi.fn(async () => []),
     historyPage: vi.fn(async (input: { headId?: string | null; beforeId?: string | null; limit?: number }) => {
       const end = input.beforeId ? references.findIndex(ref => ref.id === input.beforeId) + 1 : references.length;
@@ -46,7 +46,7 @@ function fixture(status: () => Promise<{ eventCursor: number }> = async () => ({
       generate: (input: Omit<ModelTextInput, 'model'>) => generate({ ...input, model }) })) } as unknown as Parameters<typeof createNextStepService>[0]['modelText'];
   const onError = vi.fn();
   const service = createNextStepService({ runtime, modelText, readSettings: async () => settings, onError });
-  return { service, runtime, generate, count, release, items, branch, run, onError, modelText,
+  return { service, runtime, generate, count, release, items, branch, run, thread, onError, modelText,
     settings: (value: unknown) => { settings = value; },
     notify: (cursor: number) => listener({ stream: 'durable', cursor } as AgentRuntimeStreamEvent),
     emit: (event: RuntimeEvent) => { events.push(event); listener({ stream: 'durable', cursor: event.cursor } as AgentRuntimeStreamEvent); } };
@@ -93,6 +93,39 @@ it('rejects a late result after a new user message advances the branch', async (
   complete({ text: '{"suggestion":"过期建议"}', requestId: 'request', providerId: 'chosen', modelId: 'fast' });
   expect(await work).toEqual({ status: 'stale' });
   await f.service.close();
+});
+
+it('ignores imported turns, falls back only when native suggestions are unsupported, and rejects late native results', async () => {
+  const f = fixture();
+  const queued = (state: QueuedInput['state']): QueuedInput => ({
+    id: 'next-input', thread_id: identity.threadId, branch_id: identity.branchId,
+    run_id: f.run.id, mode: 'next_run', state, revision: 1, cursor: 1, content: {},
+  });
+  f.thread.harness = { configurationId: 'fixture', harness: 'pi', profileId: 'pi', cwd: '/workspace', capabilities: null };
+  try {
+    expect(await f.service.read(identity, f.run.id, 'answer')).toEqual({ status: 'empty' });
+    f.thread.harness.harness = 'codex';
+    vi.mocked(f.runtime.inputs).mockResolvedValue([queued('delivered')]);
+    f.branch.active_run_id = f.run.id;
+    await f.service.trackNative(identity, f.run.id, async () => ({ kind: 'unsupported' }));
+    f.branch.active_run_id = null;
+    expect(await f.service.read(identity, f.run.id, 'answer')).toMatchObject({ status: 'ready', text: '好，再看看还有没有问题' });
+    expect(f.generate).toHaveBeenCalledOnce();
+
+    let complete!: () => void;
+    f.branch.active_run_id = f.run.id;
+    await f.service.trackNative(identity, f.run.id, () => new Promise(resolve => {
+      complete = () => resolve({ kind: 'native', text: '过期的 Codex 建议' });
+    }));
+    f.branch.active_run_id = null;
+    vi.mocked(f.runtime.inputs).mockClear();
+    const read = f.service.read(identity, f.run.id, 'answer');
+    await vi.waitFor(() => expect(f.runtime.inputs).toHaveBeenCalled());
+    vi.mocked(f.runtime.inputs).mockResolvedValue([queued('delivered'), queued('queued')]);
+    complete();
+    expect(await read).toEqual({ status: 'stale' });
+    expect(f.generate).toHaveBeenCalledOnce();
+  } finally { await f.service.close(); }
 });
 
 it('starts in the background from a durable completed Run without an open chat view', async () => {

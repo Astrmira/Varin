@@ -39,7 +39,7 @@ export function useThreadComposerCommands({ api, identity, snapshot, sourcePath,
   const nativeDisabled = disabled ?? (!snapshot ? t('common.loading') : undefined);
   return {
     new: { run: async () => { verify(); await startThreadFromNavigation(thread?.bot_id ? { botId: thread.bot_id } : { directory: sourcePath }); } },
-    branch: { disabled: nativeDisabled ?? (!branch?.head ? t('composer.menu.unavailable') : undefined), content: complete => <div className="space-y-2">
+    branch: thread?.harness ? undefined : { disabled: nativeDisabled ?? (!branch?.head ? t('composer.menu.unavailable') : undefined), content: complete => <div className="space-y-2">
       <ComposerActionForm description={t('composer.branch.current')} confirm={async () => { verify(); if (!branch?.head) throw new Error(t('composer.menu.unavailable')); await onFork(branch.head); }} onDone={complete} />
       <button type="button" onClick={() => { onHistory(); complete(); }}>{t('composer.branch.history')}</button>
     </div> },
@@ -50,13 +50,13 @@ export function useThreadComposerCommands({ api, identity, snapshot, sourcePath,
     context: { run: () => { verify(); openThreadContext(target, sourcePath, undefined, readOnly); } },
     usage: { content: <ThreadTokenUsage identity={target} /> },
     tasks: api.family ? { run: () => { verify(); useUIStore.getState().openContextPanelTab(useDirectoryStore.getState().currentDirectory, { mode: 'threads' }); } } : undefined,
-    goal: snapshot ? { content: <ThreadGoal api={api.goals} identity={target} goals={snapshot.goals} sourceRunId={run?.id} refresh={refresh} /> } : undefined,
+    goal: snapshot && !thread?.harness ? { content: <ThreadGoal api={api.goals} identity={target} goals={snapshot.goals} sourceRunId={run?.id} refresh={refresh} /> } : undefined,
     schedule: snapshot ? { disabled: nativeDisabled ?? (!run && !snapshot.thread.bot_id && !snapshot.followups.some(independentFollowup) ? t('followups.needsRun') : undefined), content: <ThreadFollowups api={api.followups} botId={snapshot.thread.bot_id} family={api.family} mediaRead={api.mediaRead} mediaContent={api.mediaContent} research={api.research} identity={target}
       run={run ?? undefined} operations={snapshot.operations} followups={snapshot.followups} pending={Boolean(disabled)} act={work => act(async () => { verify(); await work(); })} cancelObservation={id => act(async () => { verify(); await api.cancelOperation(id); })} /> } : undefined,
     memory: snapshot && (thread?.bot_id || snapshot.context.checkpoint?.personalization) ? { content: <ThreadMemory identity={target} botId={thread?.bot_id ?? null} basis={snapshot.context.checkpoint?.personalization} expanded /> } : undefined,
     bot: thread && (!thread.bot_id || thread.parent_thread_id) ? { content: complete => <React.Suspense fallback={<p>{t('common.loading')}</p>}><BotHandoffDialog embedded identity={target} onClose={complete} /></React.Suspense> } : undefined,
     mcp: { run: () => settings('mcp-connections') },
-    terminal: { run: () => { verify(); if (sourcePath) useUIStore.getState().openContextSurface(sourcePath, 'terminal'); else onSources(); } },
+    terminal: thread?.harness ? undefined : { run: () => { verify(); if (sourcePath) useUIStore.getState().openContextSurface(sourcePath, 'terminal'); else onSources(); } },
     pet: isDesktopShell() ? { run: () => settings('companion') } : undefined,
   };
 }

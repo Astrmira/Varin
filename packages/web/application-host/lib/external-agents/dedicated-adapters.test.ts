@@ -87,7 +87,7 @@ class Peer {
                     : {
                         jsonrpc: '2.0',
                         id: frame.id,
-                        error: { code: -32000, message: String(error.message) },
+                        error: { code: error instanceof HarnessProtocolError ? error.code : -32000, message: String(error.message) },
                       },
                 ),
             );
@@ -132,6 +132,22 @@ function sink() {
     started: vi.fn<(id: string) => void>(),
   };
 }
+
+it('stops requesting native predictions after Codex reports that the method is missing', async () => {
+  const peer = new Peer();
+  const original = peer.handler;
+  const method = 'thread/prediction/request';
+  peer.handler = (name, params) => {
+    if (name === method) throw new HarnessProtocolError(name, -32601, 'Method not found');
+    return original(name, params);
+  };
+  const codex = await connectCodex(peer.transport, '/workspace');
+  const { signal } = new AbortController();
+  await expect(codex.suggestNextInput!('old-turn', signal)).resolves.toEqual({ kind: 'unsupported' });
+  await expect(codex.suggestNextInput!('new-turn', signal)).resolves.toEqual({ kind: 'unsupported' });
+  expect(peer.frames.filter(frame => frame.method === method).map(frame => frame.params))
+    .toEqual([{ threadId: 'thread', sourceTurnId: 'old-turn' }]);
+});
 const codexEvent = (turnId: string, extra: RecordValue = {}) => ({
   threadId: 'thread',
   turnId,

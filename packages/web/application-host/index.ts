@@ -2618,6 +2618,7 @@ async function startHost(
   const unsubscribeNextStepSettings = modelsService.settings.subscribe(scope => { if (scope === 'global') { void nextSteps.settingsChanged(); void threadTitles.settingsChanged(); } });
   resources.own("unsubscribeNextStepSettings", unsubscribeNextStepSettings);
   threads.bindNextSteps(nextSteps);
+  externalAgents.bindNextSteps(nextSteps);
   threads.bindContextPolicy((run, signal) => contextService.presentation(run, signal));
   threads.bindSourceDirectory(sourceDirectory);
   threads.bindCreationDefaults((identity, signal) => agentRuntime.organizationCreationDefaults(identity.threadId, signal));
@@ -2891,6 +2892,7 @@ async function startHost(
   threads.bindHarnessRecovery((threadId, runId, signal) => externalAgents.reconcileThreadRun(threadId, runId, signal));
   threads.bindHarnessTerminal((identity, key, mode, principal, signal) => externalAgents.openThreadTerminal(identity, key, mode, principal, signal));
   threads.bindHarnessHistory((identity, principal, signal) => externalAgents.refreshThreadHistory(identity, principal, signal));
+  threads.bindHarnessOptions((threadId, refresh, canResume, signal) => externalAgents.readThreadOptions(threadId, refresh, signal, canResume));
   externalAgents.bindNativeSessionOrganization({
     projects: async () => sanitizeProjects((await readSettingsFromDisk()).projects) ?? [],
     placement: async (principal, projectId, signal) => {

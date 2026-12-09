@@ -190,7 +190,7 @@ export function SendLab() {
             <h1 className="text-2xl font-medium tracking-tight text-foreground md:text-3xl">我们要在 lab 中做什么？</h1>
           </Departure>
           <form className="space-y-2" onSubmit={submit}>
-            <ThreadComposer editorRef={editor} value={text} onChange={setText} identityKey={SESSION} placement={empty ? 'center' : 'bottom'}
+            <ThreadComposer executor={{ kind: 'native' }} editorRef={editor} value={text} onChange={setText} identityKey={SESSION} placement={empty ? 'center' : 'bottom'}
               models={[]} providerId="" modelId="" thinkingLevel="off" onModelChange={noop}
               modelDisabled={false} attachmentDisabled={false} imageDisabled={false} sendDisabled={!text.trim() || pending}
               pending={pending} active={Boolean(activeRunId)} retrying={false}

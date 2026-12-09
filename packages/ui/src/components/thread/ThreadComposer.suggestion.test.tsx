@@ -18,15 +18,24 @@ vi.mock('./useComposerExpansion', () => ({ useComposerExpansion: () => ({ slotRe
 vi.mock('../conversation/useFileDropField', () => ({ useFileDropField: () => {} }));
 vi.mock('@/hooks/usePrefersReducedMotion', () => ({ usePrefersReducedMotion: () => true }));
 vi.mock('@/components/icon/Icon', () => ({ Icon: () => null }));
-vi.mock('@/components/sections/agents/ModelSelector', () => ({ ModelSelector: () => null }));
+vi.mock('@/components/sections/agents/ModelSelector', () => ({ ModelSelector: () => <button type="button" aria-label="Varin model" /> }));
 vi.mock('@/components/dictation/ComposerDictation', () => ({ ComposerDictation: () => null }));
-vi.mock('./ThreadPermissionControl', () => ({ ThreadPermissionControl: () => null }));
+vi.mock('./ThreadPermissionControl', () => ({ ThreadPermissionControl: () => <button type="button" aria-label="Varin permissions" /> }));
 vi.mock('@/lib/extensions/workbench-registry', () => ({ WorkbenchContributionSlot: () => null }));
 vi.mock('@/components/motion/SwapIcon', () => ({ SwapIcon: ({ children }: React.PropsWithChildren) => children }));
 vi.mock('@/components/motion/SwapText', () => ({ SwapText: () => null }));
 vi.mock('motion/react', () => ({ useIsPresent: () => true, AnimatePresence: ({ children }: React.PropsWithChildren) => children, motion: { div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(({ children, ...props }, ref) => <div {...props} ref={ref}>{children}</div>) } }));
 vi.mock('@/components/ui/tooltip', () => ({ Tooltip: ({ children }: React.PropsWithChildren) => children, TooltipTrigger: ({ children }: React.PropsWithChildren) => children, TooltipContent: () => null }));
-vi.mock('@/components/ui/dropdown-menu', () => ({ DropdownMenu: ({ children }: React.PropsWithChildren) => children, DropdownMenuTrigger: ({ children }: React.PropsWithChildren) => children, DropdownMenuContent: ({ children }: React.PropsWithChildren) => editor.showMenus ? <div role="menu">{children}</div> : null, DropdownMenuItem: ({ children, onSelect }: React.PropsWithChildren<{ onSelect?(): void }>) => <button type="button" onClick={onSelect}>{children}</button>, DropdownMenuSeparator: () => <hr /> }));
+vi.mock('@/components/ui/dropdown-menu', () => ({
+  DropdownMenu: ({ children }: React.PropsWithChildren) => children,
+  DropdownMenuTrigger: ({ children }: React.PropsWithChildren) => children,
+  DropdownMenuContent: ({ children }: React.PropsWithChildren) => editor.showMenus ? <div role="menu">{children}</div> : null,
+  DropdownMenuItem: ({ children, onSelect }: React.PropsWithChildren<{ onSelect?(): void }>) => <button type="button" onClick={onSelect}>{children}</button>,
+  DropdownMenuLabel: ({ children }: React.PropsWithChildren) => children,
+  DropdownMenuRadioGroup: ({ children }: React.PropsWithChildren) => children,
+  DropdownMenuRadioItem: ({ children }: React.PropsWithChildren) => children,
+  DropdownMenuSeparator: () => <hr />,
+}));
 vi.mock('@/components/chat/CommandAutocomplete', () => ({ CommandAutocomplete: React.forwardRef((props: NonNullable<typeof editor.commandProps>, ref) => { editor.commandProps = props; React.useEffect(() => () => { editor.commandProps = undefined; }, []); React.useImperativeHandle(ref, () => ({ handleKeyDown: editor.menuKey })); return props.children; }) }));
 vi.mock('@/components/chat/FileMentionAutocomplete', () => ({ FileMentionAutocomplete: React.forwardRef((_props, ref) => { React.useImperativeHandle(ref, () => ({ handleKeyDown: editor.menuKey })); return null; }) }));
 // Exercise the real composer keyboard/form routing through the existing editor port.
@@ -71,7 +80,7 @@ function Harness({ initial = '', workspace = true, actions, identityKey = 'origi
   stopping?: boolean; onStop?(): void;
   active?: boolean; prepareSendMode?: React.ComponentProps<typeof ThreadComposer>['prepareSendMode'];
   initial?: string; workspace?: boolean; actions?: Record<string, ComposerCommandAction | undefined>; identityKey?: string;
-  external?: React.ComponentProps<typeof ThreadComposer>['external'];
+  external?: Extract<React.ComponentProps<typeof ThreadComposer>['executor'], { kind: 'harness' }>['options'];
   composerKey?: string; backendIdentity?: string; backendCommands?: React.ComponentProps<typeof ThreadComposer>['backendCommands'];
   onDraftChange?(value: string): void;
   suggestionError?: string;
@@ -81,7 +90,7 @@ function Harness({ initial = '', workspace = true, actions, identityKey = 'origi
   const [suggestion, setSuggestion] = React.useState<string | undefined>(suggestionError ? undefined : '好，继续完善吧');
   return <form ref={form => { if (form) form.requestSubmit = () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); }; }}
     onSubmit={event => { event.preventDefault(); sent.push(value); }}>
-    <ThreadComposer key={composerKey} commandActions={actions} identityKey={identityKey} backendIdentity={backendIdentity} backendCommands={backendCommands} external={external} backendControls={external ? <span>External harness</span> : undefined}
+    <ThreadComposer key={composerKey} commandActions={actions} identityKey={identityKey} backendIdentity={backendIdentity} backendCommands={backendCommands} executor={external ? { kind: 'harness', options: external } : { kind: 'native' }}
       editorRef={null} value={value} references={references} onChange={(next, nextReferences) => { setValue(next); setReferences(nextReferences ?? []); onDraftChange?.(next); }} suggestion={suggestion} suggestionError={suggestionError} onSuggestionDismiss={() => setSuggestion(undefined)}
       models={[]} providerId="provider" modelId="model" thinkingLevel="off" onModelChange={() => {}}
       modelDisabled={false} attachmentDisabled={false} imageDisabled={false} sendDisabled={false} pending={false} active={active} stopping={stopping} onStop={onStop} retrying={false} prepareSendMode={prepareSendMode}
@@ -305,11 +314,13 @@ it.each(['original', 'other-harness:session', undefined])('retains backend comma
 it('keeps external /model and /mode layers separate from same-named backend commands', async () => {
   editor.registrations = [command('model'), command('thinking'), command('permissions'), command('goal'), command('compact')];
   const change = vi.fn(), interact = vi.fn();
-  const external: NonNullable<React.ComponentProps<typeof ThreadComposer>['external']> = {
+  const external: Extract<React.ComponentProps<typeof ThreadComposer>['executor'], { kind: 'harness' }>['options'] = {
     capabilities: { resume: true, images: false, steering: false, models: [{ id: 'one', name: 'First external', thinkingLevels: ['low', 'high'] }, { id: 'two', name: 'Second external' }], current: { model: 'one', mode: 'plan' }, modes: [{ id: 'plan', name: 'Plan backend' }] },
     source: 'live', choice: {}, onChange: change, onInteract: interact,
   };
   await act(async () => root.render(<Harness external={external} backendIdentity="agent:session" backendCommands={[{ name: 'model', description: 'Agent model command' }, { name: 'mode', description: 'Agent mode command' }]} />));
+  expect(container.querySelector('[aria-label="external.composerModelAndThinking"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="Varin model"], [aria-label="Varin permissions"]')).toBeNull();
   await type('/mod');
   expect(editor.commandProps!.additionalCommands.filter(item => item.name === 'model').map(item => item.source)).toEqual(['varin', 'backend']);
   expect(editor.commandProps!.additionalCommands.filter(item => item.name === 'mode').map(item => item.source)).toEqual(['varin', 'backend']);
@@ -336,7 +347,7 @@ it('starts external preparation on focus or typing but not while mounting the co
 it.each([true, false])('offers only real external send choices (current-turn support: %s) and keeps Alt+Enter as next turn', async canSteer => {
   editor.showMenus = true;
   const prepareSendMode = vi.fn();
-  const external: NonNullable<React.ComponentProps<typeof ThreadComposer>['external']> = {
+  const external: Extract<React.ComponentProps<typeof ThreadComposer>['executor'], { kind: 'harness' }>['options'] = {
     choice: {}, onChange: () => {}, onInteract: () => {}, delivery: { mode: canSteer ? 'steer' : 'next_turn', canSteer },
   };
   await act(async () => root.render(<Harness initial="Existing draft" external={external} active prepareSendMode={prepareSendMode} />));

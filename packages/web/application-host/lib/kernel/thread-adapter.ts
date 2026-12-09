@@ -144,6 +144,15 @@ export class ThreadAdapter {
   bindHarnessTerminal(open: NonNullable<ThreadAdapter['harnessTerminal']>): void { this.harnessTerminal = open; }
   private refreshHarnessHistory?: (identity: ThreadIdentity, principal: string | null, signal?: AbortSignal) => Promise<void>;
   bindHarnessHistory(refresh: NonNullable<ThreadAdapter['refreshHarnessHistory']>): void { this.refreshHarnessHistory = refresh; }
+  private harnessOptions?: (threadId: string, refresh: boolean, canResume: boolean, signal?: AbortSignal) => ReturnType<import('@varin/application-client').ThreadsAPI['harnessOptions']>;
+  bindHarnessOptions(read: NonNullable<ThreadAdapter['harnessOptions']>): void { this.harnessOptions = read; }
+
+  async readHarnessOptions(identity: ThreadIdentity, refresh: boolean, signal?: AbortSignal) {
+    const thread = await this.requireIdentity(identity, signal);
+    if (!thread.harness?.hasSession || !this.harnessOptions)
+      throw Object.assign(new Error('This Thread has no external Agent session'), { code: 'harness-session-unavailable' });
+    return this.harnessOptions(thread.thread_id, refresh, !thread.branches.some(branch => branch.active_run_id), signal);
+  }
 
   async synchronizeHarnessHistory(identity: ThreadIdentity, signal?: AbortSignal) {
     const thread = await this.requireIdentity(identity, signal);

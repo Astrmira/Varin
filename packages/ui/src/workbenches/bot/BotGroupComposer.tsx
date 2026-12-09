@@ -92,7 +92,7 @@ export function BotGroupComposer({ groupId, editor, draft, onDraft, quote, onCle
       attachmentDisabled={busy} imageDisabled={busy} sendDisabled={busy || Boolean(gone.length) || !hasInput} pending={busy} active={false} retrying={false}
       onFiles={onFiles} onAttachImages={() => imageInput.current?.click()} onAttachPdfs={() => fileInput.current?.click()}
       hasInput={hasInput} workspaceLabel="" skills={[]} attachmentNames={draftAttachments.map(file => file.filename)}
-      groupDelivery={{ control: <>{target && <GroupThinkingControl key={target.membership} groupId={groupId} membership={target.membership}
+      executor={{ kind: 'group', control: <>{target && <GroupThinkingControl key={target.membership} groupId={groupId} membership={target.membership}
         name={displayName(target.botId)} revision={bots.find(bot => bot.id === target.botId)?.revision} busy={busy}
         choice={thinking?.membership === target.membership ? thinking : undefined} onChange={onThinking} />}{deliveryControl}</>,
         placeholder: listeners.length ? L('write') : L('mentionPlaceholder'), mentionLabel: L('mention'),

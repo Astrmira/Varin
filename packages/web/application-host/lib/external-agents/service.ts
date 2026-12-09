@@ -58,6 +58,13 @@ import type { ThreadAttachmentOwner } from '../kernel/thread-attachments.js';
 import { permissionService } from '../kernel/permission-service.js';
 
 type HarnessDraftInput = { key: string; configurationId: string; source?: {resourceOwner:import("@varin/protocol").SourceResourceOwner;path:string;expectedWorkspaceId?:string}; cwd?: string; title?: string; organization?: import('@varin/application-client').ConversationOrganizationPlacement };
+function claudeReportsSuggestions(version?: string): boolean {
+  // Agent SDK 0.2.49 documents the prompt_suggestion message for Claude Code 2.1.49.
+  const match = version?.match(/\b(\d+)\.(\d+)\.(\d+)\b/u);
+  if (!match) return true;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  return major! > 2 || major === 2 && (minor! > 1 || minor === 1 && patch! >= 49);
+}
 type Spawn = ReturnType<typeof createKernelProcessService>['spawn'];
 type SelectedNativeSession = Pick<NativeHistoryRead, 'namespace' | 'nativeId' | 'cwd'> & { projectId?: string };
 type HarnessImportReceipt = { threadId: string; branchId: string; head: string | null; created: boolean };
@@ -71,10 +78,15 @@ function boundConversation(id: string, binding: HarnessThreadBinding): ExternalC
 }
 interface ThreadConnection {
   conversation: ExternalConversation;
+  optionsOnly?: true;
+  promptSuggestions?: boolean;
   bind(sessionId: string, namespace: string, capabilities: import('@varin/application-client').ExternalAgentCapabilities, cwd: string): Promise<void>;
 }
 interface Live {
   cwd: string;
+  namespace: string;
+  optionsOnly?: boolean;
+  promptSuggestions?: boolean;
   attachments?: ExternalAttachmentOwner;
   remoteAttachments?: <T extends Pick<ExternalAttachmentOwner, 'readExternal' | 'externalPath'>>(owner: T) => T;
   configuration: ExternalAgentConfiguration;
@@ -102,6 +114,8 @@ interface ExternalTerminalOwner {
 }
 
 export class ExternalAgentsService {
+  private nextSteps?: Pick<import('../model-text/next-step.js').NextStepService, 'nativeEnabled' | 'trackNative' | 'cancelNative'>;
+  bindNextSteps(owner: NonNullable<ExternalAgentsService['nextSteps']>): void { this.nextSteps = owner; }
   private readonly historyReferenceKey = randomBytes(32);
   private readonly installer: ExternalAgentInstaller;
   private readonly programs: ReturnType<typeof createExternalPrograms>;
@@ -924,7 +938,9 @@ export class ExternalAgentsService {
     const opening = Promise.resolve()
       .then(async () => {
         const live = this.connections.get(id);
-        if (live && !authMethodId && !live.closing && !live.failure && !live.peer.disconnected && !live.connection.failure && (!launch || live.launchKey === launchKey(launch))) return live;
+        if (live && !authMethodId && !live.closing && !live.failure && !live.peer.disconnected && !live.connection.failure
+          && (!launch || live.launchKey === launchKey(launch))
+          && (thread.promptSuggestions === undefined || live.promptSuggestions === thread.promptSuggestions)) return live;
         this.connectionStates.set(id, { status: 'preparing' });
         this.notify(id);
         if (live) {
@@ -1070,14 +1086,16 @@ export class ExternalAgentsService {
           : config.harness === 'pi'
             ? await connectPi(peer, c.sessionId, version === undefined ? {} : { version })
             : config.harness === 'claude'
-              ? await connectClaude(peer, { command: launch.command, args: launch.args }, executionCwd, c.sessionId)
+              ? await connectClaude(peer, { command: launch.command, args: launch.args }, executionCwd, c.sessionId,
+                thread.promptSuggestions === true && claudeReportsSuggestions(version))
               : await connectAcp(peer, executionCwd, c.sessionId, { profile: getExternalAgentProfile(config.profileId ?? config.id), authMethodId, files: prepared.files });
       const agentVersion = version ?? connection.capabilities.protocol?.agentVersion;
       signal.throwIfAborted();
       if (!namespace) throw new Error('The native session store could not be identified');
       await thread.bind(connection.sessionId, namespace, connection.capabilities, executionCwd);
       if (this.stopping) throw new Error('External Agent service stopped during connection');
-      const live: Live = { cwd: executionCwd,
+      const live: Live = { cwd: executionCwd, namespace, optionsOnly: thread.optionsOnly ?? false,
+        ...(config.harness === 'claude' ? { promptSuggestions: thread.promptSuggestions ?? false } : {}),
         ...(prepared.remoteAttachments ? { remoteAttachments: prepared.remoteAttachments } : {}), configuration: config, capabilityGeneration, ...(agentVersion ? { agentVersion } : {}),
         dispose: [], connection, events: createHarnessSessionEvents(connection), peer, launchKey: launchKey(config) };
       await this.cacheCapabilities(live);
@@ -1399,6 +1417,42 @@ export class ExternalAgentsService {
     }, signal);
   }
 
+  async readThreadOptions(id: string, refresh: boolean, signal?: AbortSignal, canResume = true): ReturnType<import('@varin/application-client').ThreadsAPI['harnessOptions']> {
+    return this.withLiveUse(id, async () => {
+      const binding = await this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId: id }, signal);
+      const session = binding?.session;
+      if (!binding || !session) throw new ExternalAgentError('harness-session-unavailable', 'The original Agent session is unavailable', 404);
+      const existing = this.connections.get(id);
+      if ((!refresh || !canResume) && existing && !existing.closing && !existing.failure && !existing.peer.disconnected && !existing.connection.failure)
+        return { capabilities: existing.connection.capabilities, source: 'session' };
+      if ((!refresh || !canResume) && binding.capabilities) return { capabilities: binding.capabilities, source: 'session' };
+      if (!refresh || !canResume) {
+        const cached = (await this.settings(signal, binding.source?.resource_owner)).capabilityCache?.[binding.configurationId]?.capabilities;
+        if (cached) {
+          // The shared catalogue belongs to the launch configuration. Current values belong to a session.
+          const { current: _current, configOptions, models, ...catalogue } = cached;
+          const withoutValues = (options: NonNullable<typeof configOptions>) =>
+            options.map(({ currentValue: _value, ...option }) => option);
+          return { source: 'cache', capabilities: { ...catalogue, ...(configOptions ? { configOptions: withoutValues(configOptions) } : {}),
+            models: models.map(model => model.configOptions ? { ...model, configOptions: withoutValues(model.configOptions) } : model) } };
+        }
+      }
+      if (binding.terminalSessionId) throw new ExternalAgentError('harness-terminal-active', 'Close the original terminal before reconnecting', 409);
+      if (!canResume) throw new ExternalAgentError('conversation_busy', 'The external Agent session is already in use', 409);
+      signal?.throwIfAborted();
+      const live = await this.connection(id, binding.preparedLaunch ?? binding.delegation?.launch, undefined, {
+        conversation: boundConversation(id, binding),
+        optionsOnly: true,
+        bind: async (sessionId, namespace) => {
+          if (session.sessionId !== sessionId || session.namespace !== namespace)
+            throw new ExternalAgentError('native_store_changed', 'The original Agent session changed', 409);
+        },
+      });
+      if (refresh && live.connection.capabilities.modelsError) await live.connection.refreshCapabilities?.();
+      return { capabilities: live.connection.capabilities, source: 'session' };
+    });
+  }
+
   async refreshThreadHistory(identity: import('@varin/application-client').ThreadIdentity, principalId: string | null, signal?: AbortSignal) {
     const { threadId, branchId } = identity;
     const [binding, known] = await Promise.all([
@@ -1451,13 +1505,21 @@ export class ExternalAgentsService {
     };
     try {
       signal.throwIfAborted();
+      await this.nextSteps?.cancelNative(id);
+      const nativeSuggestions = (binding.harness === 'codex' || binding.harness === 'claude')
+        && await this.nextSteps?.nativeEnabled(identity, signal).catch(() => false) === true;
       live = await this.connection(id, binding.preparedLaunch ?? binding.delegation?.launch, undefined, {
         conversation,
+        ...(binding.harness === 'claude' ? { promptSuggestions: nativeSuggestions } : {}),
         bind: (sessionId, namespace, capabilities, cwd) => progress<void>('bind', { session: { sessionId, namespace }, capabilities, cwd }),
       });
       signal.throwIfAborted();
       const connection = live.connection;
       const cwd = live.cwd;
+      if (live.optionsOnly) {
+        await progress<void>('bind', { session: { sessionId: connection.sessionId, namespace: live.namespace }, capabilities: connection.capabilities, cwd });
+        live.optionsOnly = false;
+      }
       const permissions = {
         readExternal: (_conversation, ref, requestSignal) => attachments.read(identity, ref, requestSignal),
         externalPath: (_conversation, ref, requestSignal) => attachments.path(identity, ref, runId, requestSignal, binding.source),
@@ -1640,6 +1702,16 @@ export class ExternalAgentsService {
         } });
       }
       if (signal.aborted) await closing;
+      if (!signal.aborted && dispatched && result.status === 'completed' && nativeSuggestions && result.nativeId && connection.suggestNextInput) {
+        const nativeId = result.nativeId;
+        const suggest = connection.suggestNextInput.bind(connection);
+        const tracked = await this.nextSteps?.trackNative(identity, runId, until => this.withLiveUse(id, () => suggest(nativeId, until)), signal)
+          .catch(error => {
+            this.deps.onError?.('harness-next-step', error instanceof Error ? error : new Error(String(error)));
+            return false;
+          });
+        if (!tracked && binding.harness === 'claude') await suggest(nativeId, AbortSignal.abort());
+      }
       if (signal.aborted || result.status === 'completed') return { kind: 'complete' };
       return { kind: 'fail', error: { code: 'harness_turn_failed', message: result.error ?? 'The harness did not complete the turn' } };
     } catch (error) {

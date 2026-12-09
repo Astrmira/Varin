@@ -37,6 +37,8 @@ export class ClaudeBridge {
   private closed = false;
   private failure?: Error;
   private turnId: string | undefined;
+  private promptSuggestions = false;
+  private prediction: { turnId: string; result: Promise<string>; settle(value: string): void } | undefined;
   private boundTurn: string | undefined;
   private unprovenNotice = false;
   private turnControl = new AbortController();
@@ -141,6 +143,7 @@ export class ClaudeBridge {
     if (this.closed) return;
     this.closed = true;
     this.turnControl.abort();
+    this.prediction?.settle('');
     this.withdrawCorrelations();
     this.queue.length = 0;
     this.wake?.();
@@ -166,6 +169,7 @@ export class ClaudeBridge {
     if (message.method === 'initialize') {
       if (this.session) throw new Error('Claude bridge is already initialized');
       this.sessionId = text(p.sessionId) || randomUUID();
+      this.promptSuggestions = p.promptSuggestions === true;
       const launcher = record(p.launcher),
         startupArgs = Array.isArray(launcher.args) ? launcher.args.map(String) : [];
       const options: Options = {
@@ -182,6 +186,7 @@ export class ClaudeBridge {
         systemPrompt: { type: 'preset', preset: 'claude_code' },
         settingSources: ['user', 'project', 'local'],
         includePartialMessages: true,
+        promptSuggestions: this.promptSuggestions,
         ...(p.sessionId ? { resume: this.sessionId } : { sessionId: this.sessionId }),
         canUseTool: async (name, input, options) => {
           const turnId = this.turnId;
@@ -246,6 +251,7 @@ export class ClaudeBridge {
         return {
           sessionId: this.sessionId,
           bridgeProtocol: 2,
+          promptSuggestions: this.promptSuggestions,
           sdkVersion,
           models: initialized.models,
           modes: this.modes,
@@ -259,6 +265,11 @@ export class ClaudeBridge {
       }
     }
     if (!this.session) throw new Error('Claude bridge has not initialized');
+    if (message.method === 'suggestion') {
+      if (!this.promptSuggestions) return { supported: false };
+      const prediction = this.prediction;
+      return { supported: true, text: prediction && prediction.turnId === p.turnId ? await prediction.result : '' };
+    }
     if (message.method === 'context_usage') {
       // Native summary avoids extra token-count API requests. Older CLIs may
       // reject this control; the caller keeps occupancy unknown in that case.
@@ -320,6 +331,7 @@ export class ClaudeBridge {
         }),
       ];
       this.turnId = uuid;
+      this.prediction = undefined;
       this.turnControl = new AbortController();
       this.boundTurn = undefined;
       this.unprovenNotice = false;
@@ -393,6 +405,10 @@ export class ClaudeBridge {
             ['background_tasks_changed', 'task_started', 'task_progress', 'task_notification'].includes(text(event.subtype)))
           this.emit({ jsonrpc: '2.0', method: 'activity',
             params: { sessionId: this.sessionId, message: event } });
+        if (event.type === 'prompt_suggestion') {
+          this.prediction?.settle(text(event.suggestion).trim());
+          continue;
+        }
         const turnId = this.turnId;
         if (!turnId) continue;
         const user = text(event.user_message_uuid);
@@ -432,6 +448,11 @@ export class ClaudeBridge {
         if (parent && !this.nativeTools.has(parent)) continue;
         if (this.boundTurn === turnId) for (const id of toolIds) this.nativeTools.add(id);
         this.projectCorrelations();
+        if (event.type === 'result' && event.subtype === 'success' && event.is_error !== true && this.promptSuggestions) {
+          let settle!: (value: string) => void;
+          const result = new Promise<string>(resolve => { settle = resolve; });
+          this.prediction = { turnId, result, settle };
+        }
         this.emit({
           jsonrpc: '2.0',
           method: 'message',

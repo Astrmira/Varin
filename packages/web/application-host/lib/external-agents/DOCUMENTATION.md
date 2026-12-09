@@ -36,3 +36,6 @@ The application-client derives tool presentation from the recorded protocol fact
 
 The shared composer supports recipient selection, handoff and Bot workflows. Thread notices use the conversation title. ACP file edits use the native file owner and participate in Recovery;
 direct CLI or shell changes have the coverage described in [Recovery](../recovery/DOCUMENTATION.md).
+
+Opened Threads read model and mode options from their bound session or the execution Host's configuration cache. A cold read resumes the original session without admitting an input.
+[Next-step suggestions](../model-text/next-step.ts) share the Thread endpoint and settings. Codex and Claude Code keep their connection through prediction delivery or failure. Suggestions belong to the completed Run and its branch head.

@@ -64,7 +64,7 @@ function ConversationCanvas({ item, path, onMove }: { item: Conversation; path: 
       {entries.length ? <div className="relative min-h-0 flex-1"><ConversationContext.Provider value={{ ...presentation, identity: { ...presentation.identity, threadId: item.id } }}><ChatTimeline sessionId={item.id} cwd="/workspace/Varin" entries={entries} leafId={entries.at(-1)?.id ?? null} toolExecutions={{}} /></ConversationContext.Provider></div>
         : <div className="flex flex-1 flex-col items-center justify-center gap-4"><VarinLogo width={26} height={26} decorative className="text-muted-foreground" /><h2 className="text-xl font-medium">开始一段新的会话</h2><button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={onMove}>保存到 {path || '未分类'}</button></div>}
       <div className="thread-composer-stack shrink-0"><form onSubmit={submit}>
-        <ThreadComposer editorRef={editor} value={draft} onChange={setDraft} identityKey={`organization-${item.id}`} placement="bottom"
+        <ThreadComposer executor={{ kind: 'native' }} editorRef={editor} value={draft} onChange={setDraft} identityKey={`organization-${item.id}`} placement="bottom"
           models={models} providerId="openai" modelId="gpt-6.1-sol" thinkingLevel="high" onModelChange={noOp}
           modelDisabled={false} attachmentDisabled={false} imageDisabled={false} sendDisabled={!draft.trim()}
           pending={false} active={false} retrying={false}

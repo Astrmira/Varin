@@ -314,6 +314,7 @@ export function createThreadsHttpAPI(): ThreadsAPI {
     reconcileHarnessRun: (runId, signal) => post('run/reconcile-harness', { runId }, signal),
     openHarnessTerminal: (identity, key, mode) => post('harness/open-terminal', { ...identity, key, mode }),
     refreshHarnessHistory: (identity, signal) => post('harness/refresh-history', identity, signal),
+    harnessOptions: (identity, refresh, signal) => post('harness/options', { ...identity, ...(refresh ? { refresh } : {}) }, signal),
     async retryPreparation(runId) { await post('run/retry-preparation', { runId }); }, events: cursor => post('events', { cursor }),
     async observe(cursor, listener, { signal, threadIds, observationId, onReady }) {
       const lifetime = new AbortController();

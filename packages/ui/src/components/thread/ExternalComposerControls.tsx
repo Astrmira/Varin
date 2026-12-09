@@ -20,6 +20,7 @@ import './external-composer.css';
 
 export interface ExternalComposerOptions {
   capabilities?: ExternalAgentCapabilities;
+  loadError?: string;
   source?: 'live' | 'cached';
   choice: ExternalSessionChoice;
   disabled?: boolean;
@@ -87,11 +88,20 @@ function thinkingStops(options: ExternalComposerOptions, t: Translate) {
   });
 }
 
+function thinkingName(level: string | undefined, stops: SelectorValue[], t: Translate) {
+  if (!level) return undefined;
+  const known = THINKING_LEVELS.find(item => item === level);
+  return stops.find(stop => stop.id === level)?.name ?? (known ? t(`settings.agents.thinking.${known}`) : level);
+}
+
 function ThinkingSection({ options, onComplete }: { options: ExternalComposerOptions; onComplete?(): void }) {
   const { t } = useI18n();
   const stops = thinkingStops(options, t);
   const { selected, current } = selector(options, 'thinking', t);
-  if (stops.length < 2) return stops.length === 1 ? <p className="external-composer-section-label">{t('external.composerThinking')} · {stops[0]!.name}</p> : null;
+  if (stops.length < 2) {
+    const name = thinkingName(selected ?? current, stops, t) ?? stops[0]?.name;
+    return name ? <p className="external-composer-section-label">{t('external.composerThinking')} · {name}</p> : null;
+  }
   return <div className="external-composer-thinking">
     <ThinkingSlider key={JSON.stringify(stops.map(stop => stop.id))} label={t('external.composerThinking')}
       stops={stops} value={selected || current} disabled={options.disabled}
@@ -144,13 +154,14 @@ function ChoiceRows({ rows, value, label, search, disabled, models, onSelect }: 
 function ModelSection({ options, onComplete }: { options: ExternalComposerOptions; onComplete?(): void }) {
   const { t } = useI18n();
   const { capabilities } = options;
+  const error = options.loadError ?? capabilities?.modelsError;
   const [query, setQuery] = React.useState('');
   const search = React.useRef<HTMLInputElement>(null);
   const rows = capabilities?.models ?? [];
   const visible = rows.filter(row => [row.name, row.id, row.provider].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const label = t('external.model');
   const chooseModel = (id: string) => { choose(options, 'model', id); onComplete?.(); };
-  if (!rows.length && capabilities && !capabilities.modelsError && !options.choice.model) return null;
+  if (!rows.length && capabilities && !error && !options.choice.model) return null;
   return <section className="external-composer-section" aria-label={label}>
     <p className="external-composer-section-label">{label}</p>
     {rows.length > 8 && <label className="external-composer-search">
@@ -165,13 +176,13 @@ function ModelSection({ options, onComplete }: { options: ExternalComposerOption
           }
         }} />
     </label>}
-    {capabilities?.modelsError && <div role="alert" className="space-y-1 px-2 py-1 text-destructive">
-      <p>{t('external.modelsError')}: {capabilities.modelsError}</p>
+    {error && <div role="alert" className="space-y-1 px-2 py-1 text-destructive">
+      <p>{t('external.modelsError')}: {error}</p>
       {options.onRetryModels && <button type="button" disabled={options.disabled || options.retryDisabled || Boolean(options.retryDisabledReason)}
-        className="rounded border px-2 py-1 text-foreground" onClick={options.onRetryModels}>{t(capabilities.modelsRefresh ? 'external.retryModels' : 'external.reconnect')}</button>}
+        className="rounded border px-2 py-1 text-foreground" onClick={options.onRetryModels}>{t(capabilities?.modelsRefresh ? 'external.retryModels' : 'external.reconnect')}</button>}
       {options.retryDisabledReason && <p className="text-muted-foreground">{options.retryDisabledReason}</p>}
     </div>}
-    {!capabilities && <p className="external-composer-section-label">{t('external.capabilitiesPending')}</p>}
+    {!capabilities && !error && <p className="external-composer-section-label">{t('external.capabilitiesPending')}</p>}
     <div className={cn(rows.length > 8 && 'external-composer-model-list')}>
       <ChoiceRows rows={visible} value={options.choice.model || capabilities?.current?.model} label={label} search={search}
         disabled={options.disabled} models onSelect={chooseModel} />
@@ -299,7 +310,7 @@ export function ExternalModelControls({ options, compact }: { options: ExternalC
   const modelName = values.find(row => row.id === value)?.name ?? value ?? t('external.model');
   const stops = thinkingStops(options, t);
   const thinking = selector(options, 'thinking', t);
-  const effort = stops.length > 1 ? stops.find(stop => stop.id === (thinking.selected ?? thinking.current))?.name : undefined;
+  const effort = thinkingName(thinking.selected ?? thinking.current, stops, t);
   const flags = externalGenericOptions(options.choice, options.capabilities).filter(config =>
     config.category === 'model_config' && config.type === 'boolean' && configValue(options, config) === 'true');
   const label = t('external.composerModelAndThinking');

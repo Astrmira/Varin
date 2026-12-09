@@ -55,16 +55,21 @@ const directoryPathKey = (path: string) => {
   return /^[a-z]:/iu.test(normalized) || normalized.startsWith('//') ? normalized.toLowerCase() : normalized;
 };
 
+export type ComposerExecutor =
+  | { kind: 'native' }
+  | { kind: 'harness'; options: ExternalComposerOptions }
+  | { kind: 'group'; control: React.ReactNode; members: readonly ComposerMenuItem[]; mentionLabel: string; placeholder: string };
+
 export function ThreadComposer({ editorRef, value, onChange, interactions, models, providerId, modelId, thinkingLevel, onModelChange,
   modelDisabled, attachmentDisabled, imageDisabled, sendDisabled: sendUnavailable, pending, active, stopping = false, retrying, suggestion, suggestionError, onSuggestionDismiss, prepareSendMode, previewingSubmission,
-  onFiles, onAttachImages, onAttachPdfs, onStop, onGoal, goalArmed, children, attachmentNames, imageReferences, skills, hasInput, onWorkspace, workspaceLabel, workspacePath, permissionWorkspacePath, identityKey, messageHistory: sentMessageHistory = [], placement = 'bottom', queue, onCompact, onOpenHistory, agentControls, backendControls, api, identity, source, references, commandActions, onReferenceSelect, backendCommands, referenceScope, pendingSource, directoryLocation, allowDirectoryImport = true, attachmentCandidates, backendIdentity, external, connectionStatus, groupDelivery }: {
+  onFiles, onAttachImages, onAttachPdfs, onStop, onGoal, goalArmed, children, attachmentNames, imageReferences, skills, hasInput, onWorkspace, workspaceLabel, workspacePath, permissionWorkspacePath, identityKey, messageHistory: sentMessageHistory = [], placement = 'bottom', queue, onCompact, onOpenHistory, agentControls, executorSelector, api, identity, source, references, commandActions, onReferenceSelect, backendCommands, referenceScope, pendingSource, directoryLocation, allowDirectoryImport = true, attachmentCandidates, backendIdentity, executor, connectionStatus }: {
   editorRef: React.Ref<ComposerEditorHandle>; value: string; onChange(value: string, references?: readonly ComposerReference[], interactions?: readonly InteractionRange[]): void;
   previewingSubmission?: boolean;
   interactions?: readonly InteractionRange[];
   referenceScope?: string; references?: readonly ComposerReference[]; api?: ThreadsAPI; identity?: ThreadIdentity; source?: ThreadSource | null; pendingSource?: ThreadDraftSkillOptions['source'];
   directoryLocation?: { local: boolean; path?: string; live: boolean } | null;
   allowDirectoryImport?: boolean;
-  external?: ExternalComposerOptions; connectionStatus?: React.ReactNode;
+  executor: ComposerExecutor; connectionStatus?: React.ReactNode;
   backendIdentity?: string; attachmentCandidates?: readonly ComposerAttachmentCandidate[];
   backendCommands?: Array<{ name: string; description: string; inputHint?: string }>;
   commandActions?: Record<string, ComposerCommandAction | undefined>;
@@ -83,9 +88,11 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   permissionWorkspacePath?: string;
   children?: React.ReactNode; attachmentNames: string[]; imageReferences?: readonly number[]; skills: string[];
   agentControls?: React.ReactNode;
-  backendControls?: React.ReactNode;
-  groupDelivery?: { control: React.ReactNode; members: readonly ComposerMenuItem[]; mentionLabel: string; placeholder: string };
+  executorSelector?: React.ReactNode;
 }) {
+  const external = executor.kind === 'harness' ? executor.options : undefined;
+  const groupDelivery = executor.kind === 'group' ? executor : undefined;
+  const nativeControls = executor.kind === 'native';
   const { t } = useI18n();
   const hostLink = React.useContext(MobileHostConnectionContext);
   const sendDisabled = sendUnavailable || Boolean(hostLink && hostLink.state !== 'connected');
@@ -125,7 +132,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
     if (!directories.length) return;
     const dropScope = currentIdentity.current;
     const selected = directoryLocation ?? (pendingSource && { local: pendingSource.resourceOwner.kind === 'local', path: pendingSource.path, live: true });
-    const nativeDirectoryImport = allowDirectoryImport && !external && !backendIdentity && !groupDelivery;
+    const nativeDirectoryImport = allowDirectoryImport && nativeControls;
     void (async () => {
       try {
         if (groupDelivery) throw new Error(t('composer.directory.unsupported'));
@@ -134,7 +141,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
           entry, path: file && getRuntimeKey() === 'local' ? desktopDroppedFilePath(file) : undefined,
         }));
         let useDesktopPath = selected?.local === true && selected.live;
-        if (!selected && api && candidates.some(candidate => candidate.path)) {
+        if (nativeControls && !selected && api && candidates.some(candidate => candidate.path)) {
           // A desktop can have a default execution workspace on another machine.
           const directory = await api.sources.list(identity ?? null, undefined, { refresh: false }).catch(() => undefined);
           const workspaces = directory?.workspace;
@@ -207,7 +214,6 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
     pendingHistoryTextRef.current = null; resetHistory();
   }, [scope, resetHistory]);
   const sending = pending;
-  const nativeControls = backendControls === undefined && !groupDelivery;
   const placeholder = groupDelivery?.placeholder ?? t('chat.chatInput.placeholder.task');
   const loading = false;
   const aborting = active && stopping;
@@ -264,7 +270,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   const actions: Record<string, ComposerCommandAction | undefined> = {
     settings: { run: () => settings() }, shortcuts: { run: () => settings('shortcuts') },
     skills: nativeControls ? { run: () => settings('skills') } : undefined,
-    ...(onCompact ? { compact: { run: onCompact } } : {}), ...(onOpenHistory ? { tree: { run: onOpenHistory } } : {}),
+    ...(nativeControls && onCompact ? { compact: { run: onCompact } } : {}), ...(onOpenHistory ? { tree: { run: onOpenHistory } } : {}),
     ...(onGoal && nativeControls ? { goal: { run: onGoal } } : {}),
     attachments: { content: <div>{children || <p>{t('composer.emptyAttachments')}</p>}</div> },
     ...(nativeControls ? {
@@ -319,7 +325,8 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
     knownSlashNames: new Set([...skills.map(name => `skill:${name}`), ...varinCommands.map(command => command.name)]), attachmentFilenames: attachmentNames, imageReferences }), [knownAgentNames, confirmedMentions, skills, varinCommands, attachmentNames, imageReferences]);
   const modelControls = <div className="conversation-composer-configuration flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
     {external && <ExternalModelControls key={backendIdentity} options={external} compact={compactToolbar} />}
-    {backendControls ?? <>
+    {executorSelector}
+    {nativeControls && <>
       <ThinkingControl key={JSON.stringify([scope, providerId, modelId])} {...thinking} compact={compactToolbar} onSelect={level => chooseModel(providerId, modelId, level)} />
       <ModelSelector providerId={providerId} modelId={modelId} variant="composer" disabled={modelDisabled} allowNone={false}
         open={modelPickerOpen} onOpenChange={setModelPickerOpen}
@@ -574,7 +581,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
           {commandError && <p role="alert" className="px-3 py-2 typography-meta text-destructive">{commandError}</p>}
           <AnimatePresence initial={false}>
           {autocomplete?.kind === 'command' ? <CommandAutocomplete key="command" ref={commandRef} additionalCommands={varinCommands}
-            api={api} identity={identity} source={source} pendingSource={pendingSource} native={backendControls === undefined}
+            api={api} identity={identity} source={source} pendingSource={pendingSource} native={nativeControls}
             cwd={workspacePath} sessionId={identityKey} searchQuery={autocomplete.query} menuId={menuId} onActive={setActiveOption}
             onCommandSelect={handleCommandSelect} onClose={closeMenu} title={layer?.label} onBack={() => { setLayer(undefined); setCommandError(undefined); inputRef.current?.focus(); }}>
               {layer ? typeof actions[layer.name]?.content === 'function' ? (actions[layer.name]!.content as (complete: () => void, context?: ComposerCommandDraftContext) => React.ReactNode)(() => { if (scope === currentIdentity.current) consumeFragment(); }, { text: value.slice(0, autocomplete.from) + value.slice(autocomplete.to), selectedText: (() => { const selection = inputRef.current?.getSelection(); return selection ? value.slice(selection.start, selection.end) : ''; })() }) : actions[layer.name]?.content as React.ReactNode : undefined}
@@ -584,8 +591,8 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
             status={!groupMentions.length ? <p className="px-2 py-3 typography-meta text-muted-foreground">{t('chat.fileMentionAutocomplete.empty')}</p> : undefined}
             onChoose={id => { const member = groupMentions.find(item => item.id === id); if (member) applyReference(`@${member.label}`, { kind: 'group-member', botId: id }); }} />
             : autocomplete?.kind === 'mention' ? <FileMentionAutocomplete key="mention" ref={mentionRef} searchQuery={autocomplete.query}
-            api={backendControls === undefined ? api : undefined} identity={identity} source={source} pendingSource={pendingSource} menuId={menuId} onActive={setActiveOption} workspacePath={workspacePath}
-            attachments={attachmentCandidates} fileSelectionDisabled={backendControls === undefined ? undefined : t('external.attachments')}
+            api={nativeControls ? api : undefined} identity={identity} source={source} pendingSource={pendingSource} menuId={menuId} onActive={setActiveOption} workspacePath={workspacePath}
+            attachments={attachmentCandidates} fileSelectionDisabled={external ? t('external.attachments') : undefined}
             onAttachmentSelect={candidate => { if (candidate.attachment) applyReference(`@${candidate.name}`, { kind: 'attachment', attachment: candidate.attachment }); else if (candidate.fileId) applyReference(`@${candidate.name}`, { kind: 'draft-file', fileId: candidate.fileId }); }}
             onThreadSelect={(target, name) => applyReference(`@${name}`, { kind: 'thread', identity: target })}
             onFileSelect={handleFileSelect} onClose={closeMenu} /> : null}
@@ -617,12 +624,12 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
                 }}>
                   <DropdownMenuItem disabled={groupComposer && sending} onSelect={() => openPicker('mention')} className="gap-2.5 py-1.5">
                     <Icon name={groupDelivery ? 'group' : 'file'} className="size-4" />
-                    {groupDelivery?.mentionLabel ?? t(backendControls !== undefined ? 'chat.composer.referenceAttachment' : botWorkbench ? 'chat.composer.botReference' : 'chat.composer.reference')}
+                    {groupDelivery?.mentionLabel ?? t(external ? 'chat.composer.referenceAttachment' : botWorkbench ? 'chat.composer.botReference' : 'chat.composer.reference')}
                     <span className="ml-auto pl-4 text-muted-foreground" aria-hidden="true">@</span>
                   </DropdownMenuItem>
                   {!groupDelivery && <DropdownMenuItem onSelect={() => openPicker('command')} className="gap-2.5 py-1.5">
                     <Icon name="command" className="size-4" />
-                    {t(backendControls !== undefined ? 'chat.chatInput.actions.commands' : 'chat.composer.commands')}
+                    {t(external ? 'chat.chatInput.actions.commands' : 'chat.composer.commands')}
                     <span className="ml-auto pl-4 text-muted-foreground" aria-hidden="true">/</span>
                   </DropdownMenuItem>}
                   <DropdownMenuSeparator />
