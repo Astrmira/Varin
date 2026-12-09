@@ -220,6 +220,9 @@ export interface ManagedSourceService {
   externalNativeSessions(principal: ManagedSourcePrincipal, input: {
     coordinatorHostId: string; configurationId: string; query: import('../external-agents/native-sessions.js').NativeSessionQuery;
   }, signal?: AbortSignal): Promise<import('../external-agents/native-sessions.js').NativeSessionResult>;
+  externalNativeHistoryBatch(principal: ManagedSourcePrincipal, input: {
+    coordinatorHostId: string; configurationId: string; reads: import('../external-agents/native-sessions.js').NativeHistoryRead[];
+  }, report: import('../external-agents/native-sessions.js').NativeHistoryReporter, signal?: AbortSignal): Promise<void>;
   externalFile(principal: ManagedSourcePrincipal, input: ManagedSourceAddress & { processId: string; input: import('../external-agents/acp-files.js').AcpFileRequest }, signal?: AbortSignal): Promise<{ content?: string }>;
   externalTerminal(principal: ManagedSourcePrincipal, input: ManagedExternalTerminalRequest, signal?: AbortSignal): Promise<ManagedExternalTerminalResult>;
   externalConfigure(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; value: Pick<import('@varin/application-client').ExternalAgentSettings, 'agents' | 'defaultAgent'>; expectedRevision: number; key: string }, signal?: AbortSignal): Promise<import('@varin/application-client').ExternalAgentSettings>;

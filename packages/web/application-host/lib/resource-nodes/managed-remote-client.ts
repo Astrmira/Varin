@@ -1,4 +1,5 @@
-import {consumeManagedTerminalFrames} from '@varin/application-client';
+import { consumeManagedTerminalFrames, readJsonLines } from '@varin/application-client';
+import type { NativeHistoryBatchEvent } from '../external-agents/native-sessions.js';
 import { createHash, randomUUID } from "node:crypto";
 import { threadSourceFailureMessage } from '@varin/application-client';
 import type { StorageCleanupPreview, StorageCleanupReceipt, StorageDevice, StorageInventory, StorageScope } from '@varin/application-client';
@@ -640,7 +641,7 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       providerBindings.delete(key);
     };
     const sourceResponse = (
-      name: 'attachmentContent' | 'terminalStream' | 'processSubscribe' | 'workspaceAsset',
+      name: 'attachmentContent' | 'terminalStream' | 'processSubscribe' | 'workspaceAsset' | 'externalNativeHistoryBatch',
       input: { coordinatorHostId: string }, signal?: AbortSignal,
     ) => {
       if (input.coordinatorHostId !== options.coordinatorHostId) throw new Error('Managed stream belongs to another coordinator');
@@ -697,6 +698,16 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       externalProjectSource: (input, signal) => request('externalProjectSource', input, signal),
       externalSettings: (input, signal) => request('externalSettings', input, signal),
       externalNativeSessions: (input, signal) => request('externalNativeSessions', input, signal),
+      async externalNativeHistoryBatch(input, report, signal) {
+        const response = await sourceResponse('externalNativeHistoryBatch', input, signal);
+        if (!response.body || response.headers.get('content-type')?.split(';')[0] !== 'application/x-ndjson')
+          throw new Error('The execution device does not offer batch session history');
+        for await (const event of readJsonLines<NativeHistoryBatchEvent>(response.body, signal)) {
+          if (event.kind === 'done') return;
+          await report(event.receipt);
+        }
+        throw new Error('The execution device disconnected before returning all sessions');
+      },
       externalTerminal: (input, signal) => request('externalTerminal', input, signal),
       externalFile: (input, signal) => request('externalFile', input, signal),
       externalConfigure: (input, signal) => request('externalConfigure', input, signal),

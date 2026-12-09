@@ -32,6 +32,9 @@ it('pages the active Pi branch across byte boundaries and invalidates offsets wh
     expect(earlier.turns.map(turn => turn.nativeId)).toEqual(['u0', 'u1', 'u2', 'u3']);
     expect(earlier.turns[0]?.items[0]?.text).toBe(firstText);
     expect(earlier.turns[0]?.items[0]?.images).toEqual([{ data: image.data, mimeType: image.mimeType }]);
+    const complete = await reader(root, 'pi', { action: 'read', nativeId, namespace: 'pi', complete: true }, async cwd => cwd === root);
+    expect(complete).toMatchObject({ action: 'read', turns: ['u0', ...turns.map(turn => turn.id)].map(nativeId => ({ nativeId })) });
+    expect(complete).not.toHaveProperty('nextCursor');
     await appendFile(nativeId, encode([message('branch-tip', 'u1', '切回原分支')]));
     const branched = await read();
     expect(branched.turns.map(turn => turn.nativeId)).toEqual(['u0', 'u1', 'branch-tip']);

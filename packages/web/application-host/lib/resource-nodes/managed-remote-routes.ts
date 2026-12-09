@@ -3,6 +3,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
 import {writeTerminalFrame} from '../terminal/stream-backpressure.js';
+import { writeJsonLine } from '../platform/json-stream.js';
+import type { NativeHistoryBatchEvent } from '../external-agents/native-sessions.js';
 import type { Express, NextFunction, Request, RequestHandler, Response } from "express";
 import type { VarinAuthenticatedClient } from "../client-auth/request-context.js";
 import type { ManagedRemoteExecutionService } from "./managed-remote-service.js";
@@ -294,7 +296,7 @@ export function registerManagedRemoteRoutes(
 
   const stream = (name: ManagedSourceStreamMethod, handler: Parameters<typeof managedRoute>[0]) => {
     const { method, path } = managedSourceStreamRoutes[name];
-    const observes = name === 'processSubscribe' || name === 'terminalStream';
+    const observes = name === 'processSubscribe' || name === 'terminalStream' || name === 'externalNativeHistoryBatch';
     app[method === 'POST' ? 'post' : 'put'](base + path, requireAuth, requireSourceAuth, route(handler, () => observes));
   };
 
@@ -335,6 +337,17 @@ export function registerManagedRemoteRoutes(
     const input=value(request.body) as unknown as Parameters<ManagedSourceService['terminalStream']>[1];authorize(request,input.coordinatorHostId);
     const controller=new AbortController(),close=()=>controller.abort();response.once('close',close);
     try{await service.sources().terminalStream(principals.get(request)!,input,frame=>writeTerminalFrame(response,frame,controller.signal),controller.signal);if(!response.destroyed)response.end();}finally{response.off('close',close);}
+  });
+
+  stream('externalNativeHistoryBatch', async (request, response) => {
+    const input = value(request.body) as unknown as Parameters<ManagedSourceService['externalNativeHistoryBatch']>[1];
+    authorize(request, input.coordinatorHostId);
+    await whileResponseOpen(response, async signal => {
+      const send = (event: NativeHistoryBatchEvent) => writeJsonLine(response, event, signal);
+      await service.sources().externalNativeHistoryBatch(principals.get(request)!, input, receipt => send({ kind: 'result', receipt }), signal);
+      await send({ kind: 'done' });
+      response.end();
+    });
   });
 
   stream('workspaceAsset', async (request,response) => {

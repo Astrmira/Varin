@@ -57,7 +57,7 @@ export function useExternalSessionScan(api: ExternalAgentsAPI, host: number, own
       const update = (id: string, next: Partial<Omit<AgentScan, 'agent'>>) => setState(state => ({ ...state,
         agents: state.agents.map(row => row.agent.id === id ? { ...row, ...next } : row),
       }));
-      for (const agent of candidates) {
+      await Promise.all(candidates.map(async agent => {
         if (!current()) return;
         update(agent.id, { status: 'scanning' });
         try {
@@ -67,7 +67,7 @@ export function useExternalSessionScan(api: ExternalAgentsAPI, host: number, own
         } catch (failure) {
           if (current()) update(agent.id, { status: 'failed', error: failure instanceof Error ? failure.message : String(failure) });
         }
-      }
+      }));
     } catch (failure) {
       if (current()) setState(state => ({ ...state, error: failure instanceof Error ? failure.message : String(failure) }));
     } finally {

@@ -25,6 +25,9 @@ Executable detection and launch use the same resolver on the execution Host.
 
 Users can scan saved native sessions, preview and join them, and continue supported sessions in chat
 or a terminal. Native session history and images are written into the Thread for the shared conversation UI.
+Full scans use each Agent's directory reader once. A batch join keeps one reader per Agent on the execution
+device, with a separate Catalog transaction and progress result for each session. Import and open-time
+synchronization share the history writer. Preview pages use the same readers with a cursor.
 The first synchronization of a migrated import restores available images in place using the original turn and message IDs.
 Missing source images retain their placeholders. Attachment captures keep a fixed version for delivery.
 The application-client derives tool presentation from the recorded protocol facts for display and export.

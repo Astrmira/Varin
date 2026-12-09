@@ -1,7 +1,8 @@
 import React from 'react';
 import { LegendList } from '@legendapp/list/react';
 import { createExternalAgentsHttpAPI, getRuntimeEndpointGeneration, presentExternalTool, projectPathKey, subscribeRuntimeEndpointChanged,
-  harnessReplyText, type ExternalNativeHistorySelection, type ExternalNativeHistoryPage, type ExternalNativeSession, type ThreadSourceTargets } from '@varin/application-client';
+  harnessReplyText, type ExternalNativeHistorySelection, type ExternalNativeHistoryPage, type ExternalNativeJoinInput,
+  type ExternalNativeSession, type ThreadSourceTargets } from '@varin/application-client';
 import type { SourceResourceOwner } from '@varin/protocol';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -159,40 +160,58 @@ function SessionBrowserBody({ generation, owner, preferred, cwd, renderDevice, o
     setHistory(previous => ({ ...page, turns: cursor && previous
       ? [...new Map([...page.turns, ...previous.turns].map(turn => [turn.nativeId, turn])).values()] : page.turns }));
   });
-  const join = async (row: Row, signal: AbortSignal, rejoinDeleted: boolean) => {
-    if (row.session.conversationId) return { id: row.session.conversationId, status: 'existing' as const };
+  const joinInput = (row: Row, rejoinDeleted: boolean): ExternalNativeJoinInput => {
     const ref = row.session.reference;
     const key = adoptionKeys.current.get(ref) ?? crypto.randomUUID();
     adoptionKeys.current.set(ref, key);
-    const result = await api.joinNativeSession({ ...request(row), key, ...(rejoinDeleted && row.session.previouslyDeleted ? { rejoinDeleted: true } : {}) }, signal);
-    if (!signal.aborted && sameHost()) {
-      adoptionKeys.current.delete(ref);
-      updateSession(row.agent.id, ref, { conversationId: result.id, previouslyDeleted: undefined });
-    }
-    return { id: result.id, status: result.adoptionStatus };
+    return { configurationId: row.agent.id, reference: ref, key, ...(rejoinDeleted && row.session.previouslyDeleted ? { rejoinDeleted: true } : {}) };
+  };
+  const joined = (row: Row, id: string) => {
+    adoptionKeys.current.delete(row.session.reference);
+    updateSession(row.agent.id, row.session.reference, { conversationId: id, previouslyDeleted: undefined });
   };
   const continueSession = (row: Row, rejoinDeleted = false) => operation(async signal => {
-    const { id } = await join(row, signal, rejoinDeleted);
-    if (!signal.aborted && sameHost()) { await openExternalConversationFromNavigation(id); close(); }
+    let id = row.session.conversationId;
+    const historyImported = !id;
+    if (!id) {
+      const result = await api.joinNativeSession({ ...joinInput(row, rejoinDeleted), ...(owner ? { resourceOwner: owner } : {}) }, signal);
+      if (signal.aborted || !sameHost()) return;
+      id = result.id;
+      joined(row, id);
+    }
+    if (!signal.aborted && sameHost()) {
+      await openExternalConversationFromNavigation(id, { historyImported });
+      close();
+    }
   });
   const addBatch = (selected: Row[], rejoinDeleted = false) => operation(async signal => {
     const first = selected[0];
     if (!first) return;
+    const requests = selected.map(row => joinInput(row, rejoinDeleted));
+    const pendingRows = new Map(requests.map((item, index) => [item.key, selected[index]!]));
     setBatch({ processed: 0, total: selected.length, title: first.session.title });
     try {
-      for (const [index, row] of selected.entries()) {
-        if (signal.aborted || !sameHost()) break;
+      await api.joinNativeSessions({ sessions: requests, ...(owner ? { resourceOwner: owner } : {}) }, result => {
+        if (signal.aborted || !sameHost()) return;
+        const row = pendingRows.get(result.key);
+        if (!row) return;
+        pendingRows.delete(result.key);
         const ref = row.session.reference;
-        let receipt: Receipt;
-        try { const result = await join(row, signal, rejoinDeleted); receipt = { row, status: result.status }; }
-        catch (failure) { receipt = { row, status: 'failed', error: failure instanceof Error ? failure.message : String(failure) }; }
-        if (signal.aborted || !sameHost()) break;
+        const receipt: Receipt = 'error' in result ? { row, status: 'failed', error: result.error } : { row, status: result.adoptionStatus };
         setReceipts(old => new Map(old).set(ref, receipt));
-        if (receipt.status !== 'failed') setChecked(old => { const next = new Set(old); next.delete(ref); return next; });
-        setBatch({ processed: index + 1, total: selected.length, title: selected[index + 1]?.session.title ?? row.session.title });
+        if ('id' in result) {
+          joined(row, result.id);
+          setChecked(old => { const next = new Set(old); next.delete(ref); return next; });
+        }
+        setBatch({ processed: selected.length - pendingRows.size, total: selected.length,
+          title: pendingRows.values().next().value?.session.title ?? row.session.title });
+      }, signal);
+    } finally {
+      if (!signal.aborted && sameHost()) {
+        if (pendingRows.size < selected.length) void useExternalAgentStore.getState().refresh();
+        setBatch(undefined);
       }
-      if (!signal.aborted && sameHost()) void useExternalAgentStore.getState().refresh();
-    } finally { if (!signal.aborted && sameHost()) setBatch(undefined); }
+    }
   });
   const openOrConfirm = (row: Row) => {
     if (!row.session.conversationId && row.session.previouslyDeleted) setConfirm({ kind: 'continue', rows: [row] });
@@ -204,7 +223,7 @@ function SessionBrowserBody({ generation, owner, preferred, cwd, renderDevice, o
     copyKeys.current.set(id, key);
     const result = await api.copyNativeSession({ ...request(row), key, ...(checkpoint ? { checkpoint } : {}) }, signal);
     copyKeys.current.delete(id);
-    if (!signal.aborted && sameHost()) { await openExternalConversationFromNavigation(result.id); close(); }
+    if (!signal.aborted && sameHost()) { await openExternalConversationFromNavigation(result.id, { historyImported: true }); close(); }
   });
   const rename = (row: Row, title: string) => operation(async signal => {
     const session = await api.renameNativeSession({ ...request(row), title }, signal);

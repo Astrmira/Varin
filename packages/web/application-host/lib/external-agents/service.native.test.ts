@@ -8,6 +8,7 @@ import type { KernelManagedProcess } from '../kernel/process-service.js';
 import { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import { permissionService } from '../kernel/permission-service.js';
 import { ConversationOrganizationService } from '../conversation-organization/service.js';
+import type { ExternalNativeJoinReceipt } from '@varin/application-client';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -55,7 +56,11 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (m.method === 'thread/list') {
     if (existsSync(new URL('./hold-native-list', import.meta.url))) {
       writeFileSync(new URL('./native-list-started', import.meta.url), '');
-    } else reply(m.id, {data:[stored('stored-thread')]});
+    } else {
+      const catalog = new URL('./batch-history.json', import.meta.url);
+      const ids = existsSync(catalog) ? Object.keys(JSON.parse(readFileSync(catalog, 'utf8'))) : ['stored-thread'];
+      reply(m.id, {data:ids.map(stored)});
+    }
   }
   if (m.method === 'thread/read') reply(m.id, {thread:stored(m.params.threadId)});
   if (m.method === 'thread/name/set') {
@@ -64,6 +69,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     reply(m.id, {});
   }
   if (m.method === 'thread/turns/list') {
+    const catalog = new URL('./batch-history.json', import.meta.url);
+    if (existsSync(catalog)) {
+      const turns = JSON.parse(readFileSync(catalog, 'utf8'))[m.params.threadId];
+      appendFileSync(new URL('./native-reads', import.meta.url), JSON.stringify([process.pid,m.params.threadId,m.params.cursor ?? null])+'\\n');
+      if (!turns) { send({jsonrpc:'2.0',id:m.id,error:{code:-32000,message:'Original session could not be read'}}); return; }
+      const from = Number(m.params.cursor ?? 0), end = from + (m.params.limit ?? 50);
+      reply(m.id, {data:turns.slice(from,end), ...(end < turns.length ? { nextCursor:String(end) } : {})});
+      return;
+    }
     const offline = new URL('./offline-history.json', import.meta.url);
     const added = m.params.threadId === 'stored-thread' && existsSync(offline) ? JSON.parse(readFileSync(offline, 'utf8')) : [];
     reply(m.id,{data:m.params.threadId === 'native-thread' ? [] : [
@@ -362,6 +376,45 @@ it('scans, adopts into the matching project, and requires confirmation for a del
   expect(rejoined.threadId).not.toBe(original.threadId);
   expect((await scan()).sessions[0]).toMatchObject({ conversationId: rejoined.threadId });
   expect(processes.every(process => process.exitConfirmed)).toBe(true);
+});
+
+it('streams independent import receipts and reads a 300-turn history in one Codex process', async () => {
+  const { directory, service, processes, native } = await fixture();
+  const turns = Array.from({ length: 300 }, (_, index) => ({
+    id: `turn-${index}`, status: 'completed', items: [{ id: `reply-${index}`, type: 'agentMessage', text: `Reply ${index}` }],
+  }));
+  await writeFile(path.join(directory, 'batch-history.json'), JSON.stringify({
+    'long-session': turns.slice().reverse(), 'broken-session': null, 'last-session': [turns[0]],
+  }));
+  const selection = { configurationId: 'fixture' };
+  const { sessions } = await service.scanNativeSessions(selection, null);
+  const preview = await service.nativeHistory({ ...selection, reference: sessions[0]!.reference }, null);
+  expect(preview.turns.map(turn => turn.nativeId)).toEqual(turns.slice(-20).map(turn => turn.id));
+  expect(preview.nextCursor).toBeDefined();
+  const log = path.join(directory, 'native-reads');
+  await writeFile(log, '');
+  const previousProcesses = processes.length;
+  const results: ExternalNativeJoinReceipt[] = [];
+  const imports = sessions.map((session, index) => ({ ...selection, reference: session.reference, key: String(index) }));
+  const runtime = new AgentRuntimeClient(native.client);
+  await service.importNativeThreads(imports, undefined, null, async result => {
+    results.push(result);
+    if (result.key !== '0' || !('id' in result)) return;
+    const reads = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as [number, string]);
+    expect(reads).toHaveLength(6);
+    expect(reads.every(([, id]) => id === 'long-session')).toBe(true);
+    const thread = await runtime.thread(result.id);
+    const view = await runtime.threadView({ threadId: result.id, branchId: thread.main_branch_id, historyLimit: 300 });
+    expect(view.history.map(item => (item.content as { content: { text: string } }).content.text))
+      .toEqual(turns.map(turn => turn.items[0]!.text));
+  });
+  expect(results).toEqual([
+    { key: '0', id: expect.any(String), adoptionStatus: 'added' },
+    { key: '1', error: 'Original session could not be read' },
+    { key: '2', id: expect.any(String), adoptionStatus: 'added' },
+  ]);
+  expect(processes.slice(previousProcesses)).toHaveLength(1);
+  expect(processes.at(-1)?.exitConfirmed).toBe(true);
 });
 
 it('closes the temporary native directory process when a scan is cancelled', async () => {

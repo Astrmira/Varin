@@ -6,9 +6,12 @@ import type { Express, Request, Response, RequestHandler } from 'express';
 import {
   ExternalAgentError,
   parseConversationOrganizationPlacement,
+  type ExternalNativeJoinEvent,
+  type ExternalNativeJoinInput,
   type ExternalAgentSettings,
 } from '@varin/application-client';
 import type { ExternalAgentsService } from './service.js';
+import { writeJsonLine } from '../platform/json-stream.js';
 
 const object = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -25,6 +28,13 @@ const number = (value: unknown): number => {
     throw new ExternalAgentError('invalid_request', 'A valid revision is required');
   return Number(value);
 };
+const joinFields = ['configurationId', 'reference', 'key', 'rejoinDeleted'];
+function joinInput(body: Record<string, unknown>): ExternalNativeJoinInput {
+  if (body.rejoinDeleted !== undefined && body.rejoinDeleted !== true)
+    throw new ExternalAgentError('invalid_request', 'Confirm adding the deleted session again');
+  return { configurationId: string(body.configurationId), reference: string(body.reference), key: string(body.key),
+    ...(body.rejoinDeleted === true ? { rejoinDeleted: true as const } : {}) };
+}
 export function registerExternalAgentRoutes(
   app: Express,
   service: ExternalAgentsService,
@@ -45,7 +55,8 @@ export function registerExternalAgentRoutes(
     'native-sessions': ['configurationId', 'resourceOwner', 'cwd', 'search', 'cursor'],
     'scan-native-sessions': ['configurationId', 'resourceOwner'],
     'native-history': ['configurationId', 'resourceOwner', 'reference', 'cursor'],
-    'join-session': ['configurationId', 'resourceOwner', 'reference', 'key', 'rejoinDeleted'],
+    'join-session': [...joinFields, 'resourceOwner'],
+    'join-sessions': ['sessions', 'resourceOwner'],
     'copy-session': ['configurationId', 'resourceOwner', 'reference', 'key', 'checkpoint'],
     'rename-native-session': ['configurationId', 'resourceOwner', 'reference', 'title'],
     create: ['key', 'configurationId', 'cwd', 'title', 'organization', 'source'],
@@ -107,10 +118,25 @@ export function registerExternalAgentRoutes(
           case 'native-history':
           case 'rename-native-session':
           case 'copy-session':
+          case 'join-sessions':
           case 'join-session': {
             if (resolveAuthContext && !hasHostConnectionAccess(auth, 'execution'))
               throw new ExternalAgentError('forbidden', 'Browsing native Agent sessions requires Host execution access', 403);
             const placement = await resourceOwner();
+            if (action === 'join-sessions') {
+              if (!Array.isArray(body.sessions)) throw new ExternalAgentError('invalid_request', 'Select the sessions to add');
+              const items = body.sessions.map(value => {
+                const item = object(value);
+                if (Object.keys(item).some(key => !joinFields.includes(key)))
+                  throw new ExternalAgentError('invalid_request', 'Unexpected native session field');
+                return joinInput(item);
+              });
+              const send = (event: ExternalNativeJoinEvent) => writeJsonLine(res, event, controller.signal);
+              await service.importNativeThreads(items, placement, owner, receipt => send({ kind: 'result', receipt }), controller.signal);
+              await send({ kind: 'done' });
+              res.end();
+              return;
+            }
             const selection = { configurationId: string(body.configurationId), ...(placement ? { resourceOwner: placement } : {}) };
             const cursor = body.cursor === undefined ? {} : { cursor: string(body.cursor) };
             if (action === 'scan-native-sessions') {
@@ -132,9 +158,7 @@ export function registerExternalAgentRoutes(
                 result = { id: joined.threadId };
               }
               else {
-                if (body.rejoinDeleted !== undefined && body.rejoinDeleted !== true)
-                  throw new ExternalAgentError('invalid_request', 'Confirm adding the deleted session again');
-                const request = { ...selected, key: string(body.key), ...(body.rejoinDeleted === true ? { rejoinDeleted: true as const } : {}) };
+                const request = { ...selection, ...joinInput(body) };
                 const joined = await service.importNativeThread(request, owner, controller.signal);
                 result = { id: joined.threadId, adoptionStatus: joined.created ? 'added' : 'existing' };
               }
@@ -172,6 +196,7 @@ export function registerExternalAgentRoutes(
         if (!res.destroyed) res.json(result ?? {});
       } catch (error) {
         if (res.destroyed || controller.signal.aborted) return;
+        if (res.headersSent) { res.destroy(); return; }
         const message = error instanceof Error ? error.message : String(error);
         const sourceCode = sourceFailureCode(error);
         res

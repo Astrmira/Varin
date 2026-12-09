@@ -44,7 +44,7 @@ import { useInlineCommentDraftStore } from '@/stores/useInlineCommentDraftStore'
 import { appendInlineComments } from '@/lib/messages/inlineComments';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { projectModelSettingsId } from '@/lib/projectResolution';
-import { useThreadStore, threadHostKey, threadComposerKey } from '@/stores/useThreadStore';
+import { openedWithImportedHistory, useThreadStore, threadHostKey, threadComposerKey } from '@/stores/useThreadStore';
 import { useThreadDraftStore, EMPTY_THREAD_DRAFT, type ThreadPendingInput, type ThreadMaterialAttachment } from '@/stores/useThreadDraftStore';
 import { useMessageQueueStore } from '@/stores/messageQueueStore';
 import { ThreadMaterials } from './ThreadMaterials';
@@ -257,14 +257,15 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const terminalRequest = React.useRef<{ scope: string; mode: 'resume' | 'copy'; key: string } | undefined>(undefined);
   const hasHarnessSession = harness?.hasSession === true;
   const reviewRun = snapshot?.harnessReview ? snapshot.activeRun?.id : undefined;
+  const historyImported = openedWithImportedHistory(identity);
   React.useEffect(() => {
-    if (!hasHarnessSession || readOnly) return;
+    if (!hasHarnessSession || readOnly || !reviewRun && historyImported) return;
     const controller = new AbortController();
     const read = reviewRun ? api.reconcileHarnessRun(reviewRun, controller.signal)
       : api.refreshHarnessHistory({ runtime: 'agent', threadId: identity.threadId, branchId: identity.branchId }, controller.signal);
     void read.catch(() => {});
     return () => controller.abort();
-  }, [api, host, identity.threadId, identity.branchId, hasHarnessSession, readOnly, reviewRun]);
+  }, [api, host, identity.threadId, identity.branchId, hasHarnessSession, historyImported, readOnly, reviewRun]);
   const harnessCapabilities = (harness?.capabilities ?? undefined) as ExternalAgentCapabilities | undefined;
   const harnessChoice = harness ? {
     ...draft.externalOptions?.[harness.configurationId],

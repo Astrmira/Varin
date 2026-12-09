@@ -102,6 +102,7 @@ export const managedSourceStreamRoutes = {
   workspaceAsset: { method: 'POST', path: '/sources/workspaceAsset' },
   workspaceUpload: { method: 'POST', path: '/sources/workspaceUpload' },
   processSubscribe: { method: 'POST', path: '/sources/processSubscribe', accept: 'application/x-ndjson' },
+  externalNativeHistoryBatch: { method: 'POST', path: '/sources/externalNativeHistoryBatch', accept: 'application/x-ndjson' },
   attachmentPut: { method: 'PUT', path: '/sources/attachments/objects/:objectHash' },
 } as const;
 

@@ -2699,6 +2699,7 @@ async function startHost(
     externalProjectSource:createManagedExternalProjectSourceOwner({kernel:kernelClient,storage:kernelStorageAdapter,hostId}),
     externalSettings: (signal, discover) => externalAgents.settings(signal, undefined, discover),
     externalNativeSessions: externalAgents.managedNativeSessions,
+    externalNativeHistoryBatch: externalAgents.managedNativeHistoryBatch,
     externalConfigure: (value, revision, key) => externalAgents.configure(value, revision, key),
     externalInstallations: (input, signal) => externalAgents.installations(input, signal),
     externalInstallationLog: (id, signal) => externalAgents.installationLog(id, signal),

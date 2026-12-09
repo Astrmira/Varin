@@ -19,7 +19,7 @@ import { admitMaterializedRoot, originalMaterializationLocation } from '../kerne
 import { SourceAdmissionError, sourceReadError } from '../kernel/source-admission-error.js';
 import { normalizeThreadSourcePreparation } from '../kernel/thread-sources.js';
 import { assertResourcePathAllowed } from '../workspace/resource-access.js';
-import { nativeSessionStore } from '../external-agents/native-sessions.js';
+import { nativeSessionStore, type NativeHistoryBatchReader, type NativeHistoryRead } from '../external-agents/native-sessions.js';
 import { canonicalizePathIdentity, normalizePathIdentity } from '../workspace/path-safety.js';
 import { createManagedAttachmentImport } from './managed-attachment-import.js';
 import { ManagedSourceDrainedError } from './managed-source-drain.js';
@@ -49,6 +49,7 @@ export interface ManagedSourceServiceOptions {
   externalInspect?:(id:string,refresh:boolean,signal?:AbortSignal)=>Promise<import('@varin/application-client').ExternalExecutorInspection>;
   externalSettings?:(signal?:AbortSignal,discover?:boolean)=>Promise<import('@varin/application-client').ExternalAgentSettings>;
   externalNativeSessions?: import('../external-agents/native-sessions.js').NativeSessionReader;
+  externalNativeHistoryBatch?: NativeHistoryBatchReader;
   externalTerminalLaunch?: (session: import('../external-agents/native-sessions.js').NativeTerminalSession, hostId: string) =>
     Promise<import('../terminal/session-api.js').TerminalSpawnSpec>;
   privateExternalRoot?: string;
@@ -133,6 +134,18 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
     requirePrincipal(principal, coordinator);
     if (!principal.capabilities.includes('filesystem:read')) throw new SourceAdmissionError('source_authority_denied');
   };
+  const nativeSessionAccess = (principal: ManagedSourcePrincipal, coordinator: string, supported: boolean) => {
+    requireReadPrincipal(principal, coordinator);
+    if (!supported || !principal.capabilities.includes('terminal:use') || !principal.capabilities.includes('process:control'))
+      throw new SourceAdmissionError('source_authority_denied');
+    return (cwd: string) => assertResourcePathAllowed(cwd, principal.allowedDirectories).then(() => true, () => false);
+  };
+  const validNativeHistoryRead = (query: NativeHistoryRead | undefined) => query?.action === 'read'
+    && typeof query.nativeId === 'string' && typeof query.namespace === 'string'
+    && (query.cwd === undefined || typeof query.cwd === 'string')
+    && (query.complete === undefined || query.complete === true)
+    && (query.cursor === undefined || !query.complete && typeof query.cursor === 'string')
+    && (query.through === undefined || query.complete === true && typeof query.through === 'string');
   const externalLaunch = async (...args: Parameters<NonNullable<ManagedSourceServiceOptions['externalLaunch']>>) => {
     const launch = await options.externalLaunch!(...args);
     const namespace = (await nativeSessionStore(launch.binding.configuration, launch.env, options.hostId))?.namespace;
@@ -372,24 +385,28 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
       return options.externalSettings(signal, input.discover === true);
     },
     async externalNativeSessions(principal, input, signal) {
-      requireReadPrincipal(principal, input.coordinatorHostId);
-      if (!options.externalNativeSessions || !principal.capabilities.includes('filesystem:read') ||
-          !principal.capabilities.includes('terminal:use') || !principal.capabilities.includes('process:control'))
-        throw new SourceAdmissionError('source_authority_denied');
+      const canRead = nativeSessionAccess(principal, input.coordinatorHostId, !!options.externalNativeSessions);
       const query = input.query;
       if (!query || !['list', 'read', 'fork', 'rename'].includes(query.action) || typeof input.configurationId !== 'string' ||
-          ((query.action === 'list' || query.action === 'read') && query.cursor !== undefined && typeof query.cursor !== 'string') ||
-          (query.action === 'list' && ((query.scan !== undefined && query.scan !== true) || (query.cwd !== undefined && typeof query.cwd !== 'string') ||
+          (query.action === 'read' && !validNativeHistoryRead(query)) ||
+          (query.action === 'list' && ((query.cursor !== undefined && typeof query.cursor !== 'string') ||
+            (query.scan !== undefined && query.scan !== true) || (query.cwd !== undefined && typeof query.cwd !== 'string') ||
             (query.search !== undefined && typeof query.search !== 'string'))) ||
           (query.action !== 'list' && (typeof query.nativeId !== 'string' || typeof query.namespace !== 'string')) ||
-          ((query.action === 'read' || query.action === 'fork') && query.cwd !== undefined && typeof query.cwd !== 'string') ||
+          (query.action === 'fork' && query.cwd !== undefined && typeof query.cwd !== 'string') ||
           (query.action === 'rename' && (typeof query.title !== 'string' || !query.title.trim())) ||
           (query.action === 'fork' && query.checkpoint !== undefined && typeof query.checkpoint !== 'string'))
         throw new SourceAdmissionError('source_changed');
       if (query.action === 'rename' && !principal.capabilities.includes('filesystem:write'))
         throw new SourceAdmissionError('source_authority_denied');
-      const canRead = (cwd: string) => assertResourcePathAllowed(cwd, principal.allowedDirectories).then(() => true, () => false);
-      return options.externalNativeSessions(input.configurationId, query, options.hostId, canRead, signal);
+      return options.externalNativeSessions!(input.configurationId, query, options.hostId, canRead, signal);
+    },
+    async externalNativeHistoryBatch(principal, input, report, signal) {
+      const canRead = nativeSessionAccess(principal, input.coordinatorHostId, !!options.externalNativeHistoryBatch);
+      if (typeof input.configurationId !== 'string' || !Array.isArray(input.reads) ||
+          input.reads.some(query => !validNativeHistoryRead(query) || !query.complete))
+        throw new SourceAdmissionError('source_changed');
+      return options.externalNativeHistoryBatch!(input.configurationId, input.reads, options.hostId, canRead, report, signal);
     },
     async externalFile(principal, input, signal) {
       requireReadPrincipal(principal, input.coordinatorHostId);
@@ -499,7 +516,7 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
         const original = await options.externalNativeSessions(native.configurationId,
           { action: 'describe', namespace: native.namespace, nativeId: native.nativeId }, options.hostId,
           async originalCwd => normalizePathIdentity(await canonicalizePathIdentity(originalCwd)) === normalizePathIdentity(cwd), signal);
-        if (original.action !== 'describe' || original.namespace !== native.namespace || original.session.nativeId !== native.nativeId)
+        if (original.action !== 'describe' || original.session.nativeId !== native.nativeId)
           throw new Error('Original external Agent session is unavailable in this working directory');
         if (original.session.state === 'active') throw new Error('Original external Agent session is still active');
         spawn = await options.externalTerminalLaunch(native, options.hostId);

@@ -101,49 +101,25 @@ export async function askHarnessQuestion(
   return optionId === undefined ? { text: first?.text ?? '' } : { optionId };
 }
 
-/** Registry pages contain chronological turns, with a cursor to the page before
- * them. The caller commits the returned chain and binding in one transaction. */
-export async function prepareHarnessImport(
+/** The caller commits these chronological turns and their binding together. */
+export function prepareHarnessImport(
   binding: HarnessThreadBinding,
-  first: { turns: ExternalNativeHistoryTurn[]; nextCursor?: string | undefined },
-  readEarlier: (cursor: string) => Promise<typeof first>,
-  signal?: AbortSignal,
+  turns: ExternalNativeHistoryTurn[],
   { anchor, restoreImages }: { anchor?: string | null; restoreImages?: boolean } = {},
 ) {
-  const pages: ExternalNativeHistoryTurn[][] = [];
-  let page = first;
-  let reachedAnchor = false;
-  const readCursors = new Set<string>();
-  for (;;) {
-    signal?.throwIfAborted();
-    const anchorIndex: number = anchor && !reachedAnchor ? page.turns.findIndex(turn => turn.nativeId === anchor) : -1;
-    const savedCount = reachedAnchor ? page.turns.length : anchorIndex + 1;
-    // Keep the anchor for the Catalog's append boundary. Older turns only
-    // contribute images, so synchronization need not rewrite their tool output.
-    const saved = page.turns.slice(0, savedCount).flatMap(turn => {
-      const items = restoreImages ? turn.items.filter(item => item.kind === 'user' && item.images?.length) : [];
-      return items.length || turn.nativeId === anchor ? [{ ...turn, items }] : [];
-    });
-    pages.push([...saved, ...page.turns.slice(savedCount)]);
-    reachedAnchor ||= anchorIndex >= 0;
-    const cursor = page.nextCursor;
-    if (cursor === undefined || reachedAnchor && !restoreImages) break;
-    if (readCursors.has(cursor)) throw new Error('The native history returned the same page cursor twice');
-    readCursors.add(cursor);
-    page = await readEarlier(cursor);
-  }
-  signal?.throwIfAborted();
-  const turnIds = new Set<string>();
-  return pages.reverse().flatMap(turns => turns.flatMap(turn => {
-    if (turnIds.has(turn.nativeId)) return [];
-    turnIds.add(turn.nativeId);
+  const anchorIndex = anchor ? turns.findIndex(turn => turn.nativeId === anchor) : -1;
+  return turns.flatMap((turn, index) => {
     // A native conversation may currently be in use in the original application.
     // Observe the open turn on the next synchronization, after its original owner settles it.
     if (turn.status === 'running') return [];
+    // Keep the anchor for the Catalog. Older turns need projection only for
+    // restoring an image that was missing from a previous import.
+    const items = index > anchorIndex ? turn.items : restoreImages ? turn.items.filter(item => item.kind === 'user' && item.images?.length) : [];
+    if (index < anchorIndex && !items.length) return [];
     const state = turn.status === 'recorded' ? 'completed' : turn.status;
     return [{
       nativeId: turn.nativeId, state, configuration: {},
-      entries: turn.items.map(item => harnessHistoryEntry(binding.harness, item, binding.cwd)),
+      entries: items.map(item => harnessHistoryEntry(binding.harness, item, binding.cwd)),
     }];
-  }));
+  });
 }

@@ -1,6 +1,6 @@
 import { ExternalAgentError, type ExternalItem, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { ClaudeContent } from './claude-content.js';
-import { nativeHistoryPage, nativeListOffset, nativeUserItem, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
+import { selectNativeHistory, nativeListOffset, nativeUserItem, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { record, type HarnessTransport, type RecordValue } from './transport.js';
 
 type Sdk = typeof import('@anthropic-ai/claude-agent-sdk');
@@ -16,12 +16,13 @@ export async function claudeHistoryRequest(sdk: Sdk, method: string, params: Rec
   if (method === 'history/list') {
     const offset = nativeListOffset(typeof params.cursor === 'string' ? params.cursor : undefined);
     const cwd = typeof params.cwd === 'string' ? params.cwd : undefined;
-    const sessions = await sdk.listSessions({ limit: 25, offset, ...(cwd ? { dir: cwd, includeWorktrees: false } : {}) });
-    return { sessions: sessions.map(summary).filter(value => value !== undefined), nextCursor: sessions.length === 25 ? String(offset + 25) : undefined };
+    const scan = params.scan === true;
+    const sessions = await sdk.listSessions({ ...(scan ? {} : { limit: 25, offset }), ...(cwd ? { dir: cwd, includeWorktrees: false } : {}) });
+    return { sessions: sessions.map(summary).filter(value => value !== undefined), nextCursor: !scan && sessions.length === 25 ? String(offset + 25) : undefined };
   }
   const sessionId = String(params.nativeId);
   if (method === 'history/describe') {
-    const session = await sdk.getSessionInfo(sessionId);
+    const session = await sdk.getSessionInfo(sessionId, typeof params.cwd === 'string' ? { dir: params.cwd } : undefined);
     return { session: session ? summary(session) : undefined };
   }
   const dir = String(params.cwd);
@@ -61,7 +62,11 @@ export async function claudeHistoryRequest(sdk: Sdk, method: string, params: Rec
       current.forkCheckpoint = message.uuid;
   }
   if (current) current.items = [...items.values()];
-  return nativeHistoryPage(turns.filter(turn => turn.items.length), typeof params.cursor === 'string' ? params.cursor : undefined);
+  return selectNativeHistory(turns.filter(turn => turn.items.length), {
+    ...(params.complete === true ? { complete: true as const } : {}),
+    ...(typeof params.through === 'string' ? { through: params.through } : {}),
+    ...(typeof params.cursor === 'string' ? { cursor: params.cursor } : {}),
+  });
 }
 
 export async function queryClaudeSessions(peer: HarnessTransport, namespace: string, query: NativeSessionQuery,
@@ -73,7 +78,7 @@ export async function queryClaudeSessions(peer: HarnessTransport, namespace: str
     const allowed = await Promise.all(visible.map(session => canRead(session.cwd)));
     return { action: 'list', namespace, sessions: visible.filter((_session, index) => allowed[index]), nextCursor: page.nextCursor };
   }
-  const { session } = await peer.request('history/describe', { nativeId: query.nativeId }, { signal }) as unknown as { session?: NativeSessionMetadata };
+  const { session } = await peer.request('history/describe', { nativeId: query.nativeId, ...('cwd' in query && query.cwd ? { cwd: query.cwd } : {}) }, { signal }) as unknown as { session?: NativeSessionMetadata };
   if (!session || session.nativeId !== query.nativeId || !await canRead(session.cwd))
     throw new ExternalAgentError('native_session_missing', 'The original Claude Code session is unavailable', 404);
   if (query.action === 'describe') return { action: 'describe', namespace, session };
@@ -91,7 +96,8 @@ export async function queryClaudeSessions(peer: HarnessTransport, namespace: str
       throw new Error('Claude did not confirm the copied native session');
     return { action: 'fork', namespace, session: { ...session, nativeId: result.nativeId } };
   }
-  const history = await peer.request('history/read', { nativeId: query.nativeId, cwd: session.cwd, cursor: query.cursor }, { signal }) as unknown as {
+  const { cursor, complete, through } = query;
+  const history = await peer.request('history/read', { nativeId: query.nativeId, cwd: session.cwd, cursor, complete, through }, { signal }) as unknown as {
     turns: ExternalNativeHistoryTurn[]; nextCursor?: string;
   };
   return { action: 'read', namespace, session, ...history };

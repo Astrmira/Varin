@@ -3,7 +3,7 @@ import { open, readdir, realpath, stat, type FileHandle } from 'node:fs/promises
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { ExternalAgentError, type ExternalItem, type ExternalNativeHistoryTurn } from '@varin/application-client';
-import { nativeHistoryPage, nativeListOffset, nativeUserItem, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
+import { selectNativeHistory, nativeListOffset, nativeUserItem, type NativeHistoryRead, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { observedBlockImages } from './observed-images.js';
 import { record, text } from './transport.js';
 
@@ -195,7 +195,7 @@ export function createPiSessionReader() {
   let indexed: { filename: string; version: string; turns: IndexedTurn[] } | undefined;
   return (root: string, namespace: string, query: NativeSessionQuery,
     canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal) =>
-    queryPiSessions(root, namespace, query, canRead, async (filename, cursor) => {
+    queryPiSessions(root, namespace, query, canRead, async (filename, read) => {
       const file = await open(filename, 'r');
       const version = ({ dev, ino, size, mtimeMs, ctimeMs }: Awaited<ReturnType<FileHandle['stat']>>) =>
         JSON.stringify([dev, ino, size, mtimeMs, ctimeMs]);
@@ -204,12 +204,12 @@ export function createPiSessionReader() {
         const key = version(details);
         const index = indexed?.filename === filename && indexed.version === key ? indexed :
           { filename, version: key, turns: await indexPiTurns(file, details.size, signal) };
-        const page = nativeHistoryPage(index.turns, cursor);
+        const page = selectNativeHistory(index.turns, read);
         const turns: ExternalNativeHistoryTurn[] = [];
         for (const turn of page.turns) turns.push(await readIndexedTurn(file, turn, signal));
         if (version(await file.stat()) !== key) throw piHistoryChanged();
         indexed = index;
-        return { turns, nextCursor: page.nextCursor };
+        return { ...page, turns };
       } finally {
         await file.close();
       }
@@ -218,7 +218,7 @@ export function createPiSessionReader() {
 
 async function queryPiSessions(root: string, namespace: string, query: NativeSessionQuery,
   canRead: (cwd: string) => Promise<boolean>,
-  readPage: (filename: string, cursor?: string) => Promise<{ turns: ExternalNativeHistoryTurn[]; nextCursor?: string | undefined }>,
+  readHistory: (filename: string, query: NativeHistoryRead) => Promise<{ turns: ExternalNativeHistoryTurn[]; nextCursor?: string | undefined }>,
   signal?: AbortSignal): Promise<NativeSessionResult> {
   if (query.action === 'fork') throw new Error('Pi native fork is unavailable');
   if (query.action === 'rename' || query.action === 'describe') throw new Error('Pi native operation is unavailable');
@@ -228,7 +228,7 @@ async function queryPiSessions(root: string, namespace: string, query: NativeSes
     const session = details?.isFile() ? await metadata(canonical, details.mtimeMs, signal) : undefined;
     if (!session || session.nativeId !== query.nativeId || !await canRead(session.cwd))
       throw new ExternalAgentError('native_session_missing', 'The original Pi session is unavailable', 404);
-    return { action: 'read', namespace, session, ...await readPage(canonical, query.cursor) };
+    return { action: 'read', namespace, session, ...await readHistory(canonical, query) };
   }
   const files: { filename: string; at: number }[] = [];
   for await (const filename of sessionFiles(root, signal)) {
@@ -238,7 +238,7 @@ async function queryPiSessions(root: string, namespace: string, query: NativeSes
   files.sort((a,b) => b.at-a.at || a.filename.localeCompare(b.filename));
   const sessions: NativeSessionMetadata[] = [];
   let offset = nativeListOffset(query.cursor);
-  while (offset < files.length && sessions.length < 25) {
+  while (offset < files.length && (query.scan || sessions.length < 25)) {
     const file = files[offset++]!;
     const session = await metadata(file.filename, file.at, signal);
     if (session && (!query.cwd || path.relative(query.cwd, session.cwd) === '') &&

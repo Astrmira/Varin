@@ -3,7 +3,7 @@ import path from 'node:path';
 import { ExternalAgentError, type ExternalAgentSettings, type ExternalAgentDetection, type ExternalExecutorInspection } from '@varin/application-client';
 import { createExternalPrograms, externalProgramConfigurations, validateExternalProgramSettings } from './programs.js';
 import { EXTERNAL_AGENT_PROFILES, getExternalAgentProfile } from './profiles.js';
-import { NATIVE_SESSION_READERS, type NativeSessionReader } from './native-sessions.js';
+import { NATIVE_SESSION_READERS, type NativeHistoryBatchReader, type NativeSessionReader } from './native-sessions.js';
 
 type Config = Pick<ExternalAgentSettings, 'agents' | 'defaultAgent'>;
 
@@ -47,6 +47,8 @@ export function createResourceExternalOwner(dataDir: string, programs: ReturnTyp
   return {
     externalNativeSessions: (async (id, query, hostId, canRead, signal) =>
       programs.nativeSessions(await configurationFor(id), query, hostId, canRead, signal)) satisfies NativeSessionReader,
+    externalNativeHistoryBatch: (async (id, reads, hostId, canRead, report, signal) =>
+      programs.nativeHistoryBatch(await configurationFor(id), reads, hostId, canRead, report, signal)) satisfies NativeHistoryBatchReader,
     async externalTerminalLaunch(session: import('./native-sessions.js').NativeTerminalSession, hostId: string) {
       return programs.terminalLaunch(await configurationFor(session.configurationId), session, hostId);
     },

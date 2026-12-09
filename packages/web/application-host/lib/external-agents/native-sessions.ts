@@ -17,7 +17,7 @@ export interface NativeTerminalSession {
 export type NativeSessionQuery =
   | { action: 'list'; cwd?: string; search?: string; cursor?: string; scan?: true }
   | { action: 'describe'; nativeId: string; namespace: string }
-  | { action: 'read'; nativeId: string; namespace: string; cursor?: string; cwd?: string }
+  | { action: 'read'; nativeId: string; namespace: string; cursor?: string; cwd?: string; complete?: true; through?: string }
   | { action: 'rename'; nativeId: string; namespace: string; title: string }
   | { action: 'fork'; nativeId: string; namespace: string; checkpoint?: string; cwd?: string };
 export type NativeSessionResult = { namespace: string } & (
@@ -30,26 +30,42 @@ export type NativeSessionReader = (
   canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal,
 ) => Promise<NativeSessionResult>;
 
-type ListQuery = Extract<NativeSessionQuery, { action: 'list' }>;
-type ListResult = Extract<NativeSessionResult, { action: 'list' }>;
-/** A scan drains one native directory through its existing reader and process lifetime. */
-export async function scanNativeSessionPages(query: ListQuery, read: (page: ListQuery) => Promise<NativeSessionResult>, signal?: AbortSignal): Promise<ListResult> {
-  const { scan: _scan, ...filters } = query;
-  const sessions = new Map<string, NativeSessionMetadata>();
-  const seen = new Set<string>();
-  let cursor = filters.cursor, namespace: string | undefined;
+export type NativeHistoryRead = Extract<NativeSessionQuery, { action: 'read' }>;
+export type NativeHistoryResult = Extract<NativeSessionResult, { action: 'read' }>;
+export type NativeHistoryReceipt = { index: number } & (
+  | { history: NativeHistoryResult }
+  | { error: string }
+);
+export type NativeHistoryReporter = (receipt: NativeHistoryReceipt) => Promise<void>;
+export type NativeHistoryBatchEvent = { kind: 'result'; receipt: NativeHistoryReceipt } | { kind: 'done' };
+export type NativeHistoryBatchReader = (configurationId: string, reads: NativeHistoryRead[], hostId: string,
+  canRead: (cwd: string) => Promise<boolean>, report: NativeHistoryReporter, signal?: AbortSignal) => Promise<void>;
+
+export async function* nativePages<Page extends { nextCursor?: string | undefined }>(
+  cursor: string | undefined, read: (cursor: string | undefined) => Promise<Page>, signal?: AbortSignal,
+) {
+  const seen = new Set(cursor === undefined ? [] : [cursor]);
   do {
     signal?.throwIfAborted();
-    const page = await read({ ...filters, ...(cursor ? { cursor } : {}) });
-    if (page.action !== 'list' || namespace !== undefined && page.namespace !== namespace)
-      throw new Error('The native session directory changed during the scan');
-    namespace = page.namespace;
-    for (const session of page.sessions) sessions.set(session.nativeId, session);
+    const page = await read(cursor);
+    yield page;
     cursor = page.nextCursor;
-    if (cursor && seen.has(cursor)) throw new Error('The Agent repeated its session page cursor');
+    if (cursor && seen.has(cursor)) throw new Error('The Agent repeated a native session cursor');
     if (cursor) seen.add(cursor);
   } while (cursor);
-  return { action: 'list', namespace: namespace!, sessions: [...sessions.values()] };
+}
+
+export async function scanNativeDirectory(query: Extract<NativeSessionQuery, { action: 'list' }>, namespace: string,
+  read: (query: NativeSessionQuery) => Promise<NativeSessionResult>, signal?: AbortSignal): Promise<NativeSessionResult> {
+  const sessions = new Map<string, NativeSessionMetadata>();
+  for await (const page of nativePages(query.cursor, async cursor => {
+    const result = await read({ ...query, ...(cursor === undefined ? {} : { cursor }) });
+    if (result.action !== 'list') throw new Error('Invalid native session list');
+    return result;
+  }, signal)) {
+    for (const session of page.sessions) sessions.set(session.nativeId, session);
+  }
+  return { action: 'list', namespace, sessions: [...sessions.values()] };
 }
 
 export function requireNativeSessionReader(config: ExternalAgentConfiguration) {
@@ -83,6 +99,12 @@ export function nativeHistoryPage<T extends { nativeId: string }>(turns: T[], cu
   if (upper < 0) throw new ExternalAgentError('native_history_changed', 'The native history changed. Reopen its preview to continue.', 409);
   const start = Math.max(0, upper - 20);
   return { turns: turns.slice(start, upper), nextCursor: start > 0 ? turns[start]?.nativeId : undefined };
+}
+
+export function selectNativeHistory<T extends { nativeId: string }>(turns: T[], query: Pick<NativeHistoryRead, 'complete' | 'through' | 'cursor'>) {
+  if (!query.complete) return nativeHistoryPage(turns, query.cursor);
+  const anchor = query.through === undefined ? -1 : turns.findIndex(turn => turn.nativeId === query.through);
+  return { turns: anchor > 0 ? turns.slice(anchor) : turns };
 }
 
 export function nativeListOffset(cursor?: string) {

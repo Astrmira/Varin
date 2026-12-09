@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { ExternalAgentError, type ExternalContentBlock, type ExternalItem, type ExternalNativeActivity, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { HarnessProtocolError, clientInfo, record, text, type HarnessTransport, type RecordValue } from './transport.js';
-import type { NativeSessionMetadata, NativeSessionQuery, NativeSessionResult } from './native-sessions.js';
+import { nativePages, selectNativeHistory, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { observedDataImage, readObservedImage } from './observed-images.js';
 
 type HistoryItem = Omit<ExternalItem, 'turnId'>;
@@ -15,8 +15,6 @@ export async function queryCodexSessions(
     const allowed = await Promise.all(page.sessions.map(session => canRead(session.cwd)));
     return { action: 'list', namespace, ...page, sessions: page.sessions.filter((_session, index) => allowed[index]) };
   }
-  if (query.namespace !== namespace)
-    throw new ExternalAgentError('native_reference_expired', 'The original Codex session store changed', 409);
   const session = await readCodexSession(peer, query.nativeId, signal);
   if (!await canRead(session.cwd))
     throw new ExternalAgentError('native_session_missing', 'The original Codex session is unavailable', 404);
@@ -58,8 +56,15 @@ export async function queryCodexSessions(
       return { action: 'fork', namespace, session: fork };
     } finally { stop(); }
   }
-  return { action: 'read', namespace, session, ...await readCodexHistory(peer, query.nativeId, query.cursor, signal, 'full',
-    filename => readObservedImage(filename, canRead, signal)) };
+  const read = (cursor?: string) => readCodexHistory(peer, query.nativeId, cursor, signal,
+    filename => readObservedImage(filename, canRead, signal), query.complete ? undefined : 20);
+  if (!query.complete) return { action: 'read', namespace, session, ...await read(query.cursor) };
+  const pages: ExternalNativeHistoryTurn[][] = [];
+  for await (const page of nativePages(undefined, read, signal)) {
+    pages.push(page.turns);
+    if (query.through && page.turns.some(turn => turn.nativeId === query.through)) break;
+  }
+  return { action: 'read', namespace, session, ...selectNativeHistory(pages.reverse().flat(), query) };
 }
 
 
@@ -231,10 +236,10 @@ async function historyTurn(raw: RecordValue, readLocalImage?: ReadLocalImage): P
   };
 }
 
-export async function readCodexHistory(peer: HarnessTransport, nativeId: string, cursor?: string, signal?: AbortSignal,
-  itemsView: 'full' | 'notLoaded' = 'full', readLocalImage?: ReadLocalImage) {
+async function readCodexHistory(peer: HarnessTransport, nativeId: string, cursor: string | undefined, signal: AbortSignal | undefined,
+  readLocalImage: ReadLocalImage, limit?: number) {
   const page = await peer.request('thread/turns/list', {
-    threadId: nativeId, limit: 20, sortDirection: 'desc', itemsView, cursor,
+    threadId: nativeId, limit, sortDirection: 'desc', itemsView: 'full', cursor,
   }, { signal }).catch(error => {
     if (error instanceof HarnessProtocolError && error.code === -32601)
       throw new ExternalAgentError('native_history_unsupported', 'Update Codex to a version that supports reading session history');

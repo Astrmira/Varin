@@ -48,13 +48,13 @@ Open **Scan external conversations** in the sidebar's new-conversation menu or i
 External Agents settings. **Continue an existing session** in the composer and
 the action on an individual Agent's settings page open the same view with that
 Agent selected. Choose an execution device and an Agent, or choose **All Agents**,
-then select **Start scan**. Scanning reports progress for each Agent and can be
+then select **Start scan**. Agents scan in parallel. Scanning reports progress for each Agent and can be
 cancelled. Use the Agent, date, or search controls to narrow the results. Results are grouped
 by working directory and show the matching Varin project where one exists.
 
 Codex reads through App Server, Claude Code uses the Agent SDK history API, and
 Pi reads its configured JSONL session directory. Pi indexes the recorded active
-branch with entry IDs and byte offsets. It loads bodies for the requested page
+branch with entry IDs and byte offsets. It loads bodies for the requested range
 and verifies that the file stayed unchanged during the read. OpenCode and other
 ACP Agents publish listing, preview and continuation capabilities independently.
 Discovery runs on the selected device and applies the directories granted on
@@ -63,20 +63,18 @@ continuation support are counted per Agent.
 
 Continuing a session retains the original native thread ID and work directory.
 Select several rows and choose **Add selected** to place them in their projects
-using their native titles. The progress bar advances as each conversation finishes,
-and each row has its own result and retry key. Import reads settled pages in order
-and leaves the Thread idle.
+using their native titles. One batch opens one history reader per Agent and sends a
+result as each session finishes. Each session commits its settled history and binding
+together and appears as an idle Thread.
 Selecting a joined session opens its existing Varin conversation. Selecting an
 unjoined session opens a preview, where **Continue** adds and opens it.
 Previously deleted sessions require confirmation before creating a new Varin
 conversation. Deleting a Varin entry leaves the original native session with
 its Agent. History on another execution Host has a separate identity even when
-the native ID and directory strings match. Older pages are available from the
-conversation's history control.
+the native ID and directory strings match. The preview shows history in pages.
 
-When an idle Codex or Claude Code conversation is reopened, Varin reads
-forward from the last known native turn without keeping a prompt connection
-open. **Check original session** reconciles a dispatched Run when the original
+When a saved conversation is reopened, the history reader synchronizes settled
+turns from the original session. **Check original session** reconciles a dispatched Run when the original
 session exposes the matching settled turn and its saved observations match the
 Thread's recorded prefix. Varin appends the missing result and releases the queue
 once it has that evidence. An unresolved dispatch stays in review.

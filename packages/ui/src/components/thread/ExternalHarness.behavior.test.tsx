@@ -193,17 +193,24 @@ const submit = () => act(async () => container.querySelector('form')!.dispatchEv
 it('scans the chosen Agent on request and tracks each batch result, keeping the retry key', async () => {
   vi.stubGlobal('Element', window.Element);
   vi.stubGlobal('HTMLElement', window.HTMLElement);
-  const { api, views } = fixture();
+  const { api } = fixture();
   const scan = vi.fn<ExternalAgentsAPI['scanNativeSessions']>(async () => ({ unavailableCount: 1, sessions: [
     { reference: 'first', title: 'First session', cwd: '/project', state: 'idle' },
     { reference: 'second', title: 'Second session', cwd: '/project', state: 'idle', previouslyDeleted: true },
   ] }));
-  const adopt = vi.fn<ExternalAgentsAPI['joinNativeSession']>(async ({ reference }) => ({ ...views.get('prepared')!.conversation, id: reference, adoptionStatus: 'added' }));
-  let failFirst!: (error: Error) => void;
-  let finishSecond!: (result: Awaited<ReturnType<ExternalAgentsAPI['joinNativeSession']>>) => void;
-  adopt.mockImplementationOnce(() => new Promise((_resolve, reject) => { failFirst = reject; }))
-    .mockImplementationOnce(() => new Promise(resolve => { finishSecond = resolve; }));
-  Object.assign(api, { scanNativeSessions: scan, joinNativeSession: adopt });
+  const adopt = vi.fn<ExternalAgentsAPI['joinNativeSessions']>(async ({ sessions }, report) => {
+    for (const session of sessions) report({ key: session.key, id: session.reference, adoptionStatus: 'added' });
+  });
+  let reportFirst!: () => void;
+  let finishSecond!: () => void;
+  adopt.mockImplementationOnce(({ sessions }, report) => new Promise(resolve => {
+    reportFirst = () => report({ key: sessions[0]!.key, error: 'Native read failed' });
+    finishSecond = () => {
+      report({ key: sessions[1]!.key, id: 'second', adoptionStatus: 'added' });
+      resolve();
+    };
+  }));
+  Object.assign(api, { scanNativeSessions: scan, joinNativeSessions: adopt });
   await act(async () => root.render(<ExternalSessionBrowser open selection={{ configurationId: 'agent' }} onOpenChange={() => {}} />));
   expect(scan).not.toHaveBeenCalled();
   expect(container.querySelector('[aria-label="Search session titles"]')).toBeNull();
@@ -220,15 +227,17 @@ it('scans the chosen Agent on request and tracks each batch result, keeping the 
   const progress = () => container.querySelector('[role="progressbar"]');
   expect(progress()?.getAttribute('aria-valuemax')).toBe('2');
   expect(progress()?.getAttribute('aria-valuenow')).toBe('0');
-  await act(async () => failFirst(new Error('Native read failed')));
+  await act(async () => reportFirst());
   expect(progress()?.getAttribute('aria-valuenow')).toBe('1');
   expect(container.querySelector('[role="status"]')?.textContent).toContain('Second session');
-  expect(adopt.mock.calls.map(([request]) => [request.reference, request.rejoinDeleted])).toEqual([['first', undefined], ['second', true]]);
-  await act(async () => finishSecond({ id: 'second', adoptionStatus: 'added' }));
+  expect(adopt).toHaveBeenCalledOnce();
+  const requests = adopt.mock.calls[0]![0].sessions;
+  expect(requests.map(request => [request.reference, request.rejoinDeleted])).toEqual([['first', undefined], ['second', true]]);
+  await act(async () => finishSecond());
   expect(progress()).toBeNull();
   expect(container.textContent).toContain('Native read failed');
   await click('Add selected');
-  expect(adopt.mock.calls[2]![0]).toEqual(adopt.mock.calls[0]![0]);
+  expect(adopt.mock.calls[1]![0].sessions).toEqual([requests[0]]);
   expect(api.connect).not.toHaveBeenCalled();
   expect(f.select).not.toHaveBeenCalled();
 });

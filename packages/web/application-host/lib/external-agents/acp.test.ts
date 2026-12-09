@@ -5,11 +5,14 @@ import { presentExternalTool, type ExternalItem } from '@varin/application-clien
 import type { KernelManagedProcess } from '../kernel/process-service.js';
 import type { HarnessSink } from './adapter.js';
 import { connectAcp } from './acp.js';
-import { queryAcpSessions } from './acp-history.js';
+import { createAcpSessionReader } from './acp-history.js';
+import { scanNativeDirectory, type NativeSessionQuery } from './native-sessions.js';
 import { HarnessTransport, record, type RecordValue } from './transport.js';
 import { ACP_PROFILES, getAcpProfile } from './profiles.js';
 
 const peers: HarnessTransport[] = [];
+const queryAcpSessions = async (peer: HarnessTransport, namespace: string, query: NativeSessionQuery, canRead: (cwd: string) => Promise<boolean>) =>
+  (await createAcpSessionReader(peer, namespace, canRead))(query);
 afterEach(async () => {
   for (const peer of peers.splice(0)) await peer.close();
 });
@@ -83,7 +86,8 @@ it('drains all scan pages on one ACP connection without loading sessions or wide
       return true;
     },
   });
-  const result = await queryAcpSessions(f.peer, 'test-store', { action: 'list', scan: true }, async cwd => cwd === '/workspace');
+  const reader = await createAcpSessionReader(f.peer, 'test-store', async cwd => cwd === '/workspace');
+  const result = await scanNativeDirectory({ action: 'list', scan: true }, 'test-store', reader);
   expect(result).toMatchObject({ action: 'list', sessions: [
     { nativeId: 'first', canResume: true }, { nativeId: 'second', canResume: true },
   ] });

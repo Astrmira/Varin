@@ -8,7 +8,7 @@ import {createLiveSourceOwner} from '../kernel/live-source.js';
 import {createManagedSourceService} from '../resource-nodes/managed-source-service.js';
 import {registerManagedRemoteRoutes} from '../resource-nodes/managed-remote-routes.js';
 import {createManagedRemoteTargetRegistry} from '../resource-nodes/managed-remote-client.js';
-import {decodeManagedTerminalRef} from '@varin/application-client';
+import { decodeManagedTerminalRef, type ExternalNativeJoinReceipt } from '@varin/application-client';
 import {createIsolatedTerminalSessionApi} from '../terminal/isolated-session-api.test-helper.js';
 import {createManagedTerminalOwner,managedTerminalSessionId} from '../terminal/managed-owner.js';
 import { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
@@ -34,8 +34,11 @@ if(m.method==='initialize')reply(m.id,{userAgent:'remote fixture'});
 if(m.method==='model/list')reply(m.id,{data:[{id:'remote-model',model:'remote-model',displayName:'Remote'}]});
 if(m.method==='collaborationMode/list'||m.method==='permissionProfile/list')reply(m.id,{data:[]});
 if(m.method==='thread/start'||m.method==='thread/resume'){appendFileSync('sessions',m.method+'\\n');reply(m.id,{thread:{id:'target-native-session'}})}
-if(m.method==='thread/read')reply(m.id,{thread:{id:'target-native-session',cwd:${JSON.stringify(await realpath(directory))},name:'Remote session',status:{type:'idle'}}});
-if(m.method==='thread/turns/list')reply(m.id,{data:[]});
+const stored=id=>({id,cwd:${JSON.stringify(await realpath(directory))},name:'Remote session',status:{type:'idle'}});
+if(m.method==='thread/list')reply(m.id,{data:[stored('saved-remote-session')]});
+if(m.method==='thread/read')reply(m.id,{thread:stored(m.params.threadId)});
+if(m.method==='thread/turns/list')reply(m.id,{data:m.params.threadId==='saved-remote-session'
+  ? [{id:'remote-saved-turn',status:'completed',items:[{id:'remote-saved-reply',type:'agentMessage',text:'Original device history'}]}] : []});
 if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))appendFileSync('delivered',readFileSync(m.params.input[0].text.slice(5)));const id=randomUUID();n++;reply(m.id,{turn:{id}});send({method:'turn/started',params:{threadId:'target-native-session',turn:{id}}});send({method:'item/agentMessage/delta',params:{threadId:'target-native-session',turnId:id,itemId:'answer'+n,delta:'REMOTE:'+m.params.input[0].text}});send({method:'turn/completed',params:{threadId:'target-native-session',turn:{id,status:'completed'}}})}
 });}`);
   const make=(native:typeof target,managed?:ConstructorParameters<typeof ExternalAgentsService>[0]['managed'])=>new ExternalAgentsService({kernel:native.client,spawn:native.service.spawn,
@@ -48,7 +51,8 @@ if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))append
   const sources=createManagedSourceService({kernel:target.client,hostId:'target',documents:target.documents,validateLiveSource:live.validate,prepareExternalLiveSource:live.prepare,
     prepareSource:async()=>{throw new Error('Native Thread preparation must not be used by external Harness');},externalSettings:signal=>targetService.settings(signal),
     terminal:createManagedTerminalOwner({terminal:()=>terminal,documents:target.documents}),
-    externalNativeSessions:targetService.managedNativeSessions,externalTerminalLaunch:(session,hostId)=>targetService.nativeTerminalLaunch(session,hostId),
+    externalNativeSessions:targetService.managedNativeSessions,externalNativeHistoryBatch:targetService.managedNativeHistoryBatch,
+    externalTerminalLaunch:(session,hostId)=>targetService.nativeTerminalLaunch(session,hostId),
     externalLaunch:(id,harness,session,signal)=>targetService.managedLaunch(id,harness,session,signal)});
   const app=express();app.use(express.json());
   registerManagedRemoteRoutes(app,{service:{hostId:'target',sources:()=>sources,identity:async()=>({protocolVersion:1,hostId:'target',capabilities:['sources'],machine:{machineId:'managed:target',kind:'managed-remote',state:'available'}})} as never,
@@ -62,8 +66,17 @@ if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))append
   let service=make(coordinator,managed);cleanups.push(()=>service.close());
   expect((await service.settings(undefined,resourceOwner)).agents.some(a=>a.id==='remote-only')).toBe(true);
   expect((await service.settings()).agents.some(a=>a.id==='remote-only')).toBe(false);
-  const conversation=await service.createThreadDraft({key:'remote',configurationId:'remote-only',source:{resourceOwner,path:directory}},'principal');
   const runtime = new AgentRuntimeClient(coordinator.client);
+  const selection = { configurationId: 'remote-only', resourceOwner };
+  const { sessions } = await service.scanNativeSessions(selection, 'principal');
+  const joined: ExternalNativeJoinReceipt[] = [];
+  await service.importNativeThreads([{ configurationId: 'remote-only', reference: sessions[0]!.reference, key: 'import-remote' }],
+    resourceOwner, 'principal', async receipt => { joined.push(receipt); });
+  expect(joined).toEqual([{ key: 'import-remote', id: expect.any(String), adoptionStatus: 'added' }]);
+  const thread = await runtime.thread((joined[0] as { id: string }).id);
+  expect((await runtime.threadView({ threadId: thread.thread_id, branchId: thread.main_branch_id, historyLimit: 10 })).history[0]?.content)
+    .toMatchObject({ content: { text: 'Original device history' } });
+  const conversation=await service.createThreadDraft({key:'remote',configurationId:'remote-only',source:{resourceOwner,path:directory}},'principal');
   const identity = { threadId: conversation.id, branchId: conversation.id + ':main' };
   const unavailable = async () => { throw new Error('No coordinator attachments expected'); };
   coordinator.client.setHarnessExecutor((input, instance, signal) => service.executeThreadRun(input, instance, signal, { read: unavailable, path: unavailable }));

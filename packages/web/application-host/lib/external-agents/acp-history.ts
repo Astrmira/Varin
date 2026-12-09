@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { ExternalAgentError, type ExternalItem, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { acpContent, acpPlan, acpToolItem, appendAcpContent } from './acp-content.js';
-import { nativeHistoryPage, scanNativeSessionPages, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
+import { nativePages, selectNativeHistory, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { clientInfo, HarnessProtocolError, record, text, type HarnessTransport } from './transport.js';
 
 /** ACP load replays a transcript. The replay has no portable turn IDs, so its
  * segments stay distinct from live executions and never settle a live receipt. */
-export async function queryAcpSessions(peer: HarnessTransport, namespace: string, query: NativeSessionQuery,
-  canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal): Promise<NativeSessionResult> {
+export async function createAcpSessionReader(peer: HarnessTransport, namespace: string,
+  canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal) {
   const init = await peer.request('initialize', { protocolVersion: 1, clientCapabilities: { session: { cursors: {} } }, clientInfo }, { signal });
   const agent = record(init.agentCapabilities);
   const sessionCapabilities = record(agent.sessionCapabilities);
@@ -18,10 +18,6 @@ export async function queryAcpSessions(peer: HarnessTransport, namespace: string
     !Array.isArray(sessionCapabilities.fork));
   if (init.protocolVersion !== 1 || !listed || typeof listed !== 'object')
     throw new ExternalAgentError('native_history_unsupported', 'This ACP Agent does not offer a native session directory', 409);
-  if (query.action === 'fork' && (!canFork || query.checkpoint && !historyAvailable))
-    throw new ExternalAgentError('native_fork_unsupported', 'This ACP Agent does not offer a supported copy operation', 409);
-  if (query.action === 'rename' || query.action === 'describe')
-    throw new ExternalAgentError('native_operation_unsupported', 'This ACP Agent does not offer this native operation', 409);
   const page = async (cwd?: string, cursor?: string) => {
     const result = await peer.request('session/list', { cwd, cursor }, { signal });
     if (!Array.isArray(result.sessions)) throw new Error('ACP returned an invalid session list');
@@ -38,49 +34,58 @@ export async function queryAcpSessions(peer: HarnessTransport, namespace: string
     }
     return { sessions, nextCursor: text(result.nextCursor) || undefined };
   };
-  if (query.action === 'list') {
-    const search = query.search?.toLowerCase();
-    const read = async (query: Extract<NativeSessionQuery, { action: 'list' }>): Promise<NativeSessionResult> => {
+  const indexed = new Map<string, NativeSessionMetadata>();
+  let directory: ReturnType<typeof nativePages<Awaited<ReturnType<typeof page>>>> | undefined;
+  async function findSession(nativeId: string, cwd?: string) {
+    directory ??= nativePages(undefined, cursor => page(cwd, cursor), signal);
+    while (!indexed.has(nativeId)) {
+      const result = await directory.next();
+      if (result.done) break;
+      for (const session of result.value.sessions) indexed.set(session.nativeId, session);
+    }
+    return indexed.get(nativeId);
+  }
+  return async (query: NativeSessionQuery): Promise<NativeSessionResult> => {
+    if (query.action === 'list') {
+      const search = query.search?.toLowerCase();
       const result = await page(query.cwd, query.cursor);
       return { action: 'list', namespace, ...result, sessions: result.sessions.filter(session =>
         !search || session.title.toLowerCase().includes(search)) };
-    };
-    return query.scan ? scanNativeSessionPages(query, read, signal) : read(query);
-  }
-  let session: NativeSessionMetadata | undefined;
-  const seen = new Set<string>();
-  let next: string | undefined;
-  do {
-    const result = await page(query.cwd, next);
-    session = result.sessions.find(candidate => candidate.nativeId === query.nativeId);
-    next = result.nextCursor;
-    if (next && seen.has(next)) throw new Error('The ACP Agent repeated its session page cursor');
-    if (next) seen.add(next);
-  } while (!session && next);
-  if (!session) throw new ExternalAgentError('native_session_missing', 'The original ACP session is unavailable', 404);
-  if (query.action === 'fork') {
-    const cursorId = query.checkpoint
-      ? (await replayAcpHistory(peer, session, signal)).forkPoints.get(query.checkpoint) : undefined;
-    if (query.checkpoint && !cursorId)
+    }
+    if (query.action === 'fork' && (!canFork || query.checkpoint && !historyAvailable))
+      throw new ExternalAgentError('native_fork_unsupported', 'This ACP Agent does not offer a supported copy operation', 409);
+    if (query.action === 'rename' || query.action === 'describe')
+      throw new ExternalAgentError('native_operation_unsupported', 'This ACP Agent does not offer this native operation', 409);
+    const session = await findSession(query.nativeId, query.cwd);
+    if (!session) throw new ExternalAgentError('native_session_missing', 'The original ACP session is unavailable', 404);
+    if (query.action === 'fork') return forkAcpSession(peer, session, query.checkpoint, namespace, signal);
+    if (!historyAvailable) return { action: 'read', namespace, session, turns: [] };
+    const history = await replayAcpHistory(peer, session, signal);
+    const forkAtTurn = canFork && history.forkPoints.size > 0;
+    if (!forkAtTurn) for (const turn of history.turns) delete turn.forkCheckpoint;
+    return { action: 'read', namespace, session: forkAtTurn ? { ...session, forkAtTurn } : session,
+      ...selectNativeHistory(history.turns, query) };
+  };
+}
+
+async function forkAcpSession(peer: HarnessTransport, session: NativeSessionMetadata, checkpoint: string | undefined,
+  namespace: string, signal?: AbortSignal): Promise<NativeSessionResult> {
+  const cursorId = checkpoint
+    ? (await replayAcpHistory(peer, session, signal)).forkPoints.get(checkpoint) : undefined;
+  if (checkpoint && !cursorId)
+    throw new ExternalAgentError('native_checkpoint_unavailable', 'The original ACP reply no longer offers a fork point', 409);
+  const result = await peer.request('session/fork', {
+    sessionId: session.nativeId, cwd: session.cwd, mcpServers: [], ...(cursorId ? { cursorId } : {}),
+  }, { signal }).catch(error => {
+    if (error instanceof HarnessProtocolError && error.code === -32601)
+      throw new ExternalAgentError('native_fork_unsupported', 'This ACP Agent does not implement native session copy', 409);
+    if (cursorId && error instanceof HarnessProtocolError && error.code === -32602)
       throw new ExternalAgentError('native_checkpoint_unavailable', 'The original ACP reply no longer offers a fork point', 409);
-    const result = await peer.request('session/fork', {
-      sessionId: session.nativeId, cwd: session.cwd, mcpServers: [], ...(cursorId ? { cursorId } : {}),
-    }, { signal }).catch(error => {
-      if (error instanceof HarnessProtocolError && error.code === -32601)
-        throw new ExternalAgentError('native_fork_unsupported', 'This ACP Agent does not implement native session copy', 409);
-      if (cursorId && error instanceof HarnessProtocolError && error.code === -32602)
-        throw new ExternalAgentError('native_checkpoint_unavailable', 'The original ACP reply no longer offers a fork point', 409);
-      throw error;
-    });
-    const nativeId = text(result.sessionId);
-    if (!nativeId || nativeId === session.nativeId) throw new Error('The ACP Agent did not confirm a new session');
-    return { action: 'fork', namespace, session: { ...session, nativeId } };
-  }
-  if (!historyAvailable) return { action: 'read', namespace, session, turns: [] };
-  const history = await replayAcpHistory(peer, session, signal);
-  if (canFork && history.forkPoints.size) session.forkAtTurn = true;
-  else for (const turn of history.turns) delete turn.forkCheckpoint;
-  return { action: 'read', namespace, session, ...nativeHistoryPage(history.turns, query.cursor) };
+    throw error;
+  });
+  const nativeId = text(result.sessionId);
+  if (!nativeId || nativeId === session.nativeId) throw new Error('The ACP Agent did not confirm a new session');
+  return { action: 'fork', namespace, session: { ...session, nativeId } };
 }
 
 async function replayAcpHistory(peer: HarnessTransport, session: NativeSessionMetadata, signal?: AbortSignal) {

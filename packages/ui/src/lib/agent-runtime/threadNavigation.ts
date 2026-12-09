@@ -25,16 +25,17 @@ async function selectConversationShell(bot: boolean, assertCurrent: () => void, 
   if (bot && current !== VARIN_WORKBENCH_BOT_PROFILE_ID) await selectActiveWorkbenchProfile(VARIN_WORKBENCH_BOT_PROFILE_ID, undefined, { enableShell: true, beforeCommit: async () => assertCurrent() });
   else if (!bot && current === VARIN_WORKBENCH_BOT_PROFILE_ID) await selectActiveWorkbenchProfile(VARIN_WORKBENCH_DEFAULT_PROFILE_ID, undefined, { beforeCommit: async () => assertCurrent(), ...(selectOnLeavingBot ? { selectOnLeavingBot } : {}) });
 }
-export async function openExternalConversationFromNavigation(id: string): Promise<void> {
-  await openThreadFromNavigation({ threadId: id });
+export async function openExternalConversationFromNavigation(id: string, options?: { historyImported: boolean }): Promise<void> {
+  await openThreadFromNavigation({ threadId: id, ...options });
 }
-export async function openThreadFromNavigation(target: { threadId: string; branchId?: string; directory?: string | null }): Promise<ThreadIdentity> {
+export async function openThreadFromNavigation(target: { threadId: string; branchId?: string; directory?: string | null; historyImported?: boolean }): Promise<ThreadIdentity> {
   const host = getRuntimeEndpointGeneration(); const request = ++navigation;
   const surface = useUIStore.getState().mainSurfaceSelectionRevision;
   const current = () => {
     if (host !== getRuntimeEndpointGeneration() || request !== navigation || surface !== useUIStore.getState().mainSurfaceSelectionRevision) throw new Error('Conversation navigation was superseded');
   };
   const { identity, botId, parentThreadId } = await useThreadStore.getState().resolveThread(target);
+  const selection = target.historyImported ? { ...identity, historyImported: true } : identity;
   current();
   const botConversation = Boolean(botId) && !parentThreadId;
   // Direct Bot conversations are the same Thread in every Shell. A chosen workbench/IDE
@@ -42,13 +43,13 @@ export async function openThreadFromNavigation(target: { threadId: string; branc
   const inBotShell = currentWorkbenchProfileId() === VARIN_WORKBENCH_BOT_PROFILE_ID;
   if (botConversation && inBotShell) {
     const bot = await getBot(botId!); current();
-    await useThreadStore.getState().selectThread(identity); current();
+    await useThreadStore.getState().selectThread(selection); current();
     await openBotConversation(botId!, identity, bot?.model ?? null, bot?.archived);
   } else {
-    const select = () => { void useThreadStore.getState().selectThread(identity).catch(() => {}); };
+    const select = () => { void useThreadStore.getState().selectThread(selection).catch(() => {}); };
     if (inBotShell) await selectConversationShell(false, current, select);
     current();
-    await useThreadStore.getState().selectThread(identity);
+    await useThreadStore.getState().selectThread(selection);
     current();
     if (target.directory) useDirectoryStore.getState().setDirectory(target.directory);
   }

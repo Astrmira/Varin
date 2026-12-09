@@ -23,6 +23,9 @@ export const externalComposerKey = (generation: number, id: string): string =>
     ? JSON.stringify([threadHostKey(), `external:${id}`, 'composer'])
     : `external-draft:${generation}:${id}`;
 const composerKeys = new Map<string, string>();
+/** A selection made immediately after import already has the original history. */
+const importedHistory = new WeakSet<ThreadIdentity>();
+export const openedWithImportedHistory = (identity: ThreadIdentity) => importedHistory.has(identity);
 /** A local composer keeps its attachment and animation identity when its first send creates a Thread. */
 export const threadComposerKey = (host: string, identity: ThreadIdentity): string => composerKeys.get(threadIdentityKey(host, identity)) ?? threadIdentityKey(host, identity);
 export const selectedComposerKey = (state: Pick<ThreadNavigationState, 'hostKey' | 'selectedIdentity' | 'selectedDraftKey'>): string | null =>
@@ -40,7 +43,7 @@ interface ThreadNavigationState {
   loadCatalog(): Promise<void>;
   refreshThreads(threadIds: readonly string[]): Promise<void>;
   resolveThread(target: { threadId: string; branchId?: string }): Promise<{ identity: ThreadIdentity; botId: string | null; parentThreadId: string | null }>;
-  selectThread(identity: { threadId: string; branchId?: string }): Promise<ThreadIdentity>;
+  selectThread(identity: { threadId: string; branchId?: string; historyImported?: boolean }): Promise<ThreadIdentity>;
   openDraft(options?: Pick<ThreadDraft, 'workspacePath' | 'sourceSelection' | 'organization' | 'projectId' | 'botId' | 'botMemory'>): string;
   selectDraft(key: string): boolean;
   materializeDraft(draftKey: string, options?: { waitForCatalog?: boolean; model?: ThreadModel; harnessDraftId?: string }): Promise<ThreadIdentity>;
@@ -226,6 +229,7 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
     const thread = get().threads.find(thread => thread.thread_id === target.threadId);
     const identity = thread ? resolveCatalogIdentity(get().hostKey, thread, target) : (await get().resolveThread(target)).identity;
     if (owner !== binding || next !== navigation) throw new Error('Conversation navigation was superseded');
+    if (target.historyImported) importedHistory.add(identity);
     // Catalog identity is authoritative; snapshot execution remains owned by ThreadProjection.
     const branchId = identity.branchId;
     selectedBranches.set(JSON.stringify([get().hostKey, target.threadId]), branchId);
