@@ -3,6 +3,44 @@
 All notable changes to Varin are recorded here. The project is pre-1.0; the
 private runtime protocol and product surfaces still move together.
 
+## 0.9.62 - 2026-12-09
+
+### English
+
+#### External Agent conversations
+
+- Codex, Claude Code, Pi and supported ACP Agents now use the same conversation interface as Varin. Approvals, questions, queued messages and delegated tasks appear in the usual places. Existing external conversations move in place, keeping their history, attachments, workspace and original session binding.
+- Choose an Agent and start scanning when you're ready. **Scan all** checks Agents in parallel. Add several sessions together with an overall percentage and status for each session. Stopping finishes the current import and leaves the remaining sessions selected. Previous scan results stay visible during a rescan.
+- Imported chats show historical images as attachments and open with the external Agent's model, thinking, mode and permission controls where supported. Varin uses native next-step suggestions from supported Codex and Claude Code versions. Other Agents can use Varin's suggestion model.
+
+#### Editing and reading conversations
+
+- Click the pencil on a sent message to open the full composer in place. You can change the model and thinking level before resending. Press Escape or click away to restore the original message and your unsent draft. External message editing depends on the Agent's history capabilities.
+- Attached images appear as compact thumbnails above the message bubble. Open them to view the original or use the image menu to quote, download or save them. The sticky prompt at the top shows the message text only.
+- The changed-files card makes filenames easier to scan. Extra files expand and collapse smoothly while the card stays in place. Delegation cards show the avatar of the Agent that sent the task.
+
+The conversation catalog upgrades from format 107 to 109. Back up your Varin data directory before upgrading and restore that backup if you need to roll back. For source deployments, upgrade the Host and kernel together. [Backup and recovery](https://github.com/Astrmira/Varin/blob/v0.9.62/docs/ops/cold-backup.md)
+
+[Full changelog](https://github.com/Astrmira/Varin/compare/v0.9.61...v0.9.62)
+
+### 中文
+
+#### 外部 Agent 会话
+
+- Codex、Claude Code、Pi 和受支持的 ACP Agent 使用 Varin 的统一会话界面。审批、提问、消息排队和委派都从熟悉的位置操作。已有外部会话会原地升级，保留历史、附件、工作区和原 Agent 的会话绑定。
+- 选好 Agent 后再点击扫描，扫描全部时各 Agent 并行。可以勾选多条会话一起加入，过程中能看到总百分比和各会话状态。停止时会完成当前会话，其余保持勾选。重新扫描期间仍可查看上次的结果。
+- 导入的历史图片以附件显示。打开会话后，可按外部 Agent 支持的能力选择模型、思考强度、工作模式和权限。支持的 Codex 和 Claude Code 版本使用自身生成的下一步建议，其他 Agent 可使用 Varin 的建议模型。
+
+#### 消息编辑与阅读
+
+- 点已发送消息的小铅笔，即可在原位置展开完整输入框，调整模型或思考强度后重发。按 Esc 或点外侧可以取消，原消息和未发送的草稿都会恢复。外部消息能否编辑取决于 Agent 的历史操作能力。
+- 用户附图以小缩略图排在气泡上方，点开可看原图。引用、下载和保存到项目集中在图片菜单。悬挂在顶部的消息只显示文字。
+- 回合末尾的改动汇总突出文件名，展开或收起其余文件时卡片平滑伸缩，阅读位置保持稳定。派发任务的卡片显示派发者的头像。
+
+本版会将会话库从格式 107 升级到 109。升级前请备份 Varin 数据目录，需要回退时用这份备份恢复。从源码部署请一起升级 Host 和内核。 [备份与恢复](https://github.com/Astrmira/Varin/blob/v0.9.62/docs/ops/cold-backup.md)
+
+[完整更新记录](https://github.com/Astrmira/Varin/compare/v0.9.61...v0.9.62)
+
 ## 0.9.61 - 2026-12-07
 
 ### English
