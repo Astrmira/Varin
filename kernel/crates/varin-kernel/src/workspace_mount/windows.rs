@@ -213,8 +213,6 @@ struct NativeHandles {
     cleanup_completed: std::sync::atomic::AtomicUsize,
     closing_callbacks: std::sync::atomic::AtomicUsize,
     files: Mutex<BTreeMap<u64, NativeFile>>,
-    #[cfg(test)]
-    invalidation_observer: Mutex<Option<std::sync::mpsc::Sender<u64>>>,
 }
 struct NativeFile {
     node: std::sync::Weak<Node>,
@@ -1009,10 +1007,6 @@ impl Mount {
         })
     }
     pub(crate) fn path(&self) -> &Path { &self.path }
-    #[cfg(test)]
-    pub(crate) fn observe_cache_invalidation(&self, observer: std::sync::mpsc::Sender<u64>) {
-        *self.opens.invalidation_observer.lock().unwrap() = Some(observer);
-    }
     pub(crate) fn wait_ready(&self) -> Result<(), KernelError> {
         self.session.check_mounted()
     }

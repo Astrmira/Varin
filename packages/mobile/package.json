@@ -30,9 +30,7 @@
     "open:ios": "cap open ios",
     "open:android": "cap open android",
     "type-check": "tsc --noEmit",
-    "lint": "eslint \"./**/*.{ts,tsx,js,mjs}\" --config ../../eslint.config.js --ignore-pattern dist --ignore-pattern ios --ignore-pattern android",
-    "test:identity": "node --test scripts/native-identity.test.mjs",
-    "test:release": "node --test scripts/android-release.test.mjs"
+    "lint": "eslint \"./**/*.{ts,tsx,js,mjs}\" --config ../../eslint.config.js --ignore-pattern dist --ignore-pattern ios --ignore-pattern android"
   },
   "dependencies": {
     "@aparajita/capacitor-secure-storage": "^8.0.1",

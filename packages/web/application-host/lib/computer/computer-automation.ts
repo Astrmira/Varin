@@ -145,14 +145,7 @@ export function createComputerAutomation(options: {
         lastActors.set(actorKey(actor), actor);
         if (originFor(actor))
             return;
-        {
-            invalidate(actor.rootWork);
-            return;
-        }
-        try {
-            options.onChange(structuredClone(stateFor(actor)));
-        }
-        catch { /* presentation does not authorize operations */ }
+        invalidate(actor.rootWork);
     };
     const resolve = async (work: ComputerWorkRef, desktopId?: string, started = ++admissionSequence, expected?: ComputerExecutionRef) => {
         const actor = await options.resolveActor(work);

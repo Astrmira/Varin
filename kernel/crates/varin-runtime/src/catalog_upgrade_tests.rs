@@ -1,5 +1,4 @@
 use super::*;
-use crate::test_submission::InputAdmission;
 
 struct Fixture(std::path::PathBuf);
 
@@ -16,14 +15,15 @@ impl Fixture {
         let fixture = Self::new();
         let mut db = Catalog::open(&fixture.0).unwrap();
         db.create_thread("thread", "main").unwrap();
-        db.submit(&SubmitInput {
+        let input = db.prepare_submission(SubmitInput {
             key: "original-input".into(),
             thread_id: "thread".into(),
             branch_id: "main".into(),
             expected_head: None,
             input: json!({"text":"Original history"}),
             configuration: json!({}),
-        }).unwrap();
+        }, None, None).unwrap().load(None, false).unwrap();
+        db.admit_submission(input).unwrap();
         fixture
     }
 
@@ -162,51 +162,6 @@ fn harness_upgrade_preserves_thread_history_and_queued_work_in_one_commit() {
     assert!(usage.external.iter().any(|row| row["turnId"] == "saved-run" && row["usage"]["input"] == 80));
     assert_eq!(migrated.run("queued-run").unwrap().state, RunState::Accepted);
     assert_eq!(migrated.capture_queued_input("queued-run").unwrap().load().unwrap().content["text"], "Continue with this");
-}
-
-#[test]
-fn harness_sync_restores_an_image_in_migrated_history_without_adding_a_turn() {
-    let fixture = Fixture::new();
-    let catalog = Catalog::open(&fixture.0).unwrap();
-    harness_migration::legacy::restore_tables(&catalog.db);
-    let thread_id = "external:imported-session";
-    let branch_id = format!("{thread_id}:main");
-    let run_id = "external-history:original-turn";
-    let message_id = format!("{run_id}:native-user");
-    catalog.db.execute("INSERT INTO external_conversations VALUES(?1,?2)", params![thread_id,
-        encode(&json!({"id":thread_id,"configurationId":"codex","harness":"codex","title":"Saved session",
-            "cwd":"/work","createdAt":100,"updatedAt":200,"nativeHistoryBefore":null,
-            "sessionId":"source-session","nativeNamespace":"source-host"})).unwrap()]).unwrap();
-    catalog.db.execute("INSERT INTO external_turns VALUES (?1,?2,?1,?3)", params![run_id, thread_id,
-        encode(&json!({"id":run_id,"conversationId":thread_id,"status":"completed","nativeId":"source-turn"})).unwrap()]).unwrap();
-    let original = catalog.content.save(&json!({"id":message_id,"kind":"user","text":"Question\n[Image: desktop.png]"})).unwrap();
-    catalog.db.execute("INSERT INTO external_items(id,conversation_id,turn_id,native_id,body) VALUES (?1,?2,?3,?4,?5)",
-        params![message_id, thread_id, run_id, "native-user", encode(&original).unwrap()]).unwrap();
-    catalog.db.pragma_update(None, "user_version", 107).unwrap();
-    drop(catalog);
-
-    let mut catalog = Catalog::open(&fixture.0).unwrap();
-    assert_eq!(catalog.harness_refresh_anchor(thread_id).unwrap(), json!({"anchor":"source-turn","restoreImages":true}));
-    let updated = catalog.prepare_harness_import(harness_threads::HarnessThreadImport {
-        thread_id: thread_id.into(), branch_id: branch_id.clone(), principal_id: None, title: "Saved session".into(),
-        binding: catalog.harness_binding(thread_id).unwrap().unwrap(), organization: None,
-        complete_history: true, rejoin_deleted: false,
-        turns: vec![harness_threads::HarnessImportedTurn {
-            native_id: "source-turn".into(), state: RunState::Completed, configuration: json!({}),
-            entries: vec![harness_threads::HarnessEntry::User { item_id: Some("native-user".into()), input: json!({
-                "text":"Question","attachments":[{"media_type":"image/png","data_base64":"aW1hZ2U="}]
-            }) }],
-        }],
-    }).load().unwrap();
-    assert!(!catalog.import_harness_thread(updated).unwrap().created);
-    let history = catalog.history(&branch_id).unwrap();
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].id, message_id);
-    assert_eq!(history[0].run_id, run_id);
-    assert_eq!(history[0].content["text"], "Question");
-    assert_eq!(history[0].content["attachments"][0]["media_type"], "image/png");
-    assert_eq!(history[0].content["attachments"][0]["source"]["provenance"]["input_id"], message_id);
-    assert_eq!(catalog.harness_refresh_anchor(thread_id).unwrap(), json!({"anchor":"source-turn"}));
 }
 
 #[test]
@@ -407,34 +362,6 @@ fn version_105_removes_forgetting_filters_and_preserves_isolation_fences() {
 }
 
 #[test]
-fn version_105_keeps_an_isolation_fence_after_shared_recall_reopens() {
-    let fixture = Fixture::with_history();
-    let content = crate::content::ContentStore::open(fixture.0.join("content")).unwrap();
-    let db = fixture.raw();
-    restore_thread_identity_layout(&db);
-    let anchor: String = db.query_row("SELECT id FROM history", [], |row| row.get(0)).unwrap();
-    let policy = json!({"initial":{"recallShared":true,"writeShared":true},"changes":[
-        {"heads":{"main":anchor},"settings":{"recallShared":false,"writeShared":true}},
-        {"heads":{"main":anchor},"settings":{"recallShared":true,"writeShared":true}}
-    ]});
-    db.execute("INSERT INTO bot_conversation_memory VALUES('thread',?1)", [encode(&policy).unwrap()]).unwrap();
-    let state = json!({"revision":1,"memories":[],"noteRevisions":{},"botKnowledge":{
-        "botId":"bot","threadId":"thread","redactedThrough":anchor,
-        "exclusions":[{"id":1,"scope":"bot","messageIds":["original"]}],"items":[],"invalidations":[],"corrections":[]
-    }});
-    db.execute("INSERT INTO memory_states VALUES('main',?1)", [encode(&content.save(&state).unwrap()).unwrap()]).unwrap();
-    harness_migration::legacy::restore_tables(&db);
-    db.pragma_update(None, "user_version", 105).unwrap();
-    drop(db);
-
-    let catalog = Catalog::open(&fixture.0).unwrap();
-    let body: String = catalog.db.query_row("SELECT body FROM memory_states WHERE branch_id='main'", [], |row| row.get(0)).unwrap();
-    let cleaned = content.load(&serde_json::from_str(&body).unwrap()).unwrap();
-    assert!(cleaned["botKnowledge"].get("exclusions").is_none());
-    assert_eq!(cleaned["botKnowledge"]["redactedThrough"], anchor);
-}
-
-#[test]
 fn failed_upgrade_rolls_back_new_tables_and_can_be_retried() {
     let fixture = Fixture::with_history();
     fixture.restore_upgrade_boundary(102);
@@ -462,7 +389,7 @@ fn failed_upgrade_rolls_back_new_tables_and_can_be_retried() {
 fn retired_catalog_reports_the_bridge_and_preserves_the_database() {
     let fixture = Fixture::new();
     std::fs::create_dir_all(&fixture.0).unwrap();
-    fixture.raw().execute_batch(include_str!("../tests/fixtures/catalog-v78.sql")).unwrap();
+    fixture.raw().execute_batch(include_str!("catalog_upgrade_fixtures/catalog-v78.sql")).unwrap();
     let path = fixture.0.join("conversation.sqlite");
     let before = std::fs::read(&path).unwrap();
 

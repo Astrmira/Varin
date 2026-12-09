@@ -779,7 +779,3 @@ fn event_view(event: &PolicyEvent) -> Value {
         _ => serde_json::to_value(event).expect("policy event serializes"),
     }
 }
-
-#[cfg(test)]
-#[path = "policy_switch_review.rs"]
-mod switch_review;

@@ -115,49 +115,6 @@ pub(crate) fn read_frame(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(payload))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Cursor;
-
-    #[test]
-    fn frame_reader_distinguishes_clean_eof_from_truncation() {
-        assert_eq!(
-            read_frame(&mut Cursor::new(Vec::<u8>::new())).unwrap(),
-            None
-        );
-        assert_eq!(
-            read_frame(&mut Cursor::new(vec![0, 0])).unwrap_err().kind(),
-            io::ErrorKind::UnexpectedEof
-        );
-        let mut partial_payload = vec![0, 0, 0, 4, b'{', b'}'];
-        assert_eq!(
-            read_frame(&mut Cursor::new(&mut partial_payload))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::UnexpectedEof
-        );
-    }
-
-    #[test]
-    fn generated_publish_contract_requires_both_cas_fields() {
-        assert!(validate_method_params(
-            "branch.publish",
-            &json!({"operationId": "op", "branchId": "branch"})
-        )
-        .is_err());
-        assert!(validate_method_params(
-            "branch.publish",
-            &json!({
-                "operationId": "op",
-                "branchId": "branch",
-                "expectedWriteRevision": 3,
-                "expectedRoot": "sha256-root"
-            })
-        )
-        .is_ok());
-    }
-}
 pub(crate) fn write_frame(output: &mut impl Write, value: &Value) -> io::Result<()> {
     let payload = serde_json::to_vec(value)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;

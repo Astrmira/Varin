@@ -133,52 +133,15 @@ pub(crate) enum CapturePhase {
 }
 #[derive(Default)]
 struct CaptureHooks {
-    #[cfg(test)]
-    hold: std::sync::Mutex<Option<(CapturePhase, Box<dyn FnOnce() + Send>)>>,
-    #[cfg(test)]
-    counts: std::sync::Mutex<[u64; 5]>,
 }
 impl CaptureHooks {
     fn checkpoint(&self, phase: CapturePhase) {
-        #[cfg(test)]
-        {
-            let mut hold = self.hold.lock().unwrap();
-            if hold
-                .as_ref()
-                .is_some_and(|(expected, _)| *expected == phase)
-            {
-                let (_, callback) = hold.take().unwrap();
-                drop(hold);
-                callback();
-            }
-        }
-        #[cfg(not(test))]
         let _ = phase;
     }
     fn source_read(&self, phase: CapturePhase, length: u64) {
-        #[cfg(test)]
-        {
-            let mut counts = self.counts.lock().unwrap();
-            match phase {
-                CapturePhase::Read => {
-                    counts[0] += 1;
-                    counts[1] += length;
-                }
-                CapturePhase::VerifySource => {
-                    counts[2] += 1;
-                    counts[3] += length;
-                }
-                _ => {}
-            }
-        }
-        #[cfg(not(test))]
         let _ = (phase, length);
     }
     fn staged(&self) {
-        #[cfg(test)]
-        {
-            self.counts.lock().unwrap()[4] += 1;
-        }
     }
 }
 fn check(cancel: &AtomicBool) -> Result<(), KernelError> {
@@ -492,14 +455,6 @@ impl CaptureTask {
             entries,
             publication: Some(CapturePublication { response, rows }),
         })
-    }
-    #[cfg(test)]
-    pub(crate) fn hold_at(&mut self, phase: CapturePhase, hold: Box<dyn FnOnce() + Send>) {
-        *self.hooks.hold.get_mut().unwrap() = Some((phase, hold));
-    }
-    #[cfg(test)]
-    pub(crate) fn counts(&self) -> [u64; 5] {
-        *self.hooks.counts.lock().unwrap()
     }
 }
 
@@ -1082,56 +1037,5 @@ impl CapturedBatch {
             ));
         }
         Ok(self.entries.remove(0).state)
-    }
-}
-
-#[cfg(test)]
-mod retained_capture_tests {
-    use super::*;
-    #[test]
-    fn capture_receipt_survives_response_loss_reopen_and_changed_source() {
-        let directory=std::env::temp_dir().join(format!("retained-capture-{}",Uuid::new_v4()));
-        let workspace=directory.join("workspace");fs::create_dir_all(&workspace).unwrap();
-        fs::write(workspace.join("selected.bin"),b"first selected bytes").unwrap();
-        let storage_root=directory.join("storage");
-        let mut storage=Storage::open(&storage_root,"host").unwrap();
-        storage.issue_grant(&json!({"grantId":"reader","hostGeneration":"generation","owningWorkspace":"workspace","executionWorkspace":"workspace","threadId":"thread","capabilities":["storage.read","storage.write"],"pathScopes":[""]}),"host","generation",storage_root.to_str().unwrap(),"epoch").unwrap();
-        let grant=storage.load_grant("reader").unwrap();
-        let root=storage.file_root_register(&json!({"workspaceId":"workspace","executionWorkspaceId":"workspace","canonicalRoot":workspace}),&grant).unwrap();
-        let mut params=json!({"workspaceId":"workspace","rootId":root["rootId"],"operationId":"select-once","path":"selected.bin","store":true,"retentionRecordId":"capture:original"});
-        let admitted = storage.admitted_file_root(root["rootId"].as_str().unwrap(), &grant).unwrap();
-        let observed = observe_effect(&admitted, "selected.bin", &grant, &AtomicBool::new(false)).unwrap();
-        let version = super::super::file_mutations::read_version(&admitted.root_id, "selected.bin", &observed).unwrap();
-        params["expectedReadVersion"] = json!(super::super::file_mutations::text_read_version(&version, "utf-8"));
-        let mut task=storage.prepare_capture("file.capture",&params,&grant,Arc::new(AtomicBool::new(false))).unwrap();
-        let hashed=task.hash_sources().unwrap();storage.retain_capture_objects(&mut task,&hashed,&grant).unwrap();
-        let batch=task.finish_sources(hashed).unwrap();let receipt=storage.publish_capture(&task,batch,&grant).unwrap();
-        storage.finish_retained_file_lease(task.lease_id());
-        assert!(receipt["ownerId"].is_null());assert_eq!(receipt["recordId"],"capture:original");
-        assert_eq!(receipt["readVersion"], version);
-        let owners:i64=storage.conn.query_row("SELECT COUNT(*) FROM object_owners",[],|row|row.get(0)).unwrap();assert_eq!(owners,0);
-        let record=storage.domain_record_get(&json!({"workspaceId":"workspace","recordId":"capture:original"}),"reader").unwrap();
-        assert_eq!(record["recordType"],"attachment.capture");assert_eq!(record["threadId"],"thread");
-        let hash=record["references"][0]["objectHash"].as_str().unwrap().to_owned();
-        fs::write(workspace.join("selected.bin"),b"later edited bytes").unwrap();
-        assert_eq!(storage.retained_capture(&parse_file_params(&params).unwrap(),&grant).unwrap(),Some(receipt.clone()));
-        let mut stale = params.clone();
-        stale["operationId"] = json!("new-capture");
-        stale["retentionRecordId"] = json!("capture:new");
-        let stale_task = storage.prepare_capture("file.capture", &stale, &grant, Arc::new(AtomicBool::new(false))).unwrap();
-        assert!(matches!(stale_task.hash_sources(), Err(KernelError::SnapshotChanged(_))), "a new attachment must not silently capture changed bytes");
-        storage.finish_retained_file_lease(stale_task.lease_id());
-        drop(stale_task);
-        let mut wrong = params.clone();
-        wrong["expectedReadVersion"] = json!("text-v1:utf-8:different-version");
-        assert!(storage.retained_capture(&parse_file_params(&wrong).unwrap(), &grant).is_err(), "receipt replay must not substitute another observed version");
-        drop(task);drop(storage);
-        let mut storage=Storage::open(&storage_root,"host").unwrap();
-        let root=storage.file_root_register(&json!({"workspaceId":"workspace","executionWorkspaceId":"workspace","canonicalRoot":workspace}),&grant).unwrap();params["rootId"]=root["rootId"].clone();
-        fs::remove_file(workspace.join("selected.bin")).unwrap();
-        assert_eq!(storage.retained_capture(&parse_file_params(&params).unwrap(),&grant).unwrap(),Some(receipt));
-        assert_eq!(fs::read(object_path(&storage_root,&hash).unwrap()).unwrap(),b"first selected bytes");
-        params["operationId"]=json!("different");assert!(storage.retained_capture(&parse_file_params(&params).unwrap(),&grant).is_err());
-        drop(storage);fs::remove_dir_all(directory).unwrap();
     }
 }

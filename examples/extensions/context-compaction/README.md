@@ -10,7 +10,6 @@ With repository dependencies and the current extension-contract and extension-sd
 
 ```sh
 node examples/extensions/context-compaction/build.mjs
-node --test examples/extensions/context-compaction/host.test.mjs
 ```
 
 The existing esbuild workflow emits a self-contained `host.cjs` and regenerates the checked-in
@@ -48,25 +47,3 @@ configuration. The source-cut hash locks those input facts. For `model_plan`, th
 create/Launch independently fixes the actual full model configuration and credential scope. A direct
 `text` candidate never asks the model credential/configuration routing owners to prepare a model,
 including on first admission. Compaction Provider selection still uses its ordinary service route.
-
-## Verification boundary
-
-The focused example tests load the actual bundled entrypoint and SDK, compare its declaration with the
-shared manifest contract, and exercise the nonlinear plan, Unicode ranges, media, direct text and
-cancellation. Contract tests reject invalid references and stale cuts. Host owner tests use the real
-SDK, routing resolver and service registry with controlled runtime preparation/storage ports; they
-cover pin lifetime, replacement, revocation and failed selection. Those tests alone do not establish
-installed broker behavior, native checkpoint publication, provider quality or parallel execution.
-
-After building this example, the native interoperability test can run the actual Provider against
-its real preview and admit the returned plan into the same original Catalog job:
-
-```sh
-VARIN_TEST_COMPACTION_BRIDGE="$PWD/examples/extensions/context-compaction/native-test-bridge.mjs" \
-  cargo test --manifest-path kernel/Cargo.toml -p varin-runtime --test context_job_review \
-  real_preview_quotes_prior_unicode_and_media_and_accepts_sdk_plan
-```
-
-The bridge only transfers test input/output files. Its preview includes a prior summary, Unicode
-user evidence and media; the native test checks original ModelSteps and final publication. Model
-responses remain a controlled fixture, not evidence of real-provider summary quality.

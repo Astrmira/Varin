@@ -312,11 +312,3 @@ pub(super) fn deliver(catalog: &std::sync::Mutex<Catalog>) -> Result<()> {
     }
     failure.map_or(Ok(()), Err)
 }
-
-#[cfg(test)]
-#[path = "catalog_work_reports_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "catalog_retrieval_reports_tests.rs"]
-mod retrieval_tests;

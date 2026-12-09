@@ -71,26 +71,3 @@ provider call or history entry. The policy requires
 `format: "output_body"`, decodes `{ data, parts }`, and reads plan, answer and process facts from
 `data`, even when a separate `model_data` presentation is present. It does not treat text/media
 parts or arbitrary JSON fields as domain receipts. Deliveries use `data: null` and one typed text part; the existing delivered/resumed boundaries remain unchanged.
-
-Portable installed-artifact/Host consumer checks:
-
-```sh
-bun run --cwd packages/web test application-host/lib/kernel/policy-domains.test.ts application-host/lib/knowledge/plan-owner-review.test.ts application-host/lib/kernel/tool-composition.test.ts
-```
-
-The installed-policy test supplies committed domain events as fixtures and verifies the real installer,
-broker, SDK parsing, private checkpoint and consumer decisions. The plan test uses the actual private
-Host bridge, plan owner, KnowledgeStore worker and database with an explicit Catalog-ancestry fixture.
-Native domain execution is separately covered in `kernel/crates/varin-kernel/src/policy_domains_review.rs`.
-From a Linux development shell, run the actual domain owners and the fresh guardian executable:
-
-```sh
-cargo test --manifest-path kernel/Cargo.toml -p varin-kernel --lib policy_domains_review
-cargo build --manifest-path kernel/Cargo.toml -p varin-kernel --bin varin-kernel --locked
-VARIN_TEST_KERNEL_EXECUTABLE="$PWD/kernel/target/debug/varin-kernel" cargo test --manifest-path kernel/Cargo.toml -p varin-kernel --lib policy_todo_question_reopen_process_wait_and_explicit_resume_use_real_domains -- --ignored
-```
-
-The native combined case uses real Catalog, Storage and process execution with an explicit plan-owner
-reply fixture; the separate Host plan tests exercise the real KnowledgeStore owner.
-These layers do not establish product Host IPC, a real user desktop, remote process availability or
-cross-platform acceptance. Run those checks in the intended acceptance environment before migration.

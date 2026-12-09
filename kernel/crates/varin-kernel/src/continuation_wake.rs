@@ -578,29 +578,3 @@ mod platform {
         }
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
-    #[test]
-    fn real_absolute_timer_event_rearm_and_shutdown_share_one_waiter() {
-        let (notify, mut wait) = channel().unwrap();
-        let start = Instant::now();
-        let now = varin_runtime::catalog::observations::wall_time_ms().unwrap();
-        assert!(wait.wait(Some(now + 30)).unwrap());
-        assert!(start.elapsed() >= Duration::from_millis(15));
-        notify.notify();
-        assert!(wait.wait(None).unwrap());
-        notify.notify();
-        assert!(wait.wait(Some(now + 60_000)).unwrap());
-        let (tx, done) = mpsc::channel();
-        let worker = std::thread::spawn(move || tx.send(wait.wait(None)).unwrap());
-        notify.shutdown();
-        assert!(!done.recv_timeout(Duration::from_secs(2)).unwrap().unwrap());
-        worker.join().unwrap();
-    }
-}

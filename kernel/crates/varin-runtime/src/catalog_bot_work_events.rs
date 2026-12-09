@@ -433,7 +433,3 @@ fn report_preview(text: &str) -> (&str, bool) {
     while !text.is_char_boundary(end) { end -= 1; }
     (&text[..end], end < text.len())
 }
-
-#[cfg(test)]
-#[path = "catalog_bot_work_events_tests.rs"]
-mod tests;

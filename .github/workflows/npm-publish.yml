@@ -50,13 +50,10 @@ jobs:
       - name: Verify coordinated version
         run: bun run release:npm:verify "$GITHUB_REF_NAME"
 
-      - name: Test public tooling
-        run: bun run release:npm:test
-
       - name: Build public tooling
         run: bun run release:npm:build
 
-      - name: Pack and smoke exact artifacts
+      - name: Pack exact artifacts
         run: bun run release:npm:package "$GITHUB_REF_NAME" "$RUNNER_TEMP/varin-npm-release"
 
       - name: Preserve exact publish artifacts

@@ -207,8 +207,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (!['validate', 'build'].includes(command)) throw new Error('Usage: build-container-images.mjs validate|build');
   const config = environmentConfig(process.env);
   if (command === 'validate') {
-    // Run before registry login. Invalid production locks fail cheaply, while the
-    // independent complete source-quality workflow still owns qualification.
     execFileSync(process.execPath, [path.join(config.sourceDirectory, 'scripts/build-cloud-runtime.mjs'), '--check-lock'],
       { cwd: config.sourceDirectory, stdio: 'inherit' });
     for (const [enabled, role] of [[config.browserNode, 'browser'], [config.computerNode, 'computer']]) {

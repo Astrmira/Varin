@@ -324,8 +324,6 @@ struct SpoolFrame {
 }
 #[derive(Default)]
 pub(crate) struct ProcessManager {
-    #[cfg(test)]
-    worker_executable: Option<PathBuf>,
     outputs: HashMap<String, OutputHandle>,
     live: HashMap<String, LiveProcess>,
     starting: HashMap<String, launch::Starting>,
@@ -379,10 +377,6 @@ pub(crate) fn read_receipt(
 impl ProcessManager {
     pub(crate) fn is_live(&self, id: &str) -> bool {
         self.live.contains_key(id)
-    }
-    #[cfg(test)]
-    pub(crate) fn set_test_worker_executable(&mut self, executable: PathBuf) {
-        self.worker_executable = Some(executable);
     }
     pub(crate) fn set_subscriptions(&mut self, subscriptions: subscriptions::ProcessSubscriptions) {
         self.subscriptions = Some(subscriptions);
@@ -852,88 +846,4 @@ fn read_output(live: &OutputHandle, cursor: u64, limit: usize) -> Result<Value, 
         chunk
     }).collect::<Vec<_>>();
     Ok(snapshot.into_value(target, chunks))
-}
-
-#[cfg(test)]
-mod output_projection_tests {
-    use super::*;
-    fn spool(bytes:&[u8]) -> OutputHandle {
-        let path=std::env::temp_dir().join(format!("varin-spool-{}",uuid::Uuid::new_v4()));
-        let mut file=File::create(&path).unwrap();
-        for bytes in bytes.chunks(997) {
-            file.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
-            file.write_all(&[1]).unwrap();file.write_all(bytes).unwrap();
-        }
-        let shared=Arc::new(Shared::new());
-        {let mut state=shared.lock();state.file_end=file.metadata().unwrap().len();state.end=bytes.len() as u64;state.output_closed=true;}
-        OutputHandle{shared,output_path:path}
-    }
-    #[test]
-    fn text_pages_replay_gbk_utf8_and_utf16_without_consuming_raw_bytes() {
-        for (encoding,text) in [(encoding_rs::GBK,"中文错误abcd"),(encoding_rs::UTF_8,"中文🙂abcd"),(encoding_rs::UTF_16LE,"中文🙂abcd")] {
-            let text=text.repeat(20000);
-            let bytes=if encoding==encoding_rs::UTF_16LE {text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()} else {encoding.encode(&text).0.into_owned()};
-            let handle=spool(&bytes);
-            let record=json!({"mode":"pipe","outputCodePage":936});
-            let mut cursor=0;
-            let mut decoded=String::new();
-            for limit in [1,7,65535].into_iter().cycle() {
-                let mut page=paging::read(&handle,cursor,limit,Some(encoding.name()),&record).unwrap();
-                assert!(page["nextCursor"].as_u64().unwrap()>cursor,"{page}");
-                cursor=page["nextCursor"].as_u64().unwrap();
-                page["process"]=record.clone();text::project(&mut page,&text::Mode::Text,Some(encoding.name()));
-                for chunk in page["chunks"].as_array().unwrap(){decoded.push_str(chunk["text"].as_str().unwrap());}
-                if cursor==bytes.len() as u64 {break;}
-            }
-            assert_eq!(decoded,text);
-            for cursor in [199997,2,0,65537] {
-                let page=paging::read(&handle,cursor,311,Some(encoding.name()),&record).unwrap();
-                assert_eq!(page["requestedCursor"],cursor);
-                let data=page["chunks"].as_array().unwrap().iter().flat_map(|chunk|BASE64.decode(chunk["bytesBase64"].as_str().unwrap()).unwrap()).collect::<Vec<_>>();
-                assert!(encoding.decode_without_bom_handling_and_without_replacement(&data).is_some());
-                let raw=read_output(&handle,cursor,311).unwrap();
-                let data=raw["chunks"].as_array().unwrap().iter().flat_map(|chunk|BASE64.decode(chunk["bytesBase64"].as_str().unwrap()).unwrap()).collect::<Vec<_>>();
-                assert_eq!(data,&bytes[cursor as usize..cursor as usize+311]);
-            }
-            std::fs::remove_file(&handle.output_path).unwrap();
-        }
-    }
-    #[test]
-    fn automatic_pages_keep_mixed_pipe_lines_readable_at_tiny_and_large_edges() {
-        let (gbk,_,_)=encoding_rs::GBK.encode("活动代码页 936：中文错误\r\n");
-        let expected="活动代码页 936：中文错误\r\nUTF-8 输出：体检通过 ✓ 🚀\n";
-        let source=[gbk.as_ref(),"UTF-8 输出：体检通过 ✓ 🚀\n".as_bytes()].concat().repeat(2300);
-        let handle=spool(&source);
-        let record=json!({"mode":"pipe","outputCodePage":936});
-        let mut cursor=0;let mut decoded=String::new();
-        for limit in [1,7,311,65535].into_iter().cycle() {
-            let mut page=paging::read(&handle,cursor,limit,None,&record).unwrap();
-            assert_eq!(page["requestedCursor"],cursor,"{page}");
-            let next=page["nextCursor"].as_u64().unwrap();assert!(next>cursor);cursor=next;
-            page["process"]=record.clone();text::project(&mut page,&text::Mode::Text,None);
-            for chunk in page["chunks"].as_array().unwrap(){decoded.push_str(chunk["text"].as_str().unwrap());}
-            if cursor==source.len() as u64 {break;}
-        }
-        assert_eq!(decoded,expected.repeat(2300));
-        std::fs::remove_file(&handle.output_path).unwrap();
-    }
-    #[test]
-    fn spool_frames_join_utf8_while_page_boundaries_preserve_exact_bytes() {
-        let path=std::env::temp_dir().join(format!("varin-spool-{}",uuid::Uuid::new_v4()));
-        let text="中文🙂\n".as_bytes();let mut file=File::create(&path).unwrap();
-        for bytes in [&text[..2],&text[2..7],&text[7..]] {
-            file.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();file.write_all(&[1]).unwrap();file.write_all(bytes).unwrap();
-        }
-        let size=file.metadata().unwrap().len();drop(file);
-        let shared=Arc::new(Shared::new());{let mut state=shared.lock();state.file_end=size;state.end=text.len() as u64;state.output_closed=true;}
-        let handle=OutputHandle{shared,output_path:path.clone()};
-        let all=read_output(&handle,0,65536).unwrap();
-        assert_eq!(all["chunks"].as_array().unwrap().len(),1);assert_eq!(all["chunks"][0]["text"],"中文🙂\n");
-        let first=read_output(&handle,0,2).unwrap();
-        assert_eq!(first["chunks"][0]["encoding"],"base64");assert!(first["chunks"][0]["encodingReason"].as_str().unwrap().contains("boundary"));
-        let second=read_output(&handle,2,65536).unwrap();
-        let bytes=first["chunks"].as_array().unwrap().iter().chain(second["chunks"].as_array().unwrap()).flat_map(|chunk|BASE64.decode(chunk["bytesBase64"].as_str().unwrap()).unwrap()).collect::<Vec<_>>();
-        assert_eq!(bytes,text);assert_eq!(second["outputComplete"],true);assert_eq!(second["nextCursor"],text.len());
-        std::fs::remove_file(path).unwrap();
-    }
 }

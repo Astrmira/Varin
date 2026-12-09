@@ -35,7 +35,7 @@ export interface DirectorPortfolioProjection {
 export interface DirectorPortfolioDisplayOptions { hideTaskNames?: boolean; }
 /** Display budget only; never interpret the resulting text as markup. */
 export function directorProjectCaption(title: string): string | undefined {
-  // eslint-disable-next-line no-control-regex -- explicitly remove non-display controls from untrusted task titles
+  // explicitly remove non-display controls from untrusted task titles
   const clean = title.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .replace(/\s+/gu, ' ').trim();
   const points = Array.from(clean);

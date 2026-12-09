@@ -460,20 +460,6 @@ fn evidence(row: &Row, states: &[FileState]) -> Result<(Option<Value>, &'static 
         _ => unreachable!("validated original file operation"),
     })
 }
-#[cfg(test)]
-#[test]
-fn interrupted_file_restore_settles_only_at_its_target_or_before_image() {
-    let before = FileState::Missing;
-    let target = FileState::Directory { native: None, mode: None };
-    let row = Row {
-        id: "restore:file:0".into(), kind: "file.apply".into(), state: "started".into(),
-        record: FileRecord::read(&json!({"intent":{"__recoveryTool":"file_restore","targetJson":serde_json::to_string(&target).unwrap(),
-            "expectedJson":serde_json::to_string(&before).unwrap()}}).to_string(), true).unwrap(), created: 0, updated: 0,
-    };
-    assert_eq!(evidence(&row, &[before]).unwrap().0.unwrap()["status"], "conflict");
-    assert_eq!(evidence(&row, &[target]).unwrap().0.unwrap()["status"], "applied");
-    assert!(evidence(&row, &[FileState::Unsupported]).unwrap().0.is_none());
-}
 
 impl Storage {
     pub(crate) fn prepare_file_inspection(

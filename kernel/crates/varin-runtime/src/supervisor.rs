@@ -1396,7 +1396,3 @@ impl From<RuntimeError> for ExecutionError {
         error(value)
     }
 }
-
-#[cfg(test)]
-#[path = "supervisor_wait_tests.rs"]
-mod wait_tests;

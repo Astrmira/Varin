@@ -747,10 +747,3 @@ pub(super) fn collect_unheld(
     db.execute("DELETE FROM model_execution_aliases WHERE NOT EXISTS(SELECT 1 FROM model_executions e WHERE e.owner_kind=model_execution_aliases.owner_kind AND e.owner_id=model_execution_aliases.owner_id AND e.sequence=model_execution_aliases.sequence)",[])?;
     Ok(db.execute("DELETE FROM model_references WHERE NOT EXISTS(SELECT 1 FROM model_reference_holders WHERE reference_id=model_references.id)",[])?)
 }
-#[cfg(test)]
-#[path = "catalog_model_references_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "catalog_model_reference_upgrade_tests.rs"]
-mod upgrade_tests;

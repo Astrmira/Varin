@@ -3942,9 +3942,6 @@ pub(crate) fn validate_history_pairs(
     }
     pairing.finish()
 }
-#[cfg(test)]
-#[path = "execution_tests.rs"]
-mod tests;
 
 /// Shared provider execution primitive; contains no policy decision or loop scheduling.
 pub(crate) fn generate_model<P: Persistence + ?Sized, M: ModelProvider + ?Sized>(

@@ -24,7 +24,6 @@ export type VarinRequestAuthContext =
 
 declare global {
   // Express intentionally exposes this open namespace for application request metadata.
-  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       __varinExternalAuditAttached?: boolean;

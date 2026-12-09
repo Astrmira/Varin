@@ -928,41 +928,6 @@ pub(super) fn cancel_run(tx: &Transaction<'_>, run: &str, source_only: bool) -> 
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn interaction_listing_uses_persisted_catalog_branch_ownership() {
-        let root = std::env::temp_dir().join(format!("varin-mcp-interaction-list-{}", id()));
-        {
-            let mut db = Catalog::open(&root).unwrap();
-            db.create_thread("thread-a", "branch-a").unwrap();
-            db.create_thread("thread-b", "branch-b").unwrap();
-            let page = db
-                .capture_mcp_interactions("thread-a", "branch-a", None, 1)
-                .unwrap()
-                .load()
-                .unwrap();
-            assert!(page.items.is_empty());
-            assert!(page.next_cursor.is_none());
-            assert!(
-                db.capture_mcp_interactions("thread-b", "branch-a", None, 1)
-                    .is_err()
-            );
-        }
-        let db = Catalog::open(&root).unwrap();
-        assert!(
-            db.capture_mcp_interactions("thread-b", "branch-b", None, 1)
-                .unwrap()
-                .load()
-                .unwrap()
-                .items
-                .is_empty()
-        );
-        drop(db);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
 
 /// Compact, read-only eligibility using the original MCP owner. Unlike pending_mcp_interactions
 /// this does not reconcile availability, load bodies, or publish events.

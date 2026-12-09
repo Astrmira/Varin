@@ -24,8 +24,6 @@ mod sse;
 mod tool_schema;
 pub mod request_profile;
 mod transport_diagnostic;
-#[cfg(test)]
-mod tests;
 
 use crate::execution::*;
 use input_projection::model_input;

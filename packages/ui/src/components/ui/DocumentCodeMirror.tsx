@@ -26,7 +26,6 @@ type DocumentCodeMirrorAdapterResult = DocumentEditResult | {
 };
 
 /** Adapt a CodeMirror transaction into the registry's incremental edit contract. */
-// eslint-disable-next-line react-refresh/only-export-components
 export const applyDocumentCodeMirrorChanges = (
   registry: DocumentCodeMirrorRegistry,
   identity: DocumentIdentity,

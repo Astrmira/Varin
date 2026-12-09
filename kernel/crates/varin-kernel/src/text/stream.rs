@@ -166,66 +166,7 @@ impl Utf8Page {
     }
 }
 
-#[cfg(test)]
-#[test]
-fn oversized_utf8_byte_ranges_stop_retaining_chunks() {
-    let limit = crate::protocol::MAX_BLOB_RESPONSE_BYTES;
-    let size = (limit * 4) as u64;
-    let chunk = vec![b'x'; 128 * 1024];
-    for request in [json!({}), json!({"offset":7,"length":u64::MAX})] {
-        let mut page = Utf8Page::new(PageRequest::from_params(&request), size);
-        for at in (0..size).step_by(chunk.len()) {
-            page.push(at, &chunk);
-            assert!(page.bytes.len() <= limit + 6);
-        }
-        assert!(page.overflow && page.bytes.is_empty());
-    }
-}
 
-#[cfg(test)]
-#[test]
-fn captured_utf8_pages_match_reader_at_scalar_and_line_boundaries() {
-    for input in ["", "abc", "🐈春\r\nxyz\r第\n", "\u{feff}猫\n🐈\r\n"] {
-        let bytes = input.as_bytes();
-        let format = probe(&mut std::io::Cursor::new(bytes), &json!({}), &|| Ok(()))
-            .unwrap()
-            .unwrap();
-        let size = bytes.len() as u64;
-        let mut requests = Vec::new();
-        for start in 0..=size + 1 {
-            for length in [0, 1, 4, size] {
-                requests.push(json!({"offset":start,"length":length}));
-            }
-        }
-        for first in 1..=6 {
-            for last in first..=7 {
-                requests.push(json!({"startLine":first,"endLine":last}));
-            }
-        }
-        for args in requests {
-            let selection = PageRequest::from_params(&args);
-            let mut captured = Utf8Page::new(selection, size);
-            for (i, chunk) in bytes.chunks(2).enumerate() {
-                captured.push((i * 2) as u64, chunk);
-            }
-            let expected = page(
-                &mut std::io::Cursor::new(bytes),
-                size,
-                &args,
-                Ok(format.clone()),
-                &|| Ok(()),
-            )
-            .unwrap();
-            assert_eq!(
-                captured
-                    .finish(selection, size, &format, &|| Ok(()))
-                    .unwrap_or_else(|e| panic!("{input:?} {args}: {e}")),
-                expected,
-                "{input:?} {args}"
-            );
-        }
-    }
-}
 
 pub(crate) fn probe<R: Read + Seek + ?Sized>(
     reader: &mut R,

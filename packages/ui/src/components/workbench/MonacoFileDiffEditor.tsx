@@ -226,7 +226,6 @@ export const MonacoFileDiffEditor: React.FC<MonacoFileDiffEditorProps> = ({
       instance.dispose();
     };
     // Theme, profile and settings update the live instance below without rebuilding its models.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monaco, path, viewId, shellActive]);
 
   React.useEffect(() => {

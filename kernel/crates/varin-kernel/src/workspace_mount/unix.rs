@@ -230,23 +230,3 @@ pub(crate) fn remove_empty_target(target: &Path) {
         }
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uses_the_mount_table_to_distinguish_a_stale_source_from_a_replacement() {
-        let original = parse_mountinfo(
-            br"94 71 0:40 / /home/a\040b/mount rw,nosuid shared:7 - fuse varin-workspace:old rw",
-        )
-        .unwrap();
-        assert_eq!(original.target, Path::new("/home/a b/mount"));
-        assert!(is_original_fuse(&original, "old"));
-        assert!(!is_original_fuse(&original, "replacement"));
-        let other =
-            parse_mountinfo(br"95 71 0:41 / /home/a\040b/mount rw - tmpfs varin-workspace:old rw")
-                .unwrap();
-        assert!(!is_original_fuse(&other, "old"));
-    }
-}

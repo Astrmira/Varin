@@ -28,16 +28,8 @@ pub(crate) struct RunAssembly {
     pub epoch: String,
 }
 
-#[cfg(test)]
-#[path = "child_policy_review.rs"]
-mod child_policy_review;
 #[path = "child_tool_bindings.rs"]
 mod child_tool_bindings;
-#[cfg(test)]
-pub(crate) use child_tool_bindings::bind_frozen_dispatch_v12;
-#[cfg(test)]
-#[path = "run_assembly_review.rs"]
-mod tests;
 pub(crate) enum PreparedLaunch {
     Selection(Value),
     Start(RunStart),

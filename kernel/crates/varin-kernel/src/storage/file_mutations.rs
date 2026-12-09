@@ -184,25 +184,6 @@ pub(super) fn located_edits(text:&str,edits:&[TextEdit],path:&str)->Result<(Stri
     Ok((result,ranges,normalized))
 }
 impl Storage {
-    #[cfg(test)]
-    pub(crate) fn file_mutate(
-        &mut self,
-        workspace_id: &str,
-        root_id: &str,
-        operation_id: &str,
-        mutation: &TextMutation,
-        grant: &Grant,
-        journal: Option<&varin_runtime::catalog::journal::JournalAnchor>,
-        source_mode: varin_runtime::SourceMode,
-        execute: bool,
-        dispatched: &mut bool,
-        baseline: Option<&crate::tools::FixedFileSource>,
-    ) -> Result<Value, KernelError> {
-        let task = self.prepare_text_mutation(workspace_id, root_id, operation_id, mutation, grant,
-            journal, source_mode, baseline, self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false))))?;
-        if !execute { return Ok(Value::Null); }
-        task.run_local(self, dispatched)
-    }
     pub(super) fn mutation_receipt(
         record: super::file_operation_record::FileRecord,
         root_id: &str,

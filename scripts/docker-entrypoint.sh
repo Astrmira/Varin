@@ -67,9 +67,6 @@ if [ -d "${VARIN_VALIDATION_NODE_MODULES}" ]; then
     if [ ! -e "${WORKSPACE_NODE_MODULES}/@types/node" ] && [ -e "${VARIN_VALIDATION_NODE_MODULES}/@types/node" ]; then
       ln -s "${VARIN_VALIDATION_NODE_MODULES}/@types/node" "${WORKSPACE_NODE_MODULES}/@types/node" 2>/dev/null || true
     fi
-    if [ ! -e "${WORKSPACE_NODE_MODULES}/.bin/vitest" ] && [ -e "${VARIN_VALIDATION_NODE_MODULES}/.bin/vitest" ]; then
-      ln -s "${VARIN_VALIDATION_NODE_MODULES}/.bin/vitest" "${WORKSPACE_NODE_MODULES}/.bin/vitest" 2>/dev/null || true
-    fi
   else
     echo "[varin-entrypoint] warning: cannot prepare validation fallback modules under ${VARIN_WORKSPACE_ROOT}" >&2
   fi

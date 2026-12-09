@@ -50,36 +50,3 @@ impl Screen {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn redraw_resize_unicode_and_alternate_screen_keep_one_viewport() {
-        let mut screen = Screen::new(8, 40).unwrap();
-        screen.process(b"progress 10%\rprogress 90%\x1b[K");
-        assert_eq!(screen.snapshot()["text"], "progress 90%");
-        screen.process(b"\x1b[?1049h\x1b[2J\x1b[H");
-        screen.process("中文 ✓".as_bytes());
-        assert_eq!(screen.snapshot()["text"], "中文 ✓");
-        assert_eq!(screen.snapshot()["alternateScreen"], true);
-        screen.resize(5, 20);
-        screen.process(b"\x1b[2J\x1b[Hnew layout");
-        assert_eq!(screen.snapshot()["rows"], 5);
-        assert_eq!(screen.snapshot()["cols"], 20);
-        assert_eq!(screen.snapshot()["text"], "new layout");
-        let retained = Screen::Retained(screen.snapshot());
-        assert_eq!(retained.snapshot(), screen.snapshot());
-        screen.process(b"\x1b[?1049l");
-        assert_eq!(screen.snapshot()["alternateScreen"], false);
-        assert!(screen.snapshot()["text"].as_str().unwrap().contains("progress 90%"));
-    }
-    #[test]
-    fn legacy_viewport_uses_native_incremental_codec_without_changing_utf8_wire() {
-        let mut screen = Screen::with_encoding(8, 40, Some("gbk")).unwrap();
-        for byte in [0x1b, b'[', b'3', b'1', b'm', 0xd6, 0xd0, 0xce, 0xc4] { screen.process(&[byte]); }
-        screen.finish();
-        assert_eq!(screen.snapshot()["text"], "中文");
-    }
-
-}

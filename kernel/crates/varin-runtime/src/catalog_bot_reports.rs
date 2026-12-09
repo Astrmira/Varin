@@ -265,7 +265,3 @@ pub fn deliver_reports(catalog: &std::sync::Mutex<Catalog>) -> Result<()> {
     if let Err(error) = work::deliver(catalog) { failure.get_or_insert(error); }
     failure.map_or(Ok(()), Err)
 }
-
-#[cfg(test)]
-#[path = "catalog_bot_reports_tests.rs"]
-mod tests;

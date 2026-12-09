@@ -138,7 +138,6 @@ const presentationFor = (toolExecutions: Record<string, ChatToolExecutionState>)
 });
 
 // The lab is an entry point, not a module other code imports.
-// eslint-disable-next-line react-refresh/only-export-components
 function Lab() {
   const [state, setState] = React.useState<LabState>(() => {
     const entries = history(8);
@@ -481,7 +480,6 @@ function Lab() {
 }
 
 /** `window.__theme.mode('light' | 'dark')`: switch the theme as Appearance does. */
-// eslint-disable-next-line react-refresh/only-export-components
 function ThemeControl() {
   const { setThemeMode } = useThemeSystem();
   React.useEffect(() => {

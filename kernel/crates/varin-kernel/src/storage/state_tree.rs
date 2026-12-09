@@ -506,47 +506,6 @@ impl Storage {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn root_set(
-        &mut self,
-        root: &str,
-        segments: &[&str],
-        state: PathState,
-    ) -> Result<String, KernelError> {
-        self.check_cancelled()?;
-        let TrieNode::Path {
-            state: current_state,
-            children,
-        } = self.load_node(root)?
-        else {
-            return Err(KernelError::Storage("index node used as path".to_string()));
-        };
-        if segments.is_empty() {
-            let children = if state.is_directory() { children } else { None };
-            return self.store_node(&TrieNode::Path {
-                state: Some(state),
-                children,
-            });
-        }
-        if current_state
-            .as_ref()
-            .is_some_and(|state| !state.is_directory())
-        {
-            return Err(KernelError::Operation(
-                "a non-directory path cannot have descendants".to_string(),
-            ));
-        }
-        let name = segments[0].to_string();
-        let child_root = self
-            .index_get(children.as_ref(), &name)?
-            .unwrap_or(self.empty_root()?);
-        let child = self.root_set(&child_root, &segments[1..], state)?;
-        let next_index = self.index_set(children, name, child)?;
-        self.store_node(&TrieNode::Path {
-            state: current_state,
-            children: Some(next_index),
-        })
-    }
 
     /// Apply one admitted namespace batch. Shared ancestors are rebuilt once;
     /// untouched subtrees keep their exact identities. In particular, importing

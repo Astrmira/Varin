@@ -31,7 +31,6 @@ Key authored contracts:
 
 Launch Electron dev with `VARIN_COMPANION_REVIEW=1` to open the standalone `companion.html` review window (excluded from packaged builds and main-window focus/geometry). Select an existing thread/branch to observe `ThreadProjection` read-only, or pick a local `sequence.json` + PNG pages via browser file handles to inspect playback.
 
-Focused tests: `cd packages/ui && bunx vitest run src/components/companion/companion.test.ts`.
 
 ## v5 Explicit Baseline Build & Selection
 

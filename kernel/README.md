@@ -95,23 +95,6 @@ stores and product coordination. The separate `varin-runtime` crate implements t
 Compute and conversation execution retain distinct domain owners inside the packaged kernel; a
 compute job does not become a model runtime.
 
-## Verification entry points
-
-`bun run test:rust` runs the default Rust workspace suites under the pinned toolchain; `#[ignore]`
-cases do not execute. Host/guardian consumers need built dependencies and a matching absolute
-`VARIN_TEST_KERNEL_EXECUTABLE`. `bun run test:kernel` runs Node/Vitest native authority consumers
-against a staged release binary, not ignored Rust cases; add `--build` to build that binary first.
-
-To run an ignored case, first verify its current Host fixture and prerequisites, then use
-`cargo test --manifest-path kernel/Cargo.toml -p varin-kernel --lib FILTER --locked -- --ignored`.
-A missing retired fixture is an unverified boundary, not permission to restore an obsolete runtime
-or claim coverage from the default Cargo pass.
-
-Choose focused cases for the changed owner. Native components, controlled providers, Host IPC,
-real OS processes, installed products and physical remote machines establish different facts.
-A pass in one category is not evidence that the others ran. See [development](../docs/development.md)
-for commands and CI selection.
-
 ## File text representation
 
 [text.rs](crates/varin-kernel/src/text.rs) and [codecs](crates/varin-kernel/src/text/codecs.rs) own the

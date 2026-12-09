@@ -108,16 +108,6 @@ impl Workspaces {
         let original=task.clone();
         port.call(move|s|s.native_handoff(&original,Some(root)))?.ok_or_else(||error("workspace_handoff_missing","Native source handoff was not committed"))
     }
-    #[cfg(test)]
-    pub(crate) fn session(&self, branch: &str) -> Arc<Session> {
-        self.entries
-            .lock()
-            .unwrap()
-            .get(branch)
-            .unwrap()
-            .session
-            .clone()
-    }
     fn entry(&self, address: &Address) -> Result<Arc<Entry>, KernelError> {
         let entry = locked(&self.entries)?
             .get(&address.branch_id)

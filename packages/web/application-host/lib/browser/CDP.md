@@ -44,10 +44,3 @@ pre-existing tabs. Disposing the connection never closes the user's browser.
 The provider reports unattached frame execution contexts as unavailable. It does
 not claim support for out-of-process frames that have not been attached. The
 extension provider and Electron owner have their own actual frame capabilities.
-
-`cdp-owner.test.ts` runs the real HTTP/WebSocket transport against a protocol peer,
-covering identity, events, stale observations, per-page ordering, transport loss,
-unresolved cancellation and device-owned file bytes. These tests do not establish
-live Chromium, visible desktop takeover or a multi-device deployment. The isolated
-headless Chromium smoke needs native Unix sockets; an executor that denies those
-sockets cannot qualify live-browser behavior.

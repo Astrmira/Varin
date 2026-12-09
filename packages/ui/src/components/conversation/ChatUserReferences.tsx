@@ -37,7 +37,6 @@ export function ChatUserReferences({ message, messageId, plain, readAttachment, 
     const label = text.slice(occurrence.start, occurrence.end);
     return [{ occurrence, label, description: reference ? `${label} · ${reference.label || reference.title}` : label }];
   // The input is frozen; the arrays are replaced only when the original receipt changes.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [message, text]);
   const bound = React.useMemo(() => ({ markers, open(index: number) {
     const occurrence = markers[index]?.occurrence;

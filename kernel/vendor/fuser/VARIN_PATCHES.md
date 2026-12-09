@@ -4,7 +4,7 @@ Source: crates.io `fuser` 0.18.0, archive SHA-256
 `b82b6597d216503555ead6b358f341ef748869bf5c6fbae6a0cb9dd231baecfd`.
 The library source, build script and license are preserved here. The manifest omits upstream
 example targets and dev-only dependencies. Upstream examples/tests are
-not part of this dependency-only vendoring; workspace qualification tests live in varin-kernel.
+not part of this dependency-only vendoring.
 
 The patch changes the macOS INIT defaults to avoid declaring case-insensitive names and volume
 rename without a filesystem implementation. Upstream issue:
@@ -40,8 +40,6 @@ and libfuse3 SDK builds remain available. This addresses the disabled compat25 m
 entry point in modern macFUSE: https://github.com/cberner/fuser/issues/752. The libfuse3 transport
 now destroys its owned session on failed construction and after detach; its duplicated fd remains
 owned by `DevFuse`. Linux helper detach checks the actual exit status before releasing ownership.
-Real OS mount qualification remains in the Varin opt-in tests; compile-only macOS CI does not
-exercise the dynamic mount library or an installed system extension.
 
 The macOS getxattr offset is forwarded to an additive `getxattr_at` callback. Its default preserves
 ordinary getxattr dispatch at offset zero and rejects unsupported positioned reads, rather than

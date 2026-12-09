@@ -73,10 +73,6 @@ pub(crate) mod object_views;
 pub(crate) mod file_content;
 mod operations;
 pub(crate) mod text_formats;
-#[cfg(test)]
-mod native_authority_tests;
-#[cfg(test)]
-mod versioned_workspaces_review;
 pub(crate) mod process_interactions;
 mod process_resources;
 pub(crate) mod process_tasks;

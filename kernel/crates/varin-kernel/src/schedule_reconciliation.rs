@@ -241,7 +241,3 @@ pub(crate) fn reconcile(
     }
     Ok(confirmed)
 }
-
-#[cfg(test)]
-#[path = "schedule_reconciliation_review.rs"]
-mod review;

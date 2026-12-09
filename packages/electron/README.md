@@ -36,7 +36,7 @@ Unsaved work can interrupt restart or quit. [Security](../../docs/security.md)
 | `scripts/electron-dev.mjs` | Dev launcher with Vite HMR + API readiness checks |
 | `scripts/build-desktop.mjs` / `scripts/package.mjs` | Desktop product preparation, staging, and `electron-builder` driver |
 | `scripts/build-web-assets.mjs` / `scripts/bundle-main.mjs` | Stages `resources/web-dist` and bundles `dist-bundle/{main,preload}.mjs` |
-| `scripts/stage-runtime.mjs` / `scripts/verify-native.mjs` | Closed production dependency tree + worker closures; release-kernel & TriviumDB smoke |
+| `scripts/stage-runtime.mjs` | Closed production dependency tree and worker closures |
 | `installer/VarinSetup.cpp` / `resources/installer*.nsh` | Native Windows NSIS UI, direct 7-Zip extraction, upgrade and cleanup hooks |
 | `scripts/build-installer-plugin.cjs` / `resources/` | Builds x86 NSIS plugin + localized copy; packaged web assets, icons, entitlements |
 
@@ -50,7 +50,6 @@ bun run electron:dev            # HMR dev server + Electron
 bun run electron:dev:bundled    # Staged web-dist assets (closer to packaged app)
 bun run type-check:electron
 bun run lint:electron
-bun run --cwd packages/electron verify:native
 ```
 
 - `bun install` trusts Electron's install script; `postinstall` and `electron:dev` verify Electron
@@ -82,10 +81,8 @@ The runtime staging step resolves the production dependency tree, applies app-re
   `.d.ts` libs (`scripts/node-module-file-policy.cjs`), and `resources/kernel` stay unpacked.
   Frontend assets live only in `resources/web-dist`; Chromium locales are restricted to Varin's 10
   languages; preserve `LICENSE`, `THIRD_PARTY_NOTICES.md`, and kernel notices.
-- `scripts/after-pack.cjs` verifies main virtual imports, physical knowledge process, managed script
-  runtime, packaged TypeScript compile smoke, PDF/Canvas runtime, kernel hash, and real extension
-  broker IPC handshake, while rejecting optional embedding weights, retired `node-pty`/`bun-pty`,
-  and duplicate Web payloads.
+- `scripts/after-pack.cjs` verifies the staged dependency tree, Host artifacts, native binary
+  identities and packaged kernel hash.
 
 ### Light Desktop Release (`--role=light`)
 
@@ -125,8 +122,7 @@ The runtime staging step resolves the production dependency tree, applies app-re
 - **Windows**: `resources/workspace-component.json` pins **WinFsp 2026 Beta5 (2.2.26286)** MSI,
   SHA-256, and license (`scripts/prepare-workspace-component.mjs --assets-only` uses Node built-ins
   for CI). Setup offers it unselected if a compatible/newer version exists, skips it on silent
-  updates, and leaves it installed on uninstall. `scripts/workspace-component.test.mjs` compiles the
-  NSIS page without installing.
+  updates, and leaves it installed on uninstall.
 - **Linux / macOS**: deb/rpm declare `fuse3` (AppImage/standalone require host FUSE); macOS uses a
   separately installed macFUSE/libfuse3 (not redistributed).
 
@@ -148,7 +144,7 @@ The runtime staging step resolves the production dependency tree, applies app-re
 - Upgrades run the new package's embedded remover using extended paths and a same-volume temp
   sibling (junctions move as links, partial move failures roll back). Uninstall preserves data by
   default; explicit cleanup removes only the initiating user's default data directory (never
-  traversing links; preserved on upgrades). Tested by `scripts/nsis-archive.test.mjs`.
+  traversing links; preserved on upgrades).
 - Payload benchmark (no registration/install; SHA-256 verified outside timed window):
 
 ```powershell
@@ -179,8 +175,7 @@ node packages/electron/scripts/measure-installer-payload.mjs OLD.exe OLD_UNPACKE
 
 - **CI workflows**: `Windows Desktop Build` runs on-demand Windows builds. `Release Build` runs on an
   existing version tag (`publish_release` / `publish_draft` default false), builds desktop + required
-  Android APK ([mobile signing](../mobile/README.md#android-release)), smokes unpacked builds
-  against `/health`, generates `release-source.json` + `SHA256SUMS`, and blocks upload if the tag
+  Android APK ([mobile signing](../mobile/README.md#android-release)), checks that unpacked builds start, generates `release-source.json` + `SHA256SUMS`, and blocks upload if the tag
   moved. Use **Re-run failed jobs** to resume a candidate without mixing commits.
 - **Updater**: Pending download state persists only for the same version/payload. For manual
   N-to-N+1 Linux AppImage replacement QA, see [`scripts/updater-e2e-fixture.md`](scripts/updater-e2e-fixture.md).
@@ -209,5 +204,5 @@ node packages/electron/scripts/measure-installer-payload.mjs OLD.exe OLD_UNPACKE
 - **Logs & dev profile**: Uses `electron-log` (platform `Varin` log path in packaged apps; terminal
   in dev). Dev builds isolate state in a separate `Varin Dev` userData directory.
 - **Watch out for**: Hidden Windows spawns (avoid console flashes), keeping `@varin/web` and
-  runtime packages external in `scripts/bundle-main.mjs`, running `verify:native` after Electron/kernel/TriviumDB/sherpa/arch
+  runtime packages external in `scripts/bundle-main.mjs` after Electron/kernel/TriviumDB/sherpa/arch
   changes, and testing both HMR and `electron:dev:bundled` modes for startup/preload/asset changes.

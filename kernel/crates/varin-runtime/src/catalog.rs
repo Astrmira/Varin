@@ -114,8 +114,6 @@ fn event(
 ) -> Result<u64> {
     event_scope::message_participants(tx, subject, kind, &mut data)?;
     let scope = event_scope::resolve(tx, subject, kind, &data)?;
-    #[cfg(test)]
-    assert!(scope.thread.is_some() || event_scope::is_global(tx, subject, kind)?, "unclassified event scope: {kind} ({subject})");
     tx.execute(
         "INSERT INTO events(subject,revision,kind,data,thread_id,branch_id) VALUES(?1,?2,?3,?4,?5,?6)",
         params![subject, sql_number(revision)?, kind, encode(&data)?, scope.thread, scope.branch],
@@ -1948,9 +1946,6 @@ CREATE TABLE waits(id TEXT PRIMARY KEY,run_id TEXT NOT NULL REFERENCES runs(id),
 CREATE TABLE resumptions(wait_id TEXT PRIMARY KEY REFERENCES waits(id),run_id TEXT NOT NULL REFERENCES runs(id),trigger_cursor INTEGER NOT NULL REFERENCES events(cursor),claimed INTEGER NOT NULL,acknowledged INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE deliveries(observer TEXT NOT NULL,fact_cursor INTEGER NOT NULL REFERENCES events(cursor),request TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(observer,fact_cursor,request));
 "#;
-#[cfg(test)]
-#[path = "catalog_tests.rs"]
-mod tests;
 
 #[path = "catalog_execution.rs"]
 mod execution_persistence;
@@ -1997,9 +1992,6 @@ pub mod launch_content;
 
 #[path = "catalog_delegation_model.rs"]
 pub mod delegation_model;
-#[cfg(test)]
-#[path = "catalog_user_dispatch_tests.rs"]
-mod user_dispatch_tests;
 #[path = "catalog_user_dispatch.rs"]
 pub mod user_dispatch;
 #[path = "catalog_delegated.rs"]
@@ -2173,13 +2165,7 @@ impl Drop for Catalog {
     }
 }
 
-#[cfg(test)]
-#[path = "catalog_content_collection_tests.rs"]
-mod content_collection_tests;
 
-#[cfg(test)]
-#[path = "catalog_delegation_model_tests.rs"]
-mod delegation_model_tests;
 
 fn transition_run_in(
     tx: &Transaction<'_>,
@@ -2412,13 +2398,7 @@ pub mod attention;
 #[path = "catalog_attachments.rs"]
 pub mod attachments;
 
-#[cfg(test)]
-#[path = "catalog_read_performance_tests.rs"]
-mod read_performance_tests;
 
-#[cfg(test)]
-#[path = "catalog_quote_tests.rs"]
-mod quote_tests;
 
 #[path = "catalog_organization.rs"]
 pub mod organization;

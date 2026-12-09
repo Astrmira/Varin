@@ -158,7 +158,6 @@ export const DiffWorkerProvider: React.FC<DiffWorkerProviderProps> = ({ children
   return <>{children}</>;
 };
 
-// eslint-disable-next-line react-refresh/only-export-components
 export const useWorkerPool = (style: WorkerPoolStyle = 'unified'): WorkerPoolManager | undefined => {
   const pool = useSyncExternalStore(
     subscribeToPools,

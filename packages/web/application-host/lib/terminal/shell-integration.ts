@@ -36,7 +36,7 @@ export type ShellIntegrationStatus = "not-observed" | "ready";
 export const MAX_SHELL_INTEGRATION_FRAME_BYTES = 512 * 1024;
 type ParsedSequence = ShellIntegrationSequence | { kind: "frame-discarded" };
 
-/* eslint-disable no-control-regex -- OSC 133/633 frames use ESC and BEL */
+// OSC 133/633 frames use ESC and BEL
 const OSC_START = /\u001b\](?:133|633);/u;
 const ST_OR_BEL = /\u0007|\u001b\\|\u009c/u;
 

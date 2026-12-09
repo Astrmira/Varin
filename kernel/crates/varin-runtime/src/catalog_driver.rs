@@ -1532,7 +1532,3 @@ impl Catalog {
         Ok(work)
     }
 }
-
-#[cfg(test)]
-#[path = "catalog_driver_tests.rs"]
-mod tests;

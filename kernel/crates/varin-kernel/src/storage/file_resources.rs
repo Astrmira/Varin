@@ -1082,9 +1082,6 @@ impl Storage {
     }
 }
 
-#[cfg(test)]
-#[path = "non_directory_ancestor_review.rs"]
-mod non_directory_ancestor_review;
 
 /// Filesystem effects execute on the admitted worker. Content authority and the
 /// retained lease have already been checked by the original Storage owner.

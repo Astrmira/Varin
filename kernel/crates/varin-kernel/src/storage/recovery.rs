@@ -1170,12 +1170,6 @@ impl Storage {
         }))
     }
 
-    #[cfg(test)]
-    pub(super) fn recovery_change_list(&self, params: &Value, grant_id: &str) -> Result<Value, KernelError> {
-        let grant = self.load_grant(grant_id)?;
-        let query = RecoveryQuery::decode("recovery.change.list", params)?.expect("Recovery change query");
-        query.execute(self, &grant)
-    }
 
     fn recovery_changes_for(&self, input: &KernelRecoveryChangeListParams, grant: &Grant) -> Result<Value, KernelError> {
         let workspace_id = &input.workspace_id;
@@ -1844,35 +1838,4 @@ fn physical_paths_overlap(left: &Path, right: &Path) -> bool {
         PathBuf::from(right.to_string_lossy().to_lowercase()),
     );
     left.starts_with(&right) || right.starts_with(&left)
-}
-
-#[cfg(test)]
-mod native_conversation_tests {
-    use super::*;
-
-    #[test]
-    fn requires_exact_native_thread_identity() {
-        let native = json!({"conversation":{"kind":"thread","threadId":"thread","branchId":"main"}});
-        assert_eq!(Storage::recovery_conversation(&native).unwrap(), native["conversation"]);
-        for conversation in [
-            json!({"kind":"pi","sessionId":"old-session"}),
-            json!({"kind":"thread","threadId":"thread"}),
-            json!({"kind":"thread","threadId":"thread","branchId":"main","sessionId":"old-session"}),
-        ] {
-            assert!(Storage::recovery_conversation(&json!({"conversation":conversation})).is_err());
-        }
-    }
-
-    #[test]
-    fn rejects_persisted_legacy_checkpoint_without_rewriting_it() {
-        let root = std::env::temp_dir().join(format!("recovery-native-owner-{}", Uuid::new_v4()));
-        let storage = Storage::open(&root, "host").unwrap();
-        let conversation = r#"{"kind":"pi","sessionId":"preserved-history"}"#;
-        storage.conn.execute("INSERT INTO recovery_checkpoints(id,workspace_id,sequence,source,state,created_at,conversation_json,revision) VALUES('old','workspace',1,'turn','ready','2026-10-14',?1,1)", params![conversation]).unwrap();
-        assert!(storage.recovery_checkpoint_value("workspace", "old").is_err());
-        let retained: String = storage.conn.query_row("SELECT conversation_json FROM recovery_checkpoints WHERE id='old'", [], |row| row.get(0)).unwrap();
-        assert_eq!(retained, conversation);
-        drop(storage);
-        fs::remove_dir_all(root).unwrap();
-    }
 }

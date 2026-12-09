@@ -1,4 +1,4 @@
-/* eslint-disable no-useless-escape -- bash/zsh templates must emit $ and ${} */
+// bash/zsh templates must emit $ and ${}
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

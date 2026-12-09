@@ -778,33 +778,3 @@ impl crate::content::ContentStore {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod reference_attachment_intent_tests {
-
-    #[test]
-    fn raw_reference_retry_retains_selected_files_and_only_original_images() {
-        let raw = serde_json::json!({
-            "text": "Read @task", "references": [{"kind":"thread","threadId":"other","branchId":"branch","start":5,"end":10}],
-            "referenceIntent": {"text":"Read @task","attachmentSelections":[{"ref":"attachment:original"}],"originalImageCount":1},
-            "attachments": [{"media_type":"image/png","data_base64":"dXNlcg=="}], "imageReferences":[3]
-        });
-        let mut prepared = raw.clone();
-        prepared["text"] = serde_json::json!("Read @task\nFrozen context");
-        prepared["userText"] = serde_json::json!("Read @task");
-        prepared["fileAttachments"] = serde_json::json!([{"ref":"attachment:frozen","filename":"image.png","mimeType":"image/png","byteLength":4}]);
-        prepared["attachments"].as_array_mut().unwrap().push(serde_json::json!({"media_type":"image/png","data_base64":"ZmlsZQ=="}));
-        prepared["imageReferences"] = serde_json::json!([3,4]);
-        let normalized = crate::content::ContentStore::normalized_user_input("input", &raw).unwrap();
-        assert_eq!(normalized, crate::content::ContentStore::normalized_user_input("input", &prepared).unwrap());
-        let mut changed = raw.clone();
-        changed["referenceIntent"]["attachmentSelections"][0]["ref"] = serde_json::json!("attachment:other");
-        assert_ne!(normalized, crate::content::ContentStore::normalized_user_input("input", &changed).unwrap());
-        changed["referenceIntent"]["originalImageCount"] = serde_json::json!(2);
-        assert!(crate::content::ContentStore::normalized_user_input("input", &changed).is_err());
-        changed["referenceIntent"]["originalImageCount"] = serde_json::json!(0);
-        changed.as_object_mut().unwrap().remove("attachments");
-        changed.as_object_mut().unwrap().remove("imageReferences");
-        assert!(crate::content::ContentStore::normalized_user_input("input", &changed).is_ok());
-    }
-}

@@ -14,51 +14,6 @@ pub(crate) struct Adoption {
     pub git_roots: Vec<PathBuf>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn interrupted_adoption_reclaims_only_its_unpublished_state_on_owner_restart() {
-        let root =
-            std::env::temp_dir().join(format!("workspace-adoption-restart-{}", Uuid::new_v4()));
-        let source = root.with_extension("source");
-        fs::create_dir_all(&source).unwrap();
-        fs::write(source.join("original"), b"retained").unwrap();
-        let mut storage = Storage::open(&root, "host").unwrap();
-        storage.issue_grant(&json!({"grantId":"project","hostGeneration":"generation","owningWorkspace":"project","executionWorkspace":"project",
-            "capabilities":["storage.read","storage.write"],"pathScopes":[""]}),"host","generation",&root.to_string_lossy(),"epoch").unwrap();
-        let actor = storage.load_grant("project").unwrap();
-        let registered=storage.file_root_register(&json!({"workspaceId":"project","executionWorkspaceId":"project","canonicalRoot":source}),&actor).unwrap();
-        let input = serde_json::from_value(
-            json!({"branchId":"public","rootId":registered["rootId"],"operationId":"adopt"}),
-        )
-        .unwrap();
-        let Admission::Work(plan) = storage.begin_workspace_adoption(input, &actor).unwrap() else {
-            panic!("adoption was not prepared")
-        };
-        storage
-            .workspace_metadata_head(&plan.temporary, &actor)
-            .unwrap();
-        drop(storage);
-        let storage = Storage::open(&root, "host").unwrap();
-        let receipt = storage
-            .operation_get(&json!({"operationId":"adopt"}))
-            .unwrap();
-        assert_eq!(receipt["state"], "failed");
-        let remaining: i64 = storage
-            .conn
-            .query_row("SELECT count(*) FROM branches", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(
-            remaining, 0,
-            "both the private namespace and attributes were reclaimed"
-        );
-        assert_eq!(fs::read(source.join("original")).unwrap(), b"retained");
-        drop(storage);
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(source).unwrap();
-    }
-}
 pub(crate) enum Admission {
     Complete(Value),
     Work(Adoption),

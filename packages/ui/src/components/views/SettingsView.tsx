@@ -198,7 +198,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClose, mobileLayou
     query,
     runtimeCtx: { ...runtimeCtx, isDesktopLocalOrigin: isDesktopShell() && isDesktopLocalOriginActive(), isMac: platform() === 'darwin', isWindows: platform() === 'win32', isLinux: platform() === 'linux' },
     visiblePageSlugs, t, getPageTitle: pageTitle,
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [query, runtimeCtx, visiblePageSlugs, t, pageTitle, runtimeEpoch]);
   React.useEffect(() => setActive(0), [query]);
   const grouped = React.useMemo(() => {

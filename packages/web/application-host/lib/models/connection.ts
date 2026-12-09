@@ -8,7 +8,6 @@ const operations: readonly ModelOperation[] = ['chat', 'embedding', 'rerank', 'd
 const secretHeader = /(?:^|[-_])(?:authorization|authentication|auth|bearer|cookie|cookies|token|secret|password|credential|credentials|session|signature|(?:auth|access|refresh|session|security|bearer|id|api)[-_]?token|client[-_]?secret|(?:api|access|private|subscription|security)[-_]?key)(?:$|[-_])/i;
 const transportHeaders = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'proxy-connection', 'upgrade', 'trailer', 'te']);
 // Control bytes are deliberately excluded from both literal and decoded URL paths.
-// eslint-disable-next-line no-control-regex
 const controlCharacter = /[\u0000-\u001f\u007f]/u;
 
 export function validateModelPath(path: unknown): asserts path is string {

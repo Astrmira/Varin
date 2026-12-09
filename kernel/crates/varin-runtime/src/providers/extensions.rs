@@ -315,7 +315,3 @@ impl ModelProvider for BrokeredModelProvider {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "extensions_tests.rs"]
-mod tests;

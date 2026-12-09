@@ -220,7 +220,6 @@ export function useWorkOverviewMotion(root: React.RefObject<HTMLElement | null>,
     motion.current = controller;
     return () => { controller.dispose(); motion.current = null; };
     // The retained controller receives new targets below, without resetting velocity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [root]);
   React.useLayoutEffect(() => { motion.current?.set(view, width, resizing, level); }, [view, width, resizing, level]);
 }

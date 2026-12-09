@@ -26,7 +26,6 @@ export function useDeclarativeUi(props: DeclarativeUiSource) {
   const host = getRuntimeEndpointGeneration();
   const session = React.useMemo(() => props.session ?? (conversation ? uiSession(`${threadComposerKey(threadHostKey(), conversation.identity)}:fragment:${props.sourceKey}`, conversation.identity, host) : undefined),
     // Identity, not the timeline projection object, owns the view.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [props.session, conversation?.identity.runtime, conversation?.identity.threadId, conversation?.identity.branchId, host, props.sourceKey]);
   const api = React.useMemo(() => createInteractiveUiHttpAPI(host), [host]);
   const [state, setState] = React.useState<UiViewState>(() => restore(session?.state ?? session?.initialState, props.node));
@@ -40,7 +39,6 @@ export function useDeclarativeUi(props: DeclarativeUiSource) {
   const writes = React.useRef(Promise.resolve());
   const dirty = React.useRef(Boolean(session?.state));
   // Schema updates migrate separately; only scope changes reset the local view.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   React.useLayoutEffect(() => { const restored = restore(session?.state ?? session?.initialState, props.node); latest.current = restored; setState(restored); dirty.current = Boolean(session?.state); setError(''); setPersistenceError(''); const resets = restored.controls.__varinResetKeys; setResetKeys(Array.isArray(resets) ? resets.filter((key): key is string => typeof key === 'string') : []); }, [session]);
   const node = React.useRef(props.node); node.current = props.node;
   const previous = React.useRef(props.node);
@@ -124,7 +122,6 @@ export function useDeclarativeUi(props: DeclarativeUiSource) {
       }
     };
   // Source identity is stable even when the parent rebuilds the source DTO.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, session, props.source?.ref, props.source?.preview?.callId, props.source?.preview?.sequence, props.fragment?.messageId, props.fragment?.fragmentKey, props.fragment?.contentIndex, props.isStreaming, retry, observation, persist]);
   React.useEffect(() => {
     if (!dirty.current) return;

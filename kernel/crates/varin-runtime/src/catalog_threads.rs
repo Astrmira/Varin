@@ -600,7 +600,3 @@ fn inspect_selected<P: rusqlite::Params>(db: &Connection, filter: &str, paramete
         Ok(summary)
     }).collect()
 }
-
-#[cfg(test)]
-#[path = "catalog_threads_tests.rs"]
-mod tests;

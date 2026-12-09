@@ -1,6 +1,6 @@
 # Cloud Deployment
 
-Varin uses one canonical cloud runtime layout shared by Docker images, local smoke checks, and SSH deployments: compiled Web Host/UI/CLI, `application-client`, `protocol`, `script-runtime`, `settings-store`, required extension packages, and the verified platform `varin-kernel` binary + manifest. Exact closure: `CLOUD_RUNTIME_PACKAGE_DIRS` in [scripts/build-cloud-runtime.mjs](../../scripts/build-cloud-runtime.mjs).
+Varin uses one canonical cloud runtime layout shared by Docker images and SSH deployments: compiled Web Host/UI/CLI, `application-client`, `protocol`, `script-runtime`, `settings-store`, required extension packages, and the verified platform `varin-kernel` binary + manifest. Exact closure: `CLOUD_RUNTIME_PACKAGE_DIRS` in [scripts/build-cloud-runtime.mjs](../../scripts/build-cloud-runtime.mjs).
 
 ## Container Images
 
@@ -18,11 +18,10 @@ Images include `/etc/varin/image-capabilities.json`, `io.varin.image.role`, `io.
 
 ### Release & Commit Workflows
 
-- **Official releases (`docker.yml`)**: Triggered by matching `v<version>` tag push or manual `release_ref` from `main`. Builds `linux/amd64` + `linux/arm64`, pins apps to exact base digests, runs Linux qualification + real amd64 smoke (checking `/health`, `releaseId`, native kernel, brokered services, and graceful `SIGTERM` exit code `143` within 15s), verifies anonymous GHCR pull, then promotes immutable version/`sha-<SHA>` tags and (for highest stable tag only) floating `latest`/`0.9`/`0`.
+- **Official releases (`docker.yml`)**: Triggered by matching `v<version>` tag push or manual `release_ref` from `main`. Builds `linux/amd64` + `linux/arm64`, pins apps to exact base digests, checks that each image starts and reports readiness at `/health`, verifies anonymous GHCR pull, then promotes immutable version/`sha-<SHA>` tags and (for highest stable tag only) floating `latest`/`0.9`/`0`.
   - Resume failed promotion without rebuilding: `gh workflow run docker.yml --ref main -f release_ref=vX.Y.Z -f resume_run_id=<ID> -f resume_run_attempt=<N>`
   - Move tag and re-publish same version explicitly: pass `-f replace_version=true`.
 - **Commit images (`docker-commit.yml`)**: Manual dispatch from `main` only (`-f source_sha=<40-char SHA>` optional). Runs full CI + dual smoke and publishes immutable `commit-<SHA>` tags only (never touches `latest` or release tags). Resume with `-f resume_run_id=<ID>`.
-- **Read-only PR check (`container-check.yml`)**: Runs against a local runner registry with no GHCR push privileges; tests promotion protocol with scratch multi-arch fixtures.
 
 ## Docker Compose
 
@@ -420,31 +419,6 @@ separately, on private networking. Do not publish the upstream CDP port.
   Protect the coordinator connection with the same private-network or HTTPS ingress
   requirements as a File and command node.
 
-For an opt-in positive Browser integration check, use a local Chromium executable
-and the matching release kernel on a machine that allows their native sockets
-and process sandboxing. The test creates an isolated profile and loopback page;
-it does not use a personal browser profile or an external website:
-
-```sh
-VARIN_TEST_BROWSER_CHROMIUM=/absolute/path/to/chromium \
-VARIN_TEST_KERNEL_PATH=/absolute/path/to/varin-kernel \
-  node node_modules/vitest/vitest.mjs run --config packages/web/vitest.kernel.config.ts browser-node-chromium.native.test.ts
-```
-
-This is separate from the default CI role smoke. It exercises the regular
-coordinator and Browser node APIs, not a CDP stub: the Browser role may restart
-without replacing its Chromium process or tab, and restarting Chromium keeps
-the disk profile but invalidates the previously bound live instance.
-
-The existing **Container validation** workflow also accepts the optional
-`real_linux_roles` dispatch input. Enable it to run the real Chromium test and
-the Computer driver's isolated Xvfb/AT-SPI test against the exact checked-out
-source and the checksum-verified Linux/amd64 kernel from that run's Browser
-candidate. Set `benchmark`, `toolbelt`, and `multi_platform` to false for a
-focused run. Ordinary CI checks the shipped Linux Computer driver's PyGObject,
-AT-SPI and GDK imports inside its exact image. It does not provision a desktop, and
-the opt-in check exercises capture against the isolated runner display instead.
-
 ### Upgrade preflight
 
 Stop the Host and disable automatic restart while inspecting its data volume.
@@ -528,7 +502,5 @@ An assignment, frame stream or VNC connection keeps the exact instance leased
 until it closes. Retirement also checks the node for unresolved input authority
 before stopping and detaching its state mount.
 
-These two new image targets are built and qualified in the disposable container
-validation graph. This does not publish new tags or change ordinary release image
-names. Use an exact source revision and immutable configured runtime base when
-building a deployment artifact.
+Use an exact source revision and immutable configured runtime base when building
+a deployment artifact.

@@ -469,7 +469,3 @@ pub(super) fn reported(db: &Connection, run: &str, target: &str) -> Result<Vec<A
     }
     Ok(result)
 }
-
-#[cfg(test)]
-#[path = "catalog_attachments_tests.rs"]
-mod tests;

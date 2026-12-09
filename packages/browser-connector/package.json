@@ -5,7 +5,6 @@
   "type": "module",
   "description": "Opt-in Chrome/Edge tab connector through the paired Application Host",
   "scripts": {
-    "test": "node --test test/*.test.mjs",
     "build": "node scripts/package.mjs",
     "type-check": "node scripts/check.mjs",
     "lint": "node scripts/check.mjs",

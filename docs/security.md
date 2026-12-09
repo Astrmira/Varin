@@ -31,4 +31,4 @@ Varin reads files, calls models, executes shell commands, and controls desktops.
 
 ## Dependencies & Verification
 
-- Manifests, lockfiles, shipped patches, and `scripts/audit-dependencies.mjs` define active fixes and narrow advisory exceptions (see [ops/dependency-updates.md](ops/dependency-updates.md)).
+- Manifests, lockfiles and shipped patches define active fixes (see [ops/dependency-updates.md](ops/dependency-updates.md)).

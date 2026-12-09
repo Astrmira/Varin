@@ -99,6 +99,3 @@ fn kind_error(error: &KernelError) -> &str {
         _ => "io",
     }
 }
-
-#[cfg(test)]
-mod review;

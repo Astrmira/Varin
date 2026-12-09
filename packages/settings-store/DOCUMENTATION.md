@@ -28,7 +28,3 @@ does not publish the candidate. Transactions returning `write: false` do not
 rewrite the document. The transient lock marker is not fsynced: it coordinates
 live processes and is not recovery data. Windows replacement retains the previous
 complete document until the replacement succeeds.
-
-[Behavior tests](src/index.test.ts) cover independent instances, external writes,
-same-turn external writes, immutable results, cached-text warm reads, process exit,
-permissions and recovery.

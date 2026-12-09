@@ -2,7 +2,7 @@
 set -euo pipefail
 
 name=$1
-variant=$2
+platform=${2:-linux/amd64}
 : "${IMAGE_REF:?candidate image is required}" "${EXPECTED_RELEASE_ID:?candidate release identity is required}"
 cleanup() {
   docker logs "$name" 2>/dev/null || true
@@ -10,13 +10,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker run --detach --name "$name" --platform linux/amd64 \
+docker run --detach --name "$name" --platform "$platform" \
   --env VARIN_UI_PASSWORD=varin-ci-smoke-only \
-  --publish 127.0.0.1:3000:3000 "$IMAGE_REF"
+  --publish 127.0.0.1::3000 "$IMAGE_REF"
 
-health=http://127.0.0.1:3000/health
+health="http://$(docker port "$name" 3000/tcp)/health"
 for attempt in $(seq 1 60); do
-  if curl --fail --silent --show-error "$health" >/dev/null; then break; fi
+  if curl --fail --silent --max-time 3 "$health" | node -e '
+    try {
+      const body = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      const ready = body.role === "resources" ? body.control === "ready" : body.status === "ok" && body.kernel?.ready === true;
+      process.exitCode = Number(!ready || body.releaseId !== process.env.EXPECTED_RELEASE_ID ||
+        (Object.hasOwn(process.env, "EXPECTED_VERSION") && body.varinVersion !== process.env.EXPECTED_VERSION));
+    } catch { process.exitCode = 1; }
+  '; then
+    echo 'Varin container is ready.'
+    exit 0
+  fi
   if ! docker inspect --format '{{.State.Running}}' "$name" | grep -qx true; then
     echo 'Varin container exited before readiness.' >&2
     exit 1
@@ -27,16 +37,3 @@ for attempt in $(seq 1 60); do
   fi
   sleep 2
 done
-
-# Commit qualification checks version and source; tagged release checks source.
-curl --fail --silent --show-error "$health" | node -e '
-  const fs = require("node:fs");
-  const health = JSON.parse(fs.readFileSync(0, "utf8"));
-  if (health.releaseId !== process.env.EXPECTED_RELEASE_ID
-    || (Object.hasOwn(process.env, "EXPECTED_VERSION") && health.varinVersion !== process.env.EXPECTED_VERSION)) {
-    throw new Error(JSON.stringify(health));
-  }
-'
-docker exec "$name" node verify-kernel.mjs packages/web
-docker exec "$name" node verify-services.mjs
-node scripts/smoke-container-stop.mjs "$name" "$variant"

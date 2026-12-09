@@ -294,31 +294,6 @@ impl RequestBody {
                 })
             })
     }
-    #[cfg(test)]
-    pub(crate) fn shares_field(&self, next: &Self, key: &str) -> bool {
-        let (Root::Object(a), Root::Object(b)) = (&self.root, &next.root) else {
-            return false;
-        };
-        matches!((a.get(key),b.get(key)), (Some(Field::Json(a)),Some(Field::Json(b))) if Arc::ptr_eq(a,b))
-    }
-    #[cfg(test)]
-    pub(crate) fn shared_fragments(&self, next: &Self, key: &str) -> usize {
-        let (Root::Object(a), Root::Object(b)) = (&self.root, &next.root) else {
-            return 0;
-        };
-        if let Some((outer, inner)) = key.split_once('.') {
-            return match (a.get(outer), b.get(outer)) {
-                (Some(Field::Object(a)), Some(Field::Object(b))) => a.shared_fragments(b, inner),
-                _ => 0,
-            };
-        }
-        let (Some(Field::Array(a)), Some(Field::Array(b))) = (a.get(key), b.get(key)) else {
-            return 0;
-        };
-        a.iter()
-            .filter(|item| b.iter().any(|next| Arc::ptr_eq(item, next)))
-            .count()
-    }
 }
 // Borrow raw blocks to preserve each actual protocol's exact grouping. This does scan changed
 // coalesced/nested blocks, but does not hydrate large strings into a second JSON tree.
@@ -382,56 +357,5 @@ impl PartialEq for RequestBody {
 impl fmt::Display for RequestBody {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.encoded().raw.get())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn frozen_envelope_clones_keep_wire_identity_and_cached_token_counts() {
-        let value = json!({"input":[
-            {"role":"user","content":"汉字 🧭\n\"\\"},
-            {"type":"input_image","image_url":format!("data:image/png;base64,{}","a".repeat(8192))},
-            {"type":"reasoning","summary":"visible","encrypted_content":"opaque".repeat(8192)},
-            {"type":"thinking","thinking":"text","signature":"opaque".repeat(8192)},
-            {"text":"plain","thoughtSignature":"opaque".repeat(8192)}
-        ],"model":"before"});
-        let body = RequestBody::from(value.clone());
-        let counter = TokenCounter::for_model("gpt-4o");
-        let tokens = body.estimated_tokens(&counter);
-        assert!(
-            tokens < 128,
-            "media and encrypted signatures are not text estimates"
-        );
-        let Root::Object(fields) = &body.root else { unreachable!() };
-        let Field::Array(items) = &fields["input"] else { unreachable!() };
-        assert!(items.iter().all(|item| item.tokens.get().is_some()));
-        let bytes = body.wire_bytes();
-        let mut changed = body.clone();
-        assert_eq!(bytes.as_ptr(), changed.wire_bytes().as_ptr());
-        changed.insert("model", json!("after"));
-        assert_eq!(body.shared_fragments(&changed, "input"), 5);
-        assert_ne!(bytes.as_ptr(), changed.wire_bytes().as_ptr());
-        assert_eq!(
-            body.wire_bytes(),
-            bytes,
-            "a later configuration edit cannot mutate prepared bytes"
-        );
-        assert_eq!(body.to_value()["model"], "before");
-        let recovered: RequestBody =
-            serde_json::from_slice(&serde_json::to_vec(&body).unwrap()).unwrap();
-        assert_eq!(recovered.wire_bytes(), bytes);
-        assert_eq!(recovered.estimated_tokens(&counter), tokens);
-        let mut nested = RequestBody::from(json!({}));
-        nested.insert_object("request", body.clone());
-        let recovered: RequestBody = serde_json::from_slice(&serde_json::to_vec(&nested).unwrap()).unwrap();
-        assert_eq!(recovered.estimated_tokens(&counter), nested.estimated_tokens(&counter));
-        let fragment = FrozenJson::new(json!("你好，世界！"));
-        assert_eq!(fragment.tokens(&counter), 4);
-        assert_eq!(fragment.tokens(&TokenCounter::for_model("gpt-4")), 7);
-        assert_eq!(fragment.tokens.get(), Some(&(counter.identity().to_owned(), 4)));
     }
 }

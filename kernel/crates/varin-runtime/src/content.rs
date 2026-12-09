@@ -154,10 +154,6 @@ struct ContentCoordination {
     io: RwLock<()>,
     verified_objects: Mutex<VerifiedObjects>,
     legacy_history_views: Mutex<LegacyHistoryViews>,
-    #[cfg(test)]
-    write_hook: Mutex<Option<Arc<dyn Fn(&Path) + Send + Sync>>>,
-    #[cfg(test)]
-    history_read_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
 }
 
 /// Keep a bounded working set of successful publications and verified objects.
@@ -225,14 +221,6 @@ pub struct ContentChunk {
     pub bytes: Vec<u8>,
 }
 impl ContentStore {
-    #[cfg(test)]
-    pub(crate) fn set_write_hook(&self, hook: Option<Arc<dyn Fn(&Path) + Send + Sync>>) {
-        *self.coordination.write_hook.lock().unwrap() = hook;
-    }
-    #[cfg(test)]
-    pub(crate) fn set_history_read_hook(&self, hook: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
-        *self.coordination.history_read_hook.lock().unwrap() = hook;
-    }
     /// Catalog calls this while owning its mutation lock. A prepared publication can
     /// already own model-reference holders whose input/history rows are not committed.
     pub(crate) fn publication_active(&self) -> bool {
@@ -381,13 +369,6 @@ impl ContentStore {
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
-            #[cfg(test)]
-            {
-                let hook = self.coordination.write_hook.lock().unwrap().clone();
-                if let Some(hook) = hook {
-                    hook(&staging);
-                }
-            }
             // A hard link installs without replacing an existing immutable object. Both paths
             // are inside one filesystem; unlike rename this never clobbers concurrent content.
             match fs::hard_link(&staging, &target) {
@@ -672,13 +653,6 @@ impl ContentStore {
         stored: bool,
     ) -> Result<crate::types::HistoryItem> {
         if cancelled() { return Err(RuntimeError::DispatchCancelled); }
-        #[cfg(test)]
-        {
-            let hook = self.coordination.history_read_hook.lock().unwrap().clone();
-            if let Some(hook) = hook {
-                hook(&item.id);
-            }
-        }
         let (content, provider) = if stored {
             self.load_stored_history_payload(&item.content, cancelled)?
         } else {
@@ -779,7 +753,3 @@ pub(crate) fn initialize(db: &Connection, _content: &ContentStore) -> Result<()>
     db.prepare("SELECT input_id,body FROM input_history_content")?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "content_tests.rs"]
-mod tests;

@@ -78,10 +78,6 @@ updates:
           - '@eslint/*'
           - eslint-plugin-*
           - typescript-eslint
-      vitest:
-        patterns:
-          - vitest
-          - '@vitest/*'
       vite:
         patterns:
           - vite
@@ -118,7 +114,6 @@ updates:
       # Bun groups do not support dependency-type: development; list pure tools explicitly.
       development-tools:
         patterns:
-          - globals
           - tsx
           - cross-env
           - nodemon

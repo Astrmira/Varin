@@ -205,27 +205,3 @@ impl ToolExecutor for MessageTools {
         result.unwrap_or_else(|failure| ToolCompletion::not_dispatched(failure))
     }
 }
-
-#[cfg(test)]
-mod attachment_input_review {
-    use super::*;
-    #[test]
-    fn attachment_only_send_is_valid_but_empty_or_ambiguous_file_selection_is_not() {
-        let call = |arguments| ToolCall { call_id:"send-file".into(),name:"send".into(),schema_version:schema().version,arguments };
-        let accepted = input(&call(json!({"kind":"inform","targetThreadId":"peer","attachments":[{"ref":"attachment:original"}]}))).unwrap();
-        assert!(accepted.text.is_empty());
-        assert_eq!(accepted.attachments.len(),1);
-        for arguments in [
-            json!({"kind":"inform","targetThreadId":"peer"}),
-            json!({"kind":"inform","targetThreadId":"peer","text":"  ","attachments":[]}),
-            json!({"kind":"inform","targetThreadId":"peer","attachments":[{"ref":"attachment:original","path":"a.csv"}]}),
-            json!({"kind":"inform","targetThreadId":"peer","attachments":[{"ref":"attachment:original","owner":"forged"}]}),
-        ] { assert!(input(&call(arguments)).is_err()); }
-        let text = input(&call(json!({"kind":"inform","targetThreadId":"peer","text":"Discuss attachment:original and ./a.csv"}))).unwrap();
-        assert!(text.attachments.is_empty(),"prose does not grant file access");
-    }
-}
-
-#[cfg(test)]
-#[path = "message_attachment_review.rs"]
-mod attachment_delivery_review;

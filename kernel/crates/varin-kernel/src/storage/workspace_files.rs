@@ -466,15 +466,6 @@ impl PrivateFile {
         }
         check(&self.revoked)
     }
-    #[cfg(test)]
-    pub(super) fn new_for_test(staging: PathBuf) -> Self {
-        Self::new(
-            staging,
-            None,
-            Arc::new(AtomicBool::new(false)),
-            Arc::default(),
-        )
-    }
     fn new(
         staging: PathBuf,
         base: Option<Arc<ImmutableFile>>,

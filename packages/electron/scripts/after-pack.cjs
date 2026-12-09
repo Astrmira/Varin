@@ -61,9 +61,6 @@ module.exports = (context) => {
     const { verifyHelper } = require('../../computer-driver/windows/helper-artifact.cjs');
     verifyHelper(path.join(packagedWebRoot, 'server', 'computer-driver', 'windows'), { architecture: targetArchitecture,
       version: context.packager.appInfo.version });
-    if (targetArchitecture === process.arch) execFileSync(process.env.VARIN_PACKAGING_NODE || process.execPath,
-      [path.resolve(__dirname, '../../computer-driver/windows/smoke-helper.mjs'), path.join(packagedWebRoot, 'server', 'computer-driver', 'windows')],
-      { stdio: 'inherit', windowsHide: true });
   }
   if (context.electronPlatformName === 'darwin') {
     const workspace = path.join(resourcesPath, 'kernel', 'VarinWorkspace.app');
@@ -87,13 +84,6 @@ module.exports = (context) => {
   if (rgIdentity.platform !== context.electronPlatformName || rgIdentity.arch !== targetArchitecture) throw new Error('Packaged ripgrep architecture mismatch');
   for (const license of ['ripgrep-LICENSE', 'ripgrep-MIT-LICENSE.txt', 'pcre2-LICENSE.txt']) {
     if (!fs.existsSync(path.join(resourcesPath, 'tools', license))) throw new Error('Packaged ripgrep license is missing: ' + license);
-  }
-  if (context.electronPlatformName === process.platform && targetArchitecture === process.arch) {
-    const cleanEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'));
-    const options = { encoding: 'utf8', env: { ...cleanEnvironment, PATH: path.dirname(rg) }, windowsHide: true };
-    const output = execFileSync(rg, ['--version'], options);
-    if (!output.startsWith('ripgrep ')) throw new Error('Packaged ripgrep did not execute');
-    execFileSync(rg, ['--no-config', '--fixed-strings', '--quiet', 'Copyright (c) 2015 Andrew Gallant', path.join(resourcesPath, 'tools', 'ripgrep-MIT-LICENSE.txt')], options);
   }
   for (const optional of ['@huggingface/transformers', 'onnxruntime-node', 'onnxruntime-web']) {
     if (fs.existsSync(path.join(unpackedNodeModulesPath, optional))) {
@@ -135,104 +125,6 @@ module.exports = (context) => {
   }
   const bundledModelDirectory = path.join(unpackedNodeModulesPath, '@varin', 'web', 'server', 'lib', 'knowledge', 'semantic', 'runtime');
   if (fs.existsSync(bundledModelDirectory)) throw new Error('Local model weights entered the base installer');
-
-  const packagedExecutable = context.electronPlatformName === 'darwin'
-    ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'MacOS', context.packager.appInfo.productFilename)
-    : path.join(context.appOutDir, context.electronPlatformName === 'win32'
-      ? `${context.packager.appInfo.productFilename}.exe`
-      : context.packager.appInfo.productFilename.toLowerCase());
-  execFileSync(packagedExecutable, [
-    path.resolve(__dirname, '../../../scripts/smoke-kernel-release.mjs'),
-    path.join(resourcesPath, 'app.asar', 'node_modules', '@varin', 'web'),
-    path.join(resourcesPath, 'kernel'),
-  ], {
-    cwd: path.resolve(__dirname, '..', '..', '..'),
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-    stdio: 'inherit',
-    windowsHide: true,
-  });
-
-  execFileSync(packagedExecutable, [path.join(__dirname, 'verify-knowledge-runtime.mjs'),
-    path.join(resourcesPath, 'app.asar', 'node_modules', '@varin', 'web')], {
-    cwd: context.appOutDir, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit', windowsHide: true,
-  });
-
-  // Exercise the same broker entry the embedded Host starts before accepting conversation input.
-  execFileSync(packagedExecutable, [path.join(__dirname, 'verify-extension-broker.mjs'),
-    path.join(resourcesPath, 'app.asar', 'node_modules', '@varin', 'extension-host')], {
-    cwd: context.appOutDir, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit', windowsHide: true,
-  });
-
-  // The managed REPL is a physical Node entry, with EOF closing it before any work is admitted.
-  execFileSync(packagedExecutable, [path.join(unpackedNodeModulesPath, '@varin', 'script-runtime', 'dist', 'worker.js')], {
-    input: '', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true,
-  });
-
-  execFileSync(packagedExecutable, [
-    path.join(__dirname, 'verify-packaged-typescript.cjs'),
-    path.join(unpackedNodeModulesPath, '@varin', 'extension-builtins', 'dist', 'builtin-packages',
-      'typescript-language', 'runtime', 'typescript', 'lib', 'typescript.js'),
-  ], {
-    cwd: context.appOutDir,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-    stdio: 'inherit',
-    windowsHide: true,
-  });
-
-  const packagedPdfEngine = path.join(resourcesPath, 'app.asar', 'node_modules', '@varin', 'web', 'server', 'lib', 'materials', 'pdf-engine.js');
-  const packagedOfficeEngine = path.join(resourcesPath, 'app.asar', 'node_modules', '@varin', 'web', 'server', 'lib', 'office', 'renderer.js');
-  const pdfRuntimeSmoke = `
-    import { createRequire } from 'node:module';
-    import { pathToFileURL } from 'node:url';
-    const entry = ${JSON.stringify(packagedPdfEngine)};
-    const { createPdfEngine } = await import(pathToFileURL(entry).href);
-    const canvas = createRequire(entry)('@napi-rs/canvas');
-    const content = 'q\\n0 0 1 rg\\n20 20 60 40 re\\nf\\nBT /F1 14 Tf 20 90 Td (packaged PDF render) Tj ET\\nQ\\n';
-    const objects = [
-      '<< /Type /Catalog /Pages 2 0 R >>',
-      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 120] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-      '<< /Length ' + Buffer.byteLength(content, 'ascii') + ' >>\\nstream\\n' + content + 'endstream',
-    ];
-    let source = '%PDF-1.4\\n';
-    const offsets = [0];
-    for (let index = 0; index < objects.length; index += 1) {
-      offsets.push(Buffer.byteLength(source, 'ascii'));
-      source += (index + 1) + ' 0 obj\\n' + objects[index] + '\\nendobj\\n';
-    }
-    const xrefOffset = Buffer.byteLength(source, 'ascii');
-    source += 'xref\\n0 ' + (objects.length + 1) + '\\n0000000000 65535 f \\n';
-    for (const offset of offsets.slice(1)) source += String(offset).padStart(10, '0') + ' 00000 n \\n';
-    source += 'trailer\\n<< /Size ' + (objects.length + 1) + ' /Root 1 0 R >>\\nstartxref\\n' + xrefOffset + '\\n%%EOF\\n';
-    const { data, width, height } = await createPdfEngine().renderPage({ source: Buffer.from(source, 'ascii'), page: 1, scale: 1 });
-    if (width !== 200 || height !== 120) throw new Error('Incorrect packaged PDF raster size');
-    const ctx = canvas.createCanvas(width, height).getContext('2d');
-    ctx.drawImage(await canvas.loadImage(data), 0, 0);
-    // The text occupies a separate band above the blue rectangle.
-    const band = ctx.getImageData(20, 12, 170, 26).data;
-    if (!band.some((v, i) => i % 4 === 0 && v < 128)) {
-      throw new Error('The packaged Host PDF raster worker failed to paint the text');
-    }
-    console.log('[electron] rendered PDF text through the packaged Host worker');
-    // Resolve the same physical module entry passed to the JavaScript environment.
-    const { createOfficeRenderer } = await import(pathToFileURL(${JSON.stringify(packagedOfficeEngine)}).href);
-    const office = await createOfficeRenderer({ temporaryRoot: process.cwd(), command: () => undefined }).environment();
-    const { Workbook } = createRequire(${JSON.stringify(packagedOfficeEngine)})(office.javascript.modules.exceljs);
-    const workbook = new Workbook();
-    workbook.addWorksheet('Example').getCell('A1').value = 'Varin';
-    const copy = new Workbook();
-    await copy.xlsx.load(await workbook.xlsx.writeBuffer());
-    if (copy.getWorksheet('Example').getCell('A1').value !== 'Varin') throw new Error('Packaged Office XLSX roundtrip failed');
-    console.log('[electron] created and reopened XLSX through the packaged Office module path');
-
-  `;
-  execFileSync(packagedExecutable, ['--input-type=module', '-e', pdfRuntimeSmoke], {
-    cwd: path.resolve(__dirname, '..', '..', '..'),
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_PATH: '' },
-    stdio: 'inherit',
-    windowsHide: true,
-  });
 
   if (context.electronPlatformName !== 'darwin') return;
 

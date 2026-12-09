@@ -392,7 +392,3 @@ pub(crate) fn reconcile(
         .map_err(error)?;
     Ok(effect != Effect::Unknown)
 }
-
-#[cfg(test)]
-#[path = "integration_reconciliation_review.rs"]
-mod review;

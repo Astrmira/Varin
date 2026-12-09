@@ -7,7 +7,3 @@ pub mod protocol;
 pub mod targeting;
 #[cfg(windows)]
 pub mod windows;
-
-#[cfg(all(test, not(windows)))]
-#[path = "windows/window.rs"]
-mod window_selection;

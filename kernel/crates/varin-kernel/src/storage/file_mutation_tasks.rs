@@ -1,8 +1,6 @@
 //! Text mutation orchestration runs beside the filesystem, with metadata stages
 //! returning to the sole Storage owner. Its read and apply borrow one lease.
 use super::file_effects::Control;
-#[cfg(test)]
-use super::file_effects::Local;
 use super::file_mutations::{
     located_edits, fixed_read_namespace, read_version, FileWriteArgs, FileWriteMode, TextMutation,
 };
@@ -102,14 +100,6 @@ impl Task {
         let mut dispatched = false;
         self.run_with(&mut port, &mut dispatched)
             .map_err(|error| crate::tools::ResourceFailure { error, dispatched })
-    }
-    #[cfg(test)]
-    pub(crate) fn run_local(
-        &self,
-        s: &mut Storage,
-        dispatched: &mut bool,
-    ) -> Result<Value, KernelError> {
-        self.run_with(&mut Local(s), dispatched)
     }
     fn retain_content(&self, owner: &mut impl Control, bytes: &[u8], hash: &str, label: &str) -> Result<String, KernelError> {
         let operation = format!("{label}:{}", self.operation);

@@ -37,14 +37,7 @@ mod context_material;
 pub mod context_retention;
 pub mod token_count;
 
-#[cfg(test)]
-#[path = "../tests/fixtures/mod.rs"]
-mod test_fixtures;
 
-#[cfg(test)]
-extern crate self as varin_runtime;
-#[cfg(test)]
-use crate::test_fixtures::input_admission as test_submission;
 
 pub mod resource_admission;
 

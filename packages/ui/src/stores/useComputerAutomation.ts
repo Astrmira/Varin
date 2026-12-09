@@ -163,7 +163,7 @@ export function useComputerAutomation(work: ComputerWorkRef, api: ThreadComputer
   const owner = getHostSessionResource(sessionViews, createComputerViews);
   const key = computerWorkKey(work);
   // A caller may construct its DTO during render; identity is defined by the protocol key.
-  const selected = React.useMemo(() => work, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const selected = React.useMemo(() => work, [key]);
   const view = useStore(owner.projection, state => state.views[key] ?? EMPTY);
   React.useEffect(() => {
     if (owner.signal.aborted) return;

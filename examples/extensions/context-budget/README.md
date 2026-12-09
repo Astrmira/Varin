@@ -13,7 +13,6 @@ From the repository root, with its dependencies already installed and the curren
 
 ```sh
 node examples/extensions/context-budget/build.mjs
-node --test examples/extensions/context-budget/host.test.mjs
 ```
 
 The build uses the repository's existing esbuild and produces a self-contained `host.cjs`.

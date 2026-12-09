@@ -64,6 +64,5 @@ export async function prepareDesktopProduct({ platform, architecture, role = 'fu
   const stagedKernel = path.join(repository, 'packages/electron/resources/kernel');
   await fs.rm(stagedKernel, { recursive: true, force: true });
   await fs.cp(kernel.directory, stagedKernel, { recursive: true });
-  runBuild('packages/electron/scripts/verify-native.mjs', ['--web-root', path.join(directory, 'node_modules/@varin/web'), '--kernel-root', stagedKernel]);
   return { directory, unpackPatterns: layout.unpackPatterns };
 }

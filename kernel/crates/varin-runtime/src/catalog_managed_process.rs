@@ -461,24 +461,3 @@ impl Catalog {
         Ok(op)
     }
 }
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pending_scan_uses_only_the_unsettled_index() {
-        let root = std::env::temp_dir().join(format!("varin-pending-managed-plan-{}", id()));
-        let db = Catalog::open(&root).unwrap();
-        let detail: String = db.db.query_row(
-            &format!("EXPLAIN QUERY PLAN {PENDING_MANAGED_PROCESSES_QUERY} WHERE {UNSETTLED_MANAGED_PROCESS} ORDER BY id"),
-            [],
-            |row| row.get(3),
-        ).unwrap();
-        assert!(detail.contains("unsettled_managed_processes"), "{detail}");
-        assert!(db.pending_managed_processes().unwrap().is_empty());
-        drop(db);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}

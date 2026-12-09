@@ -74,7 +74,7 @@ Event inserts already send coalesced notifications. One wake can still trigger b
 
 Content collection is a separate change. Register a reader before SQLite fixes its snapshot and protect referenced files until the last dependent content read ends. Give writers separate ownership over newly created or reused content through durable publication. Readers can then overlap root discovery and verification. Before unlinking an object, serialize the deletion decision with writers and account for readers whose older snapshot can still reach it. A writer reusing an orphan between mark and deletion invalidates that candidate or the pass. Keep the existing content hash validation when reusing objects, including a concurrent install at the same hash. A same-length damaged file must not become the target of a new committed reference.
 
-Acceptance requires collection to make progress under repeated short reads, a reader spanning a commit to finish with the correct bytes, and orphan reuse during sweep to preserve the newly published content. A corrupt live object must still stop an unsafe sweep. [Content lifetime](../../kernel/crates/varin-runtime/src/content.rs) · [Collection](../../kernel/crates/varin-runtime/src/content_collection.rs) · [Concurrent publication cases](../../kernel/crates/varin-runtime/src/catalog_content_collection_tests.rs)
+Acceptance requires collection to make progress under repeated short reads, a reader spanning a commit to finish with the correct bytes, and orphan reuse during sweep to preserve the newly published content. A corrupt live object must still stop an unsafe sweep. [Content lifetime](../../kernel/crates/varin-runtime/src/content.rs) · [Collection](../../kernel/crates/varin-runtime/src/content_collection.rs)
 
 ### Other Host and kernel costs
 
@@ -131,7 +131,7 @@ The 0.9.3 storage worker opens with the current engine first. When the main file
 | 0.8 database with a valid checkpoint and pending v3 WAL | Open normally and recover committed entries and links. |
 | Damaged main file with a v3 WAL | Report the original corruption. The WAL header is identical in all three samples. |
 
-The old addon and its Windows loader patch have been removed from the runtime. Fixed file groups exercise direct migration, the WAL-only guidance, corruption, and the result of opening the same WAL in Varin 0.9.53. [Database fixtures and tests](../../packages/web/application-host/lib/knowledge/database.native.test.ts) · [Desktop native preparation](../../packages/electron/scripts/prepare-trivium-runtime.mjs)
+The old addon and its Windows loader patch have been removed from the runtime. [Desktop native preparation](../../packages/electron/scripts/prepare-trivium-runtime.mjs)
 
 ## Implemented after the original audit
 

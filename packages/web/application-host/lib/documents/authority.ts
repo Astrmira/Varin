@@ -637,7 +637,6 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
     } catch (error) {
       return fail(error);
     }
-    throw new DocumentPathError('Path is outside workspace');
   };
 
   type ResourceIdentity = { coordinationId: string; aliases: DocumentResource[] };
@@ -1006,7 +1005,6 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
     } catch (error) {
       return fail(error);
     }
-    throw new DocumentAuthorityError('Workspace resolution failed', { code: 'failed', statusCode: 500 });
   };
 
   const resolveScopeId = async (scopeId: unknown): Promise<string | null> => {

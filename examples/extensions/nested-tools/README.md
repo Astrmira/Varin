@@ -75,11 +75,3 @@ authority fields are accepted as wrapper inputs or supplied by the extension. Ea
 its own selection, schema, permission, resource, cancellation and effect checks. Approval of the outer
 tool or its `runtime.tools` grant does not approve either inner operation or bypass a disabled tool.
 The outer declaration is an effect because memory may write; it does not expand the inner grants.
-
-## Verification boundary
-
-`host.test.ts` exercises the actual SDK `provideTool` registration and service `execute([input], call)`
-shape, including its invocation-scoped capability adapter. Controlled completion inputs verify this
-consumer's argument forwarding, order, optional-read selection, receipt preservation and rejection.
-They are unit fixtures, not evidence of an installed broker, Kernel permission path, real memory commit
-or SDK-to-domain IPC. Those integration checks belong to the runtime's owning suites.

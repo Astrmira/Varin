@@ -344,12 +344,6 @@ impl NotifyingFileSystemContext<Vec<(String, Arc<Backend>)>> for Namespace {
                         .is_ok()
                     {
                         notifier.notify(&info);
-                        #[cfg(test)]
-                        if let Some(observer) =
-                            &*backend.opens.invalidation_observer.lock().unwrap()
-                        {
-                            let _ = observer.send(node.id);
-                        }
                     }
                 }
             }

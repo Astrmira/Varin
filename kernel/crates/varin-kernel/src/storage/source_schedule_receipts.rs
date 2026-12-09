@@ -450,7 +450,3 @@ impl Storage {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "source_schedule_receipts_tests.rs"]
-mod tests;

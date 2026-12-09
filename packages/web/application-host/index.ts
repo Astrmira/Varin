@@ -1227,7 +1227,7 @@ async function startHost(
     : undefined;
   let observeEnvironmentDocumentMutation = (_event: DocumentMutationObservation): void => {};
   let observeThreadIntegrationParentChange = (_workspaceId: string, _resourceIds?: readonly string[]): void => {};
-  // eslint-disable-next-line prefer-const -- Deferred port: early document callbacks must observe undefined until wiring completes.
+  // Deferred port: early document callbacks must observe undefined until wiring completes.
   let nativeWorkspaces:NativeWorkspaceOwner|undefined;
   let requestSourceMaintenance=()=>{};
   let releaseSourcePreparations = async (_threads: readonly string[]): Promise<boolean> => false;
@@ -1283,7 +1283,7 @@ async function startHost(
   });
   kernelClient.nativeWorkspaces=nativeWorkspaces;
   registerNativeWorkspaceRoutes(app,nativeWorkspaces,uiAuthController.requireAuth);
-  // eslint-disable-next-line prefer-const -- Deferred port: early recovery callbacks must observe undefined until wiring completes.
+  // Deferred port: early recovery callbacks must observe undefined until wiring completes.
   let recoveryFileTargetResolver:((target:import('@varin/extension-contract').RecoveryFileTarget)=>Promise<import('@varin/extension-contract').RecoveryFileTarget>)|undefined;
   let threadRecoveryReady = false;
   const managedRecoveryOwner: { current?: ManagedRecoveryPort } = {};

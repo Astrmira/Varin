@@ -49,4 +49,4 @@ The official IDE Run view unsubscribes when hidden and does not keep refreshing.
 replacement and disposal. Closing RPC is not process exit. Rejected native completion or denied
 termination preserves the owner/writer; markMutated/close failures are retryable. Builtin tests wait
 for native completion, not an exit-only Promise that could hang on kernel loss. Stream errors reject
-RPC rather than throw from event callbacks. Native consumer tests run in `bun run test:kernel`.
+RPC rather than throw from event callbacks.

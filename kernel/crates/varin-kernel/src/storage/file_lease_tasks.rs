@@ -51,8 +51,6 @@ impl LeaseAction {
 pub(crate) struct Resolved(FileLeaseRequest);
 pub(crate) struct Continuation {
     pub request_id: String,
-    #[cfg(test)]
-    pub grant_id: String,
     pub task: Task,
 }
 impl Task {
@@ -347,8 +345,6 @@ impl Storage {
                     waiter.resolving = true;
                     tasks.push(Continuation {
                         request_id: waiter.request_id.clone(),
-                        #[cfg(test)]
-                        grant_id: waiter.grant_id.clone(),
                         task,
                     });
                     self.file_lease_waiters.push_back(waiter);

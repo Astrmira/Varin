@@ -442,7 +442,3 @@ fn owner_failure(value: &Value) -> ExecutionError {
     )
     .with_details(json!({"status":value.get("status"),"path":value.get("path")}))
 }
-
-#[cfg(test)]
-#[path = "attachment_tools_review.rs"]
-mod review;

@@ -47,8 +47,6 @@ pub(crate) struct ImmutableReadTask {
     retention: BlobReadRetention,
     file_output: Option<(String, Value, String)>,
     text_receipt: Option<crate::text::Format>,
-    #[cfg(test)]
-    hold: std::sync::Mutex<Option<(BlobReadPhase, Box<dyn FnOnce() + Send>)>>,
 }
 pub(crate) struct PreparedImmutableRead {
     value: Value,
@@ -100,34 +98,13 @@ impl BlobReadTask {
         if let Self::Immutable(task) = &mut self { task.file_output = Some((path, source, read_version)); }
         self
     }
-    #[cfg(test)]
-    pub(crate) fn hold_at(&mut self, phase: BlobReadPhase, hold: Box<dyn FnOnce() + Send>) {
-        match self { Self::Immutable(task) => task.hold_at(phase, hold), Self::File(task) => task.hold_at(hold) }
-    }
     pub(crate) fn run(&self) -> Result<PreparedBlobRead, KernelError> {
         match self { Self::Immutable(task) => task.run().map(PreparedBlobRead::Immutable),
             Self::File(task) => task.run().map(PreparedBlobRead::File) }
     }
 }
 impl ImmutableReadTask {
-    #[cfg(test)]
-    pub(crate) fn hold_at(&mut self, phase: BlobReadPhase, hold: Box<dyn FnOnce() + Send>) {
-        *self.hold.get_mut().unwrap() = Some((phase, hold));
-    }
     fn checkpoint(&self, phase: BlobReadPhase) -> Result<(), KernelError> {
-        #[cfg(test)]
-        {
-            let mut hold = self.hold.lock().unwrap();
-            if hold
-                .as_ref()
-                .is_some_and(|(expected, _)| *expected == phase)
-            {
-                let (_, callback) = hold.take().unwrap();
-                drop(hold);
-                callback();
-            }
-        }
-        #[cfg(not(test))]
         let _ = phase;
         self.check_cancelled()
     }
@@ -289,8 +266,6 @@ impl Storage {
             retention: self.blob_read_roots.retain(hash),
             file_output: None,
             text_receipt:None,
-            #[cfg(test)]
-            hold: Default::default(),
         }))
     }
     pub(crate) fn finish_blob_read(
@@ -332,26 +307,5 @@ impl Storage {
         }
         if let Some(bytes) = prepared.bytes { prepared.value["bytesBase64"] = BASE64.encode(bytes).into(); }
         Ok(prepared.value)
-    }
-    #[cfg(test)]
-    pub(crate) fn clear_blob_verification(&mut self) {
-        self.verified_objects.clear();
-    }
-    /// Synchronous unit fixtures drive the same stages; production uses Kernel workers.
-    #[cfg(test)]
-    pub(super) fn read_blob_fixture(
-        &mut self,
-        params: &Value,
-        grant: &Grant,
-    ) -> Result<Value, KernelError> {
-        let task = self.prepare_blob_read(
-            params,
-            grant,
-            self.cancellation
-                .clone()
-                .unwrap_or_else(|| Arc::new(AtomicBool::new(false))),
-        )?;
-        let result = task.run();
-        self.finish_blob_read(&task, result, grant)
     }
 }

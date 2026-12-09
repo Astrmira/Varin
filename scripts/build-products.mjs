@@ -36,7 +36,7 @@ const frontendInputs = [...sharedInputs, 'bun-patches', 'packages/ui', 'packages
   ...runtimePackages.map(name => `packages/${name}`),
   ':(exclude)packages/web/public/companion-assets', ':(exclude)packages/web/public/companion-review-director'];
 const frontendValues = () => ({ nodeMajor: environment.node.split('.')[0], bun: environment.bun, reactScan: process.env.VITE_ENABLE_REACT_SCAN ?? '',
-  smoke: process.env.VARIN_MONACO_SMOKE ?? '', audit: process.env.VARIN_MONACO_BUNDLE_AUDIT ?? '', lowMemory: process.env.VARIN_LOW_MEMORY_BUILD ?? '' });
+  lowMemory: process.env.VARIN_LOW_MEMORY_BUILD ?? '' });
 
 export function prepareRuntime() {
   return cache.task(`runtime-${process.platform}-${process.arch}`, {

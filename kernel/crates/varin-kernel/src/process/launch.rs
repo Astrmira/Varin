@@ -442,8 +442,6 @@ impl ProcessManager {
             return Err(failure("process identity is already live or starting"));
         }
         let executable = std::env::current_exe()?;
-        #[cfg(test)]
-        let executable = self.worker_executable.clone().unwrap_or(executable);
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.starting.insert(
             id.into(),

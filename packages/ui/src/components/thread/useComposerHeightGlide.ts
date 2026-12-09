@@ -95,7 +95,6 @@ export function useComposerHeightGlide(
       release();
     };
     // `empty` is read once here; later values arrive through `setEmpty`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frameRef, contentRef]);
 
   React.useLayoutEffect(() => { control.current?.setEmpty(empty); }, [empty]);

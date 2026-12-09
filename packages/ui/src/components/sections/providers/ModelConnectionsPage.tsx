@@ -112,7 +112,6 @@ function ModelConnectionsEditor({ host }: { host: number }) {
   React.useEffect(() => {
     if (searchTarget === 'sessions.retry') selectRetry();
   // This is a one-shot navigation intent from settings search.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchTarget]);
   React.useEffect(() => {
     alive.current = true; const controller = new AbortController();
@@ -148,12 +147,10 @@ function ModelConnectionsEditor({ host }: { host: number }) {
     }
     useUIStore.getState().setSettingsModelFocus(null);
   // The intent is consumed once after the selected Host's snapshot arrives.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot, focus]);
   React.useEffect(() => {
     if (!snapshot || focus || draft || retrySelected || searchTarget === 'sessions.retry' || step !== null || !snapshot.channels.length) return;
     choose(snapshot.channels[0]!, false);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot]);
   React.useEffect(() => {
     if (savedChannel && !dirty && step === null) { const next = connectionDraft(savedChannel); setDraft(next); setBaseDraft(JSON.stringify(next)); }

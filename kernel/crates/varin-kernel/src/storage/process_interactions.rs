@@ -156,12 +156,6 @@ impl Client {
             Err(error) => respond(Err(error)),
         }
     }
-    #[cfg(test)]
-    pub(crate) fn wire(&self, request: Value, cancel: CancellationToken) -> Result<Value, KernelError> {
-        let (send, receive) = mpsc::channel();
-        self.dispatch_wire(request, cancel, move |value| { let _ = send.send(value); });
-        receive.recv().map_err(|_| KernelError::Storage("input receipt owner stopped".into()))?
-    }
     fn prepare_wire(
         &self,
         mut request: Value,

@@ -56,10 +56,6 @@ impl Mount {
             Self::MacFUSE(m) => m.wait_ready_cancelled(cancelled),
         }
     }
-    #[cfg(test)]
-    pub(crate) fn wait_ready(&self) -> Result<(), KernelError> {
-        self.wait_ready_cancelled(&AtomicBool::new(false))
-    }
     pub(crate) fn checkpoint_at(
         &self,
         selected: &str,
@@ -68,12 +64,6 @@ impl Mount {
             Self::FSKit(m) => m.checkpoint(selected),
             Self::MacFUSE(m) => m.checkpoint_at(selected),
         }
-    }
-    #[cfg(test)]
-    pub(crate) fn checkpoint(
-        &self,
-    ) -> Result<crate::storage::workspace_session::Checkpoint, KernelError> {
-        self.checkpoint_at("")
     }
     pub(crate) fn capabilities(&self) -> Value {
         match self {

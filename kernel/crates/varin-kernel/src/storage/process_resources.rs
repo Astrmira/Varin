@@ -79,10 +79,6 @@ impl Storage {
                 && record["treeConfirmed"] == true
         }))
     }
-    #[cfg(test)]
-    pub(crate) fn set_test_process_worker_executable(&mut self, executable: PathBuf) {
-        self.processes.set_test_worker_executable(executable);
-    }
     pub(crate) fn set_process_subscriptions(
         &mut self,
         subscriptions: process::subscriptions::ProcessSubscriptions,

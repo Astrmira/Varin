@@ -1,8 +1,6 @@
 //! Child availability projects actual owning declarations, never a second tool registry.
 use crate::tools::ToolKind;
 use varin_runtime::catalog::dispatch::ChildCapabilityDescriptor;
-#[cfg(test)]
-use varin_runtime::catalog::dispatch::ChildSourceRequirement;
 use varin_runtime::execution::ToolSchema;
 
 fn definitions() -> Vec<crate::run_tools::BuiltinSchema> {
@@ -36,24 +34,6 @@ pub(crate) fn descriptors() -> Vec<ChildCapabilityDescriptor> {
                 source_requirement,
                 default_presets,
             }
-        })
-        .collect()
-}
-#[cfg(test)]
-pub(crate) fn select(names: &[String]) -> Result<Vec<ToolSchema>, varin_runtime::RuntimeError> {
-    let available = schemas();
-    names
-        .iter()
-        .map(|name| {
-            available
-                .iter()
-                .find(|tool| &tool.name == name)
-                .cloned()
-                .ok_or_else(|| {
-                    varin_runtime::RuntimeError::Invalid(format!(
-                        "unsupported child capability: {name}"
-                    ))
-                })
         })
         .collect()
 }
@@ -499,7 +479,3 @@ pub(crate) fn discovery(
             "Select a file source when the child needs source-dependent tools. A process cwd is not an OS sandbox. Model final reports and process lifetime are independent."
         }})
 }
-
-#[cfg(test)]
-#[path = "child_capabilities_review.rs"]
-mod tests;

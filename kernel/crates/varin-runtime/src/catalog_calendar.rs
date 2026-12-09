@@ -2343,13 +2343,7 @@ impl ColdPreparation {
     }
 }
 
-#[cfg(test)]
-#[path = "catalog_calendar_tests.rs"]
-mod tests;
 
-#[cfg(test)]
-#[path = "catalog_calendar_retention_tests.rs"]
-mod retention_tests;
 
 pub(super) fn bind_arrangement_input(tx: &Transaction<'_>, id: &str, input: &str) -> Result<()> {
     let mut o: Occurrence = record(tx, "calendar_occurrences", id)?;

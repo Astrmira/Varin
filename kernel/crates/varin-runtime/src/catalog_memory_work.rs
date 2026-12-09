@@ -721,7 +721,3 @@ impl Catalog {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "catalog_memory_work_tests.rs"]
-mod tests;

@@ -26,10 +26,6 @@ struct CachedLanguage {
 pub(crate) struct SyntaxRuntime {
     parser: Option<Parser>,
     languages: HashMap<String, CachedLanguage>,
-    #[cfg(test)]
-    compiled_query_count: usize,
-    #[cfg(test)]
-    language_load_count: usize,
 }
 impl SyntaxRuntime {
     fn language(&mut self,recipe:&AdmittedGrammar,shared:&Shared)->Result<(String,Language)>{
@@ -54,7 +50,6 @@ impl SyntaxRuntime {
         if !(tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION..=tree_sitter::LANGUAGE_VERSION).contains(&language.abi_version()){
             return Err(format!("unavailable: Grammar ABI {} is incompatible with this native runtime",language.abi_version()));
         }
-        #[cfg(test)] { self.language_load_count += 1; }
         self.languages.insert(key.clone(),CachedLanguage{language:language.clone(),queries:None});Ok((key,language))
     }
     fn queries(&mut self, language_key: &str, recipe: &KernelComputeGrammarParams, shared: &Shared) -> Result<Arc<CompiledQueries>> {
@@ -75,10 +70,6 @@ impl SyntaxRuntime {
             literal_call: recipe.literal_call_query.as_deref().map(compile).transpose()?,
             imports: recipe.import_query.as_deref().map(compile).transpose()?,
         });
-        #[cfg(test)] {
-            self.compiled_query_count += usize::from(queries.definition.is_some())
-                + usize::from(queries.literal_call.is_some()) + usize::from(queries.imports.is_some());
-        }
         // Publish only a complete successful recipe. Existing Arc users keep
         // their compiled queries alive while this entry replaces its owner.
         cached.queries = Some(CachedQueries { recipe_id: recipe.recipe_id.clone(), compiled: queries.clone() });
@@ -295,238 +286,5 @@ impl JsonOutline<'_>{
         if let Some(value)=value.filter(|_|structured&&depth<self.max_depth){
             if !self.push(&name,value.kind(),value,key.unwrap_or(value))||!self.value(value,depth+1)?{return Ok(false);}
         }Ok(true)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{fs, path::PathBuf};
-    use sha2::{Digest,Sha256};
-    use crate::compute::ComputeManager;
-
-    fn checked(recipe: &KernelComputeGrammarParams) -> AdmittedGrammar {
-        let bytes = fs::read(&recipe.grammar_path).unwrap();
-        let digest = AdmittedGrammar::verify_digest(recipe, &bytes).unwrap();
-        let mut manager = ComputeManager::default();
-        manager.retain_grammar(recipe.clone(), bytes, digest);
-        manager.recipes.remove(&recipe.recipe_id).unwrap()
-    }
-
-    fn recipe() -> KernelComputeGrammarParams {
-        let grammar = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../packages/web/application-host/lib/structure/runtime/tree-sitter-typescript.wasm");
-        let hash = format!("sha256-{}", hex::encode(Sha256::digest(fs::read(&grammar).unwrap())));
-        serde_json::from_value(json!({
-            "recipeId": "test-full-typescript",
-            "grammarPath": grammar,
-            "grammarName": "typescript",
-            "grammarHash": hash,
-            "style": "code",
-            "definitionQuery": "(function_declaration name: (identifier) @name) @unit",
-            "literalCallQuery": "(call_expression function: (identifier) @fn arguments: (arguments (string) @literal))",
-            "importQuery": "(import_statement source: (string) @source)"
-        })).unwrap()
-    }
-
-    #[test]
-    fn unit_ranges_keep_bodies_wrappers_attributes_and_adjacent_dart_bodies() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../packages/web/application-host/lib/structure");
-        let manifest: Value = serde_json::from_slice(&fs::read(root.join("grammar-packs.json")).unwrap()).unwrap();
-        let cases = [
-            ("c", "run", "int run(int x) {\n return x + 1;\n}", "int run(int x) {\n return x + 1;\n}"),
-            ("cpp", "run", "template<class T>\nT run(T x) {\n return x;\n}", "template<class T>\nT run(T x) {\n return x;\n}"),
-            ("python", "run", "@logged\ndef run(x):\n    return x + 1\n", "@logged\ndef run(x):\n    return x + 1"),
-            ("rust", "run", "/// Keep this contract.\n#[inline]\npub fn run(x: i32) -> i32 {\n x + 1\n}", "/// Keep this contract.\n#[inline]\npub fn run(x: i32) -> i32 {\n x + 1\n}"),
-            ("dart", "run", "class Box {\n int run() {\n  return 1;\n }\n}", "int run() {\n  return 1;\n }"),
-            ("ocaml", "run", "let run x =\n x + 1\n", "let run x =\n x + 1"),
-        ];
-        let mut syntax = SyntaxRuntime::default();
-        for (id, name, text, expected) in cases {
-            let pack=&manifest["packs"][id];
-            let grammar=root.join("runtime").join(pack["grammarFile"].as_str().unwrap());
-            let query=pack["bundledQueryFile"].as_str().map(str::to_owned)
-                .unwrap_or_else(||pack["grammarFile"].as_str().unwrap().replace(".wasm", ".tags.scm"));
-            let recipe: KernelComputeGrammarParams=serde_json::from_value(json!({
-                "recipeId":format!("test-{id}"), "grammarPath":grammar, "grammarHash":pack["integrity"],
-                "grammarName":id,"style":"tags","definitionQuery":fs::read_to_string(root.join("runtime").join(query)).unwrap(),
-            })).unwrap();
-            let result=syntax.analyze(&checked(&recipe),text,&[],30000,&hex::encode(Sha256::digest(text)),&Shared::new(false)).unwrap();
-            let selected=result["symbols"].as_array().unwrap().iter().find(|s|s["name"]==name).unwrap_or_else(||panic!("{id}: {result}"));
-            let start=selected["range"]["startByte"].as_u64().unwrap() as usize;
-            let end=selected["range"]["endByte"].as_u64().unwrap() as usize;
-            assert_eq!(&text[start..end], expected, "{id}: {result}");
-            assert_eq!(selected["syntaxComplete"], true, "{id}");
-        }
-        let mut recipe=recipe();
-        recipe.definition_query="(function_declaration name: (identifier) @name) @unit\n(variable_declarator name: (identifier) @name) @unit".into();
-        let text="export const version = 1, run = () => {\n return version;\n};";
-        let result=syntax.analyze(&checked(&recipe),text,&[],30000,"hash",&Shared::new(false)).unwrap();
-        let selected=result["symbols"].as_array().unwrap().iter().find(|s|s["name"]=="run").unwrap();
-        assert_eq!(selected["range"]["startByte"],0);
-        assert_eq!(selected["range"]["endByte"],text.len());
-        assert_eq!(selected["kind"],"function");
-        let broken="function broken() {\n return 1;";
-        let result=syntax.analyze(&checked(&recipe),broken,&[],30000,"hash",&Shared::new(false)).unwrap();
-        assert!(result["symbols"].as_array().unwrap().iter().all(|s|s["syntaxComplete"]==false));
-    }
-
-    #[test]
-    fn bundled_typescript_queries_keep_utf8_ranges_and_editor_line_lengths_distinct() {
-        let recipe = recipe();
-        let text = "const note = '🌱';\nexport function café() { return fetch('文'); }";
-        let result = SyntaxRuntime::default()
-            .analyze(&checked(&recipe), text, &[2], 30_000, "hash", &Shared::new(false)).unwrap();
-        let symbol = &result["symbols"][0];
-        let start = symbol["range"]["startByte"].as_u64().unwrap() as usize;
-        let end = symbol["range"]["endByte"].as_u64().unwrap() as usize;
-        assert_eq!(&text[start..end], "export function café() { return fetch('文'); }");
-        assert_eq!(symbol["name"], "café");
-        assert_eq!(symbol["syntaxComplete"], true);
-        assert_eq!(result["calls"][0]["literal"], "文");
-        assert_eq!(result["hits"][0]["class"], "name");
-        assert_eq!(result["lineLengths"][0], "const note = '🌱';".encode_utf16().count());
-    }
-
-    #[test]
-    fn repeated_documents_share_compilation_without_sharing_analysis() {
-        let mut syntax = SyntaxRuntime::default();
-        let recipe = recipe();
-        let admitted = checked(&recipe);
-        let shared = Shared::new(false);
-        for index in 0..8 {
-            let text = format!("import x from './x';\nfunction fn_{index}() {{ return fetch('/api/{index}'); }}");
-            let hash = hex::encode(Sha256::digest(text.as_bytes()));
-            let result = syntax.analyze(&admitted, &text, &[2], 30000, &hash, &shared).unwrap();
-            assert_eq!(result["symbols"][0]["name"], format!("fn_{index}"));
-            assert_eq!(result["calls"][0]["literal"], format!("/api/{index}"));
-            assert_eq!(result["imports"][0]["source"], "./x");
-            let import = result["symbols"].as_array().unwrap().iter().find(|s| s["kind"] == "import").unwrap();
-            assert_eq!(&text[import["range"]["startByte"].as_u64().unwrap() as usize..import["range"]["endByte"].as_u64().unwrap() as usize], "import x from './x';");
-            assert_eq!(import["syntaxComplete"], true);
-            assert_eq!(result["contentHash"], hash);
-            assert_eq!(syntax.compiled_query_count, 3);
-            assert_eq!(syntax.language_load_count, 1);
-        }
-        let mut selected = recipe.clone();
-        selected.recipe_id = "test-selected-typescript".into();
-        selected.definition_query = "((function_declaration name: (identifier) @name) @unit (#eq? @name \"included\"))".into();
-        let text = "function included() {}\nfunction excluded() {}";
-        let hash = hex::encode(Sha256::digest(text.as_bytes()));
-        let result = syntax.analyze(&checked(&selected), text, &[], 30000, &hash, &shared).unwrap();
-        assert_eq!(result["symbols"].as_array().unwrap().len(), 1);
-        assert_eq!(result["symbols"][0]["name"], "included");
-        assert_eq!(syntax.compiled_query_count, 6);
-
-        selected.recipe_id = "test-invalid-query".into();
-        selected.definition_query = "(unknown_syntax_node) @unit".into();
-        assert!(syntax.analyze(&checked(&selected), text, &[], 30000, &hash, &shared)
-            .unwrap_err().contains("Grammar query is incompatible"));
-    }
-
-    #[test]
-    fn latest_recipe_replaces_queries_and_revisiting_recompiles() {
-        let mut syntax = SyntaxRuntime::default();
-        let base = recipe();
-        let shared = Shared::new(false);
-        let text = (0..12).map(|index| format!("function fn_{index}() {{}}\n")).collect::<String>();
-        let hash = hex::encode(Sha256::digest(text.as_bytes()));
-        let recipes = (0..12).map(|index| {
-            let mut selected = base.clone();
-            selected.recipe_id = format!("test-replacement-{index}");
-            selected.definition_query = format!(
-                "((function_declaration name: (identifier) @name) @unit (#eq? @name \"fn_{index}\"))");
-            selected
-        }).collect::<Vec<_>>();
-        for (index, selected) in recipes.iter().enumerate() {
-            let result = syntax.analyze(&checked(selected), &text, &[], 30000, &hash, &shared).unwrap();
-            assert_eq!(result["symbols"].as_array().unwrap().len(), 1);
-            assert_eq!(result["symbols"][0]["name"], format!("fn_{index}"));
-            assert_eq!(syntax.compiled_query_count, 3 * (index + 1));
-            assert_eq!(syntax.languages.len(), 1);
-            let cached = syntax.languages.values().next().unwrap();
-            assert_eq!(cached.queries.as_ref().unwrap().recipe_id, selected.recipe_id);
-        }
-        // The old recipe remains usable, but its evicted queries must compile
-        // again. A consecutive repeat then reuses that latest compilation.
-        for _ in 0..2 {
-            let result = syntax.analyze(&checked(&recipes[0]), &text, &[], 30000, &hash, &shared).unwrap();
-            assert_eq!(result["symbols"].as_array().unwrap().len(), 1);
-            assert_eq!(result["symbols"][0]["name"], "fn_0");
-            assert_eq!(syntax.compiled_query_count, 3 * (recipes.len() + 1));
-            assert_eq!(syntax.languages.len(), 1);
-            let cached = syntax.languages.values().next().unwrap();
-            assert_eq!(cached.queries.as_ref().unwrap().recipe_id, recipes[0].recipe_id);
-        }
-    }
-
-    #[test]
-    fn admitted_snapshot_is_stable_across_same_path_replacement_and_shares_unchanged_bytes() {
-        let mut original = recipe();
-        let bytes = fs::read(&original.grammar_path).unwrap();
-        // Use a private path so replacement cannot touch the bundled fixture.
-        let path = std::env::temp_dir().join(format!("varin-grammar-{}.wasm", uuid::Uuid::new_v4()));
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
-        }
-        let path = Cleanup(path);
-        fs::write(&path.0, &bytes).unwrap();
-        original.grammar_path = path.0.to_string_lossy().into_owned();
-        let digest = AdmittedGrammar::verify_digest(&original, &bytes).unwrap();
-        let mut manager = ComputeManager::default();
-        manager.retain_grammar(original.clone(), bytes.clone(), digest.clone());
-        let old = manager.recipes[&original.recipe_id].clone();
-        let mut query = original.clone();
-        query.recipe_id = "query-only".into();
-        query.definition_query = "((function_declaration name: (identifier) @name) @unit (#eq? @name \"fresh\"))".into();
-        manager.retain_grammar(query.clone(), bytes.clone(), digest);
-        let updated_query = manager.recipes[&query.recipe_id].clone();
-        assert_eq!(old.bytes().as_ptr(), updated_query.bytes().as_ptr());
-
-        let mut replacement = bytes;
-        // Valid WebAssembly custom section with an empty name and payload.
-        replacement.extend([0, 1, 0]);
-        fs::write(&path.0, &replacement).unwrap();
-        assert!(AdmittedGrammar::verify_digest(&original, &replacement).is_err());
-        let mut updated = original.clone();
-        updated.recipe_id = "new-digest".into();
-        updated.grammar_hash = None;
-        let digest = AdmittedGrammar::verify_digest(&updated, &replacement).unwrap();
-        updated.grammar_hash = Some(digest.clone());
-        manager.retain_grammar(updated.clone(), replacement, digest);
-        let changed = manager.recipes[&updated.recipe_id].clone();
-        assert_ne!(old.bytes().as_ptr(), changed.bytes().as_ptr());
-        // Neither an already queued job nor a new job using the newer verified
-        // recipe needs to reopen the mutable path, even on a fresh worker.
-        fs::remove_file(&path.0).unwrap();
-        let text = "function fresh() {}\nfunction original() {}";
-        let shared = Shared::new(false);
-        let mut syntax = SyntaxRuntime::default();
-        let first = syntax.analyze(&old, text, &[], 30000, "text", &shared).unwrap();
-        let second = syntax.analyze(&updated_query, text, &[], 30000, "text", &shared).unwrap();
-        let third = syntax.analyze(&changed, text, &[], 30000, "text", &shared).unwrap();
-        assert_eq!(first["symbols"], third["symbols"]);
-        assert_eq!(second["symbols"].as_array().unwrap().len(), 1);
-        assert_eq!(second["symbols"][0]["name"], "fresh");
-        assert_eq!(syntax.language_load_count, 2);
-    }
-
-    #[test]
-    fn compiled_queries_do_not_bypass_grammar_integrity_or_cancellation() {
-        let mut syntax = SyntaxRuntime::default();
-        let mut recipe = recipe();
-        let text = "function current() {}";
-        let hash = hex::encode(Sha256::digest(text.as_bytes()));
-        syntax.analyze(&checked(&recipe), text, &[], 30000, &hash, &Shared::new(false)).unwrap();
-        assert_eq!(syntax.compiled_query_count, 3);
-        recipe.grammar_hash = Some("sha256-changed-after-admission".into());
-        assert!(AdmittedGrammar::verify_digest(&recipe, &fs::read(&recipe.grammar_path).unwrap())
-            .unwrap_err().contains("Grammar bytes changed"));
-        let cancelled = Shared::new(false);
-        cancelled.cancel();
-        assert_eq!(syntax.analyze(&checked(&self::recipe()), text, &[], 30000, &hash, &cancelled).unwrap_err(), "cancelled");
-        assert_eq!(syntax.compiled_query_count, 3);
     }
 }

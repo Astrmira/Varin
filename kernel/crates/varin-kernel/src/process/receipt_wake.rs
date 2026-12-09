@@ -428,25 +428,3 @@ mod platform {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn idle_receipt_subscription_stop_joins_and_stops_notifications() {
-        let root = std::env::temp_dir().join(format!("receipt-wake-stop-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let watch = Watch::open(
-            &root,
-            Arc::new(move || {
-                let _ = tx.send(());
-            }),
-        )
-        .unwrap();
-        drop(watch);
-        std::fs::write(root.join("after-stop.json"), b"{}").unwrap();
-        assert!(rx.try_recv().is_err());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}

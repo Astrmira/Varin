@@ -51,8 +51,6 @@ const productPublicAssets = (): Plugin => {
 };
 const pwaDevEnabled = process.env.VARIN_DISABLE_PWA_DEV !== '1';
 const lowMemoryBuild = process.env.VARIN_LOW_MEMORY_BUILD === '1';
-const monacoSmokeEnabled = process.env.VARIN_MONACO_SMOKE === '1';
-const monacoBundleAuditEnabled = process.env.VARIN_MONACO_BUNDLE_AUDIT === '1';
 const reactScanToggle = (process.env.VITE_ENABLE_REACT_SCAN ?? '').toLowerCase();
 const enableReactScan = reactScanToggle === '1' || reactScanToggle === 'true' || reactScanToggle === 'on' || reactScanToggle === 'yes';
 const themeDirectory = path.resolve(__dirname, '../ui/src/lib/theme/themes');
@@ -190,7 +188,6 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, 'dist'),
     emptyOutDir: true,
-    sourcemap: monacoBundleAuditEnabled,
     chunkSizeWarningLimit: 500,
     rolldownOptions: {
       input: {
@@ -198,7 +195,6 @@ export default defineConfig({
         mobile: path.resolve(__dirname, 'mobile.html'),
         miniChat: path.resolve(__dirname, 'mini-chat.html'),
         companion: path.resolve(__dirname, 'companion.html'),
-        ...(monacoSmokeEnabled ? { monacoSmoke: path.resolve(__dirname, 'monaco-smoke.html') } : {}),
       },
       external: ['node:child_process', 'node:fs', 'node:path', 'node:url'],
       output: {

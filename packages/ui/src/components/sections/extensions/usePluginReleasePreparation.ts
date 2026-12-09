@@ -21,7 +21,6 @@ export function usePluginReleasePreparation(api: PluginCenterAPI | undefined, ho
     return () => {
       mounted.current = false;
       // This counter deliberately invalidates the latest request, not the request at effect setup.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
       sequence.current++;
       if (!installing.current) discard(retained.current);
       retained.current = null;

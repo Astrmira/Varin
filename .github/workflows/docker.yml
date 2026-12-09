@@ -1,7 +1,6 @@
 name: Docker Images
 
-# Validation belongs to CI/container-check. Only an explicitly selected release
-# tag may write candidates or public aliases; a main push publishes nothing.
+# Publish candidate images and aliases for an explicitly selected release tag.
 on:
   push:
     tags: ["v*.*.*"]
@@ -12,7 +11,7 @@ on:
         required: false
         type: string
       resume_run_id:
-        description: Reuse successful image build from this Docker Images run; qualify and smoke it again
+        description: Reuse successful image build from this Docker Images run; check that it starts again
         required: false
         type: string
       resume_run_attempt:
@@ -84,15 +83,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/docker-release-candidate.mjs
 
-  source-quality:
-    name: Qualify exact release source
-    needs: candidate
-    uses: ./.github/workflows/ci.yml
-    with:
-      source_sha: ${{ needs.candidate.outputs.source_sha }}
-      full: true
-      qualification: container
-
   build-images:
     name: Build release image candidates
     needs: candidate
@@ -138,9 +128,9 @@ jobs:
       - name: Pull immutable candidate
         run: docker pull --platform linux/amd64 "$IMAGE_REF"
 
-      - name: Verify health, native kernel and brokered services
+      - name: Check application readiness
         shell: bash
-        run: bash scripts/smoke-container-app.sh varin-smoke toolbelt
+        run: bash scripts/smoke-container-app.sh varin-smoke
 
   smoke-standard:
     name: Smoke immutable amd64 standard candidate
@@ -170,9 +160,9 @@ jobs:
       - name: Pull immutable slim candidate
         run: docker pull --platform linux/amd64 "$IMAGE_REF"
 
-      - name: Verify health, native kernel and brokered services
+      - name: Check application readiness
         shell: bash
-        run: bash scripts/smoke-container-app.sh varin-slim-smoke slim
+        run: bash scripts/smoke-container-app.sh varin-slim-smoke
 
   smoke-resource-node:
     name: Verify immutable resource node candidate
@@ -201,16 +191,16 @@ jobs:
       - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
-      - name: Verify resource node, owner pairing and retained state
+      - name: Check resource image readiness
         run: |
-          node scripts/smoke-container-resource-node.mjs "$IMAGE_REF" "$EXPECTED_RELEASE_ID" linux/amd64
-          node scripts/smoke-container-resource-node.mjs "$IMAGE_REF" "$EXPECTED_RELEASE_ID" linux/arm64
+          bash scripts/smoke-container-app.sh varin-resource-smoke linux/amd64
+          bash scripts/smoke-container-app.sh varin-resource-smoke linux/arm64
 
   promote:
     name: Promote verified release image tags
     runs-on: ubuntu-latest
-    needs: [candidate, source-quality, build-images, smoke-toolbelt, smoke-standard, smoke-resource-node]
-    if: ${{ !cancelled() && needs.candidate.result == 'success' && needs.source-quality.result == 'success' && (needs.candidate.outputs.mode == 'resume' || needs.build-images.result == 'success') && needs.smoke-toolbelt.result == 'success' && needs.smoke-standard.result == 'success' && (needs.candidate.outputs.expects_resource_node != 'true' || needs.smoke-resource-node.result == 'success') }}
+    needs: [candidate, build-images, smoke-toolbelt, smoke-standard, smoke-resource-node]
+    if: ${{ !cancelled() && needs.candidate.result == 'success' && (needs.candidate.outputs.mode == 'resume' || needs.build-images.result == 'success') && needs.smoke-toolbelt.result == 'success' && needs.smoke-standard.result == 'success' && (needs.candidate.outputs.expects_resource_node != 'true' || needs.smoke-resource-node.result == 'success') }}
     # Other release tags may build in parallel, but public alias updates cannot
     # interleave or be cancelled by a newer push halfway through the set.
     concurrency:

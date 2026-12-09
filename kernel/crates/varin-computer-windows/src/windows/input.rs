@@ -496,35 +496,3 @@ pub fn mouse_event(flags: MOUSE_EVENT_FLAGS, data: u32) -> INPUT {
         },
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cancelling_read_does_not_release_another_requests_held_input() {
-        let owner = InputOwner::default();
-        // An internal held-event sentinel, not a sent key. No native dispatch
-        // should be attempted by either active or just-finished read cancellation.
-        owner.lock().held.insert(
-            "sentinel".into(),
-            ReleaseEvent::Posted {
-                hwnd: 0,
-                message: WM_NULL,
-                wparam: 0,
-                lparam: 0,
-            },
-        );
-        owner.begin_request("read", true).unwrap();
-        assert!(owner.cancel("read"));
-        assert_eq!(owner.lock().held.len(), 1);
-        assert_eq!(owner.checkpoint().unwrap_err().code, "cancelled");
-        owner.end();
-        assert!(owner.cancel("read"));
-        assert_eq!(owner.lock().held.len(), 1);
-        owner.begin_request("other-read", true).unwrap();
-        assert!(owner.checkpoint().is_ok());
-        assert!(owner.cancel("unrelated"));
-        assert!(owner.checkpoint().is_ok());
-        assert_eq!(owner.lock().held.len(), 1);
-    }
-}

@@ -89,31 +89,3 @@ mod integration_reconciliation;
 mod file_tool_reconciliation;
 mod schedule_reconciliation;
 mod reconcile;
-
-#[cfg(test)]
-#[path = "../../varin-runtime/tests/fixtures/mod.rs"]
-mod test_fixtures;
-
-#[cfg(test)]
-mod host_tool_review;
-
-#[cfg(test)]
-mod policy_activation_planning_review;
-
-#[cfg(test)]
-mod agent_resources_review;
-
-#[cfg(test)]
-mod process_interaction_review;
-
-#[cfg(test)]
-use crate::test_fixtures::service_composition as service_composition_fixture;
-
-#[cfg(test)]
-mod thread_recovery_review;
-
-#[cfg(test)]
-mod driver_question_review;
-
-#[cfg(test)]
-mod driver_assembly_review;

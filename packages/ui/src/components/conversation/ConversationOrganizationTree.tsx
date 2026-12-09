@@ -116,7 +116,6 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
     if (!selectedEntry) return;
     setPreference({ expanded: Object.fromEntries(selectedEntry.path.map(id => [organizationObjectKey({ kind: 'container', id }), true])) });
   // The selected path changes independently of directory refreshes and manual folding.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealKey]);
   React.useEffect(() => { setSelection(new Set()); setUndo(null); setMovingBusy(false); setEditor(null); setMove(null); setRename(null); setProjectCreate(null); setMoving(''); setConfirmation(null); selectionTargets.current.clear(); }, [state.host, botId, apis.conversationOrganization]);
   React.useEffect(() => { if (!selectionMode) setSelection(new Set()); }, [selectionMode]);
@@ -158,7 +157,6 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
     const knownKeys = [...snapshot.containers.map(c => organizationObjectKey({ kind: 'container', id: c.id })), ...snapshot.conversations.map(e => organizationObjectKey(e.conversation))];
     setPreference({ expanded: Object.fromEntries(knownKeys.map(key => [key, expansion.expanded])) });
   // Only an explicit expand/collapse command changes the loaded nodes' choices.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expansion?.revision, snapshot]);
   const nodes = new Map<string, OrganizationNode>();
   const walk = (items: OrganizationNode[]) => { for (const node of items) { nodes.set(node.key, node); walk(node.children); } }; walk(roots);
@@ -333,7 +331,6 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
     const toastId = toast.success(t('organization.moved'), { action: { label: t('organization.undoMove'), onClick: () => act(undoMove) } });
     return () => { toast.dismiss(toastId); };
   // A receipt creates one notification; directory refreshes do not replace its action.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [undo]);
   const searching = Boolean(query.trim());
   const showRowPath = recent || flat || searching;

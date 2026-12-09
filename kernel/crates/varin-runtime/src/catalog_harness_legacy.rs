@@ -126,7 +126,7 @@ pub(in crate::catalog) fn check_input_format(db: &Connection) -> Result<()> {
 #[cfg(test)]
 pub(in crate::catalog) fn restore_legacy_layout(db: &Connection) {
     restore_tables(db);
-    db.execute_batch(include_str!("../tests/fixtures/catalog-pre-external-inputs.sql")).unwrap();
+    db.execute_batch(include_str!("catalog_upgrade_fixtures/catalog-pre-external-inputs.sql")).unwrap();
 }
 
 

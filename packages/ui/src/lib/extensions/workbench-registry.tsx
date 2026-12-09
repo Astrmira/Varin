@@ -1,4 +1,3 @@
-/* eslint-disable react-refresh/only-export-components */
 import { assertExtensionCodeReview, captureExtensionCodeReview, type ExtensionCodeReview } from './code-trust';
 import { getRuntimeEndpointGeneration } from '@varin/application-client';
 import React from 'react';
@@ -320,7 +319,6 @@ const WorkbenchMountHost = <TProps extends object>({
       })();
     };
   // Registry generations are committed by the connected consumer; prop changes remount this host point.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contribution.descriptor.id, contribution.descriptor.kind === 'shell' ? contributionKey : null, props]);
 
   if (failed && failure) {
@@ -471,7 +469,6 @@ const useVisibleContributionActivation = (contributions: readonly SurfaceContrib
       console.error('[Varin Extensions] Visible Surface contribution activation failed:', error);
     });
   // The owner-generation key changes exactly when a newly visible implementation needs evaluation.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activationKey]);
 };
 

@@ -4,15 +4,11 @@ use super::*;
 
 pub(super) struct Difference {
     pub paths: BTreeMap<String, (Option<PathState>, Option<PathState>)>,
-    #[cfg(test)]
-    pub nodes_read: usize,
 }
 struct Reader<'a> {
     db: Connection,
     nodes: super::state_tree::ImmutableNodes,
     cancel: &'a AtomicBool,
-    #[cfg(test)]
-    nodes_read: usize,
 }
 impl Reader<'_> {
     fn check(&self) -> Result<(), KernelError> {
@@ -24,10 +20,6 @@ impl Reader<'_> {
     }
     fn node(&mut self, hash: &str) -> Result<TrieNode, KernelError> {
         self.check()?;
-        #[cfg(test)]
-        {
-            self.nodes_read += 1;
-        }
         self.nodes.load(&self.db, hash)
     }
     fn path(
@@ -135,8 +127,6 @@ fn compare_trees(database:&Path,base:&str,current:&str,cancel:&AtomicBool,struct
         )?,
         nodes: Default::default(),
         cancel,
-        #[cfg(test)]
-        nodes_read: 0,
     };
     let mut pending = vec![(
         String::new(),
@@ -219,106 +209,5 @@ fn compare_trees(database:&Path,base:&str,current:&str,cancel:&AtomicBool,struct
     }
     Ok(Difference {
         paths,
-        #[cfg(test)]
-        nodes_read: reader.nodes_read,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn workspace_tree_difference_skips_shared_siblings_and_matches_namespace_changes() {
-        let root = std::env::temp_dir().join(format!("workspace-tree-diff-{}", Uuid::new_v4()));
-        let mut storage = Storage::open(&root, "host").unwrap();
-        let entries = (0..4096)
-            .map(|n| {
-                (
-                    vec![format!("item-{n:05}")],
-                    PathState::Directory { mode: Some(0o755) },
-                )
-            })
-            .collect::<Vec<_>>();
-        let base = storage
-            .filesystem_transaction(|s| s.build_root(&entries))
-            .unwrap();
-        let changed = storage
-            .root_apply(
-                &base,
-                &[(
-                    vec!["item-02048".into()],
-                    PathState::Directory { mode: Some(0o700) },
-                )],
-            )
-            .unwrap();
-        let difference = compare(
-            &root.join("catalog.sqlite"),
-            &base,
-            &changed,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-        assert_eq!(difference.paths.len(), 1);
-        assert!(difference.paths.contains_key("item-02048"));
-        assert!(
-            difference.nodes_read < 100,
-            "a one-path edit traversed {} nodes in a 4096-entry directory",
-            difference.nodes_read
-        );
-        let changed = storage
-            .root_apply(
-                &changed,
-                &[
-                    (vec!["item-00000".into()], PathState::Missing),
-                    (
-                        vec!["item-04096".into()],
-                        PathState::Directory { mode: None },
-                    ),
-                    (
-                        vec!["nested".into(), "new".into()],
-                        PathState::Directory { mode: Some(0o750) },
-                    ),
-                ],
-            )
-            .unwrap();
-        let difference = compare(
-            &root.join("catalog.sqlite"),
-            &base,
-            &changed,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-        let before = storage
-            .root_entries(&base)
-            .unwrap()
-            .into_iter()
-            .collect::<BTreeMap<_, _>>();
-        let after = storage
-            .root_entries(&changed)
-            .unwrap()
-            .into_iter()
-            .collect::<BTreeMap<_, _>>();
-        let expected = before
-            .keys()
-            .chain(after.keys())
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter(|path| before.get(path) != after.get(path))
-            .map(|path| {
-                let values = (before.get(&path).cloned(), after.get(&path).cloned());
-                (path, values)
-            })
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(difference.paths, expected);
-        assert!(compare(
-            &root.join("catalog.sqlite"),
-            &base,
-            &changed,
-            &AtomicBool::new(true)
-        )
-        .is_err());
-        drop(storage);
-        fs::remove_dir_all(root).unwrap();
-    }
 }

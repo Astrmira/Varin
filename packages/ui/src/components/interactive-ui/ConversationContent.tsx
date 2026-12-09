@@ -20,7 +20,6 @@ export function ConversationContent({ content, messageId, variant = 'assistant',
   // Provider part identity survives the transient-to-history handoff. Its parser
   // and complete definitions must survive too, especially while a field is focused.
   const parserIdentity = source?.contentIdentity ?? `${source?.entryId ?? messageId}:${source?.contentIndex ?? 0}`;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   const parser = React.useMemo(() => createConversationContentParser(), [parserIdentity]);
   const parts = React.useMemo(() => parser(content, { role: !preview && source?.role === 'assistant' && variant === 'assistant' ? 'assistant' : 'text', streaming: isStreaming }), [parser, content, variant, isStreaming, source?.role, preview]);
   return <>{parts.map(part => {

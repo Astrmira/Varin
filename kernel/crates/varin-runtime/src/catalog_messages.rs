@@ -9,6 +9,10 @@ use crate::execution::{
 };
 use serde::Deserialize;
 
+#[cfg(test)]
+#[path = "catalog_message_delivery_test.rs"]
+mod delivery_test;
+
 pub const SEND_TOOL: &str = "send";
 #[path = "catalog_reply_wait.rs"]
 pub mod reply_wait;

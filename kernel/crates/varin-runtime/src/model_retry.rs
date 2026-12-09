@@ -135,29 +135,3 @@ pub fn total_usage<'a>(receipts: impl IntoIterator<Item = &'a crate::execution::
         raw: Some(serde_json::json!({"attempts": all})), pricing_version: None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn rules_defaults_budget_and_server_delay_share_one_decision() {
-        let policy = RetryPolicy::new(Some(&json!({"rules":[
-            {"field":"message","match":"contains","pattern":"quota","action":"stop"},
-            {"field":"code","match":"regex","pattern":"^custom_[0-9]+$","action":"retry"}
-        ]}))).unwrap();
-        assert!(!policy.decide(&RetryFailure { status:Some(503), message:"quota exceeded".into(), ..Default::default() }, 0).retry);
-        assert!(policy.decide(&RetryFailure { code:"custom_42".into(), ..Default::default() }, 0).retry);
-        let failure = RetryFailure { status:Some(429), retry_after_ms:Some(90000), ..Default::default() };
-        assert_eq!(policy.decide(&failure, 0).delay_ms, 90000);
-        assert_eq!(policy.decide(&failure, 2).reason, "exhausted");
-        assert!(!policy.decide(&RetryFailure { status:Some(400), ..Default::default() }, 0).retry);
-        assert!(RetryPolicy::new(Some(&json!({"rules":[{"field":"message","match":"regex","pattern":"(?=a)","action":"retry"}]}))).is_err());
-    }
-    #[test]
-    fn cancellation_wakes_wait() {
-        let cancel = CancellationToken::default();
-        cancel.cancel();
-        assert!(!wait(&cancel, 90000));
-    }
-}

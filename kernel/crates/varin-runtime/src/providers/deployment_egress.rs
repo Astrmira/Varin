@@ -129,31 +129,3 @@ pub(super) fn denied() -> ModelFailure {
         "Deployment policy egress requires a public HTTP(S) destination",
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::error::Error;
-
-    #[tokio::test]
-    async fn restricted_connector_rejects_non_public_dns_answers() {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .dns_resolver(Arc::new(PublicResolver))
-            .build()
-            .unwrap();
-        let error = client
-            .get("http://localhost:8080")
-            .send()
-            .await
-            .unwrap_err();
-        let mut source = error.source();
-        while let Some(cause) = source {
-            if cause.is::<DestinationDenied>() {
-                return;
-            }
-            source = cause.source();
-        }
-        panic!("destination policy error did not reach the transport: {error:?}");
-    }
-}

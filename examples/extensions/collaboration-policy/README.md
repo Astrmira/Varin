@@ -78,12 +78,3 @@ In-flight work retains the selected policy artifact/configuration; this example 
 hot migration of incompatible private state. The runtime also supports frozen configured presets and independent child processes; this deliberately
 read-only example does not exercise them. Unsupported configured tool names remain explicit unavailable
 choices rather than being silently removed.
-
-## Verification boundary
-
-`policy-child.test.ts` exercises this actual bundled package through installation, routing, SDK and
-broker, including a retained checkpoint after the broker is reopened. Those portable contract tests
-supply events explicitly; they do not prove native Wait parking, source pinning or child execution.
-The policy cases in `child-dispatch-review.native.test.ts` exercise those behaviors using the real
-Host, kernel, Documents/WorkingState and loopback provider. Native business-path results must be
-reported separately when that environment can start its required transport.

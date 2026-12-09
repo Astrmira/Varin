@@ -874,7 +874,6 @@ const useMorphdomMarkdown = ({
   const { labels: imageLabels, refresh: refreshImages } = images;
   onContentChangeRef.current = onContentChange;
   // Message identity owns this mutable cache, even when two messages share a prefix.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   const blockStream = React.useMemo(() => new MarkdownBlockStream(), [cacheKey]);
 
   const mermaidViewerRef = React.useRef<ReturnType<typeof createMermaidViewerRegistry> | null>(null);

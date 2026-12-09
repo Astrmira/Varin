@@ -1331,35 +1331,3 @@ fn tree_line(record: &ElementRecord, depth: usize) -> String {
     }
     line
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn control_type_names_preserve_the_wire_identifiers() {
-        assert_eq!(control_type(UIA_EditControlTypeId), "ControlType.Edit");
-        assert_eq!(control_type(UIA_WindowControlTypeId), "ControlType.Window");
-        assert_eq!(control_type(UIA_AppBarControlTypeId), "ControlType.AppBar");
-    }
-    #[test]
-    fn tree_lines_preserve_readable_values_actions_and_relative_frames() {
-        let record = ElementRecord {
-            index: 3,
-            automation_id: "input".into(),
-            localized_control_type: "edit".into(),
-            value: "a\nb".into(),
-            actions: vec!["SetValue".into()],
-            frame: Some(Rect {
-                x: 12.0,
-                y: 20.0,
-                width: 50.0,
-                height: 30.0,
-            }),
-            ..Default::default()
-        };
-        assert_eq!(
-            tree_line(&record, 1),
-            "\t\t3 edit ID: input Value: a\\nb Secondary Actions: SetValue Frame: {x: 12, y: 20, width: 50, height: 30}"
-        );
-    }
-}

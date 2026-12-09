@@ -68,7 +68,6 @@ function BotFigureForHost(props: BotFigureProps) {
     void loaded.promise.then(() => { if (active) { setPrepared({ appearance: latestAppearance.current ?? appearance, asset: resource.asset }); onReady?.(true); } }).catch(error => { if (active) onError?.(String(error)); });
     return () => { active = false; loaded.release(); };
   // The serialized value represents this small immutable profile setting.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, assetId, resource.asset, resource.error, onReady, onError]);
   const shown = appearance?.kind === 'custom'
     ? prepared?.asset?.id === assetId ? { ...prepared, appearance } : prepared

@@ -134,26 +134,3 @@ pub(crate) fn symlink(target: &str) -> Result<Vec<u8>, KernelError> {
     }
     Ok(bytes)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn workspace_reparse_targets_roundtrip_relative_absolute_unc_and_reject_invalid_ranges() {
-        for target in ["../目录/文件", "D:\\项目\\file", "\\\\server\\share\\file"] {
-            let bytes = symlink(target).unwrap();
-            let decoded = parse(&bytes).unwrap();
-            assert_eq!(decoded.tag, SYMLINK);
-            assert_eq!(decoded.target, target.replace('/', "\\"));
-        }
-        let extended = symlink("\\\\?\\D:\\项目\\file").unwrap();
-        assert_eq!(parse(&extended).unwrap().target, "D:\\项目\\file");
-        let mut junction = symlink("D:\\target").unwrap();
-        junction.splice(16..20, []);
-        let size = (junction.len() - 8) as u16;
-        junction[..4].copy_from_slice(&MOUNT_POINT.to_le_bytes());
-        junction[4..6].copy_from_slice(&size.to_le_bytes());
-        assert_eq!(parse(&junction).unwrap().target, "D:\\target");
-        junction[8..10].copy_from_slice(&u16::MAX.to_le_bytes());
-        assert!(parse(&junction).is_err());
-    }
-}

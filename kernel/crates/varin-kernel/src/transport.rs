@@ -332,8 +332,6 @@ struct Shared {
 }
 enum BodyQueue {
     Workers(crate::blocking_pool::BlockingPool),
-    #[cfg(test)]
-    Capture(mpsc::Sender<BodyJob>),
 }
 
 impl Shared {
@@ -348,8 +346,6 @@ impl Shared {
                 });
                 Ok(())
             }
-            #[cfg(test)]
-            BodyQueue::Capture(sender) => sender.send(job).map_err(|_| io::ErrorKind::BrokenPipe.into()),
         }
     }
     fn fail(&self, failure: Option<(&'static str, io::Error)>) {
@@ -506,17 +502,6 @@ impl Shared {
 #[derive(Clone)]
 pub(crate) struct Sender {
     shared: Option<Arc<Shared>>,
-    #[cfg(test)]
-    fixture: Option<mpsc::SyncSender<Value>>,
-}
-#[cfg(test)]
-impl From<mpsc::SyncSender<Value>> for Sender {
-    fn from(sender: mpsc::SyncSender<Value>) -> Self {
-        Self {
-            shared: None,
-            fixture: Some(sender),
-        }
-    }
 }
 impl Sender {
     fn lane(&self, value: &Value) -> Lane {
@@ -539,10 +524,6 @@ impl Sender {
         }
     }
     pub(crate) fn send(&self, value: Value) -> Result<(), mpsc::SendError<Value>> {
-        #[cfg(test)]
-        if let Some(fixture) = &self.fixture {
-            return fixture.send(value);
-        }
         let shared = self.shared.as_ref().expect("live transport sender");
         if shared.stopped.load(Ordering::Acquire) {
             return Err(mpsc::SendError(value));
@@ -553,13 +534,6 @@ impl Sender {
         self.send_data(value, None).map(|_| ())
     }
     pub(crate) fn send_binary(&self, value: Value, bytes: Vec<u8>) -> Result<(), mpsc::SendError<Value>> {
-        #[cfg(test)]
-        if let Some(fixture) = &self.fixture {
-            use base64::Engine;
-            let mut json = value;
-            json["result"]["bytesBase64"] = base64::engine::general_purpose::STANDARD.encode(bytes).into();
-            return fixture.send(json);
-        }
         let lane = self.lane(&value);
         debug_assert_eq!(lane, Lane::Data);
         self.send_data(value, Some(bytes)).map(|_| ())
@@ -638,10 +612,6 @@ impl Sender {
     /// The one data writer preserves FIFO and alternates inline frames with stream chunks.
     /// An exceptional large batch retains stream completion ordering before the next delta.
     pub(crate) fn send_progress(&self, value: Value) -> Result<(), mpsc::SendError<Value>> {
-        #[cfg(test)]
-        if let Some(fixture) = &self.fixture {
-            return fixture.send(value);
-        }
         let shared = self.shared.as_ref().unwrap();
         let Some(id) = self.send_data(value, None)? else {
             return Ok(());
@@ -656,10 +626,6 @@ impl Sender {
         Ok(())
     }
     pub(crate) fn send_control(&self, value: Value) -> Result<(), mpsc::SendError<Value>> {
-        #[cfg(test)]
-        if let Some(fixture) = &self.fixture {
-            return fixture.send(value);
-        }
         let shared = self.shared.as_ref().unwrap();
         if value["kind"] == "response" {
             if let Some(id) = value["id"].as_str() {
@@ -815,8 +781,6 @@ impl Transport {
         Ok(Self {
             sender: Sender {
                 shared: Some(shared),
-                #[cfg(test)]
-                fixture: None,
             },
             incoming: input_rx,
             epoch,
@@ -1259,7 +1223,3 @@ fn write_data(mut output: impl io::Write, shared: &Arc<Shared>) -> io::Result<()
         crate::protocol::write_encoded_frame(&mut output, &chunk)?;
     }
 }
-
-#[cfg(test)]
-#[path = "transport_tests.rs"]
-mod tests;

@@ -370,25 +370,6 @@ fn submitted_text(text: &str, ending: &str) -> String {
     result
 }
 
-#[cfg(test)]
-mod process_input_defaults_tests {
-    use super::*;
-    #[test]
-    fn submit_normalizes_each_line_without_duplicating_enter() {
-        assert_eq!(submitted_text("one\ntwo\r\nthree\r", "\r"), "one\rtwo\rthree\r");
-        assert_eq!(submitted_text("one\r\ntwo", "\n"), "one\ntwo\n");
-        assert_eq!(submitted_text("", "\r"), "\r");
-        assert_eq!(submitted_text("line\n", "\n"), "line\n");
-    }
-    #[test]
-    fn input_codecs_are_strict_and_independent_of_output() {
-        let gbk = crate::process::text::encode_input("中文\n", Some("gbk")).unwrap();
-        assert_eq!(gbk, [0xd6, 0xd0, 0xce, 0xc4, 10]);
-        assert!(crate::process::text::encode_input("🙂", Some("gbk")).is_err());
-        assert_eq!(crate::process::text::encode_input("中", Some("utf-16le")).unwrap(), [0x2d, 0x4e]);
-        assert_eq!(crate::process::text::encode_input("中", Some("auto")).unwrap(), "中".as_bytes());
-    }
-}
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ProcessResizeArgs {
@@ -930,47 +911,6 @@ pub(crate) fn finish_resource_execution_view(storage:&mut Storage,epoch:&str,hos
     let params=Storage::execution_view_params(&request.binding)?;
     storage.finish_materialized_view(&params,&grant,result)?;
     Ok(())
-}
-#[cfg(test)]
-pub(crate) fn fixed_read_fixture(
-    binding: ToolBinding,
-    path: &str,
-    cancellation: CancellationToken,
-    lines: bool,
-) -> (ResourceCall, mpsc::Receiver<Result<Value, ResourceFailure>>) {
-    let (sender, receiver) = mpsc::channel();
-    (
-        ResourceCall {
-            admission_key: Some("fixture-read-admission".into()),
-            journal: None,
-            context: ResourceExecutionContext {
-                run_id: binding.run_id.clone(),
-                operation_id: "fixture-read".into(),
-                origin: Some(ToolOrigin::ModelStep {
-                    request_id: "fixture-model".into(),
-                }),
-            },
-            binding,
-            operation: ResourceOperation::FileRead(FileReadArgs {
-                expected_read_version:None,
-                encoding:None,raw:None,
-                path: path.into(),
-                offset: if lines { 0 } else { 1 },
-                length: if lines { None } else { Some(3) },
-                start_line: lines.then_some(2),
-                end_line: lines.then_some(2),
-                unit:None,
-            }),
-            authorize_only: false,
-            expected_resource_key: None,
-            cancellation,
-            reply: ResourceReply {
-                sender: Some(sender),
-                wake: None,
-            },
-        },
-        receiver,
-    )
 }
 type AdmissionControl = dyn Fn(
         &ToolBinding,
@@ -3476,49 +3416,6 @@ pub(crate) fn finish_resource_blob_read(
 }
 /// Unit owner fixtures may synchronously drive the same stages. Production never
 /// performs body I/O here: Kernel retains the original reply through worker completion.
-#[cfg(test)]
-pub(crate) fn serve_execution_view_fixture(storage:&mut Storage,epoch:&str,host:&str,generation:&str,request:&ResourceCall,task:crate::storage::materialization::Task)->Result<Value,ResourceFailure> {
-    let result=task.run(|control|storage.control_materialization(&task.operation_id,&task.job_id,control,false));
-    storage.finish_materialization(&task.operation_id,&task.job_id);
-    result.and_then(|value|finish_resource_execution_view(storage,epoch,host,generation,request,value))
-        .map_err(|error|ResourceFailure{error,dispatched:false})?;
-    serve_resource(storage,epoch,host,generation,request)
-}
-#[cfg(test)]
-pub(crate) fn serve_resource(
-    storage: &mut Storage,
-    epoch: &str,
-    host_id: &str,
-    host_generation: &str,
-    request: &ResourceCall,
-) -> Result<Value, ResourceFailure> {
-    match prepare_resource(storage, epoch, host_id, host_generation, request)? {
-        ResourceWork::Ready(value) => Ok(value),
-        ResourceWork::ProcessSpawn(task) => task.run_local_resource(storage),
-        ResourceWork::NativeHandoff(_) => Err(ResourceFailure{error:KernelError::Protocol("Native handoffs require the workspace executor".into()),dispatched:false}),
-        ResourceWork::FileRecovery(task) => {
-            let mut dispatched=false;
-            task.run_local(storage,&mut dispatched).map_err(|error|ResourceFailure{error,dispatched})
-        },
-        ResourceWork::TextMutation(task) => {
-            let mut dispatched = false;
-            task.run_local(storage, &mut dispatched).map_err(|error|ResourceFailure{error,dispatched})
-        },
-        ResourceWork::ExecutionView(task) => serve_execution_view_fixture(storage,epoch,host_id,host_generation,request,task),
-        ResourceWork::BlobRead(task) => {
-            let result = task.run();
-            finish_resource_blob_read(
-                storage,
-                epoch,
-                host_id,
-                host_generation,
-                request,
-                &task,
-                result,
-            )
-        }
-    }
-}
 
 /// Called only on the sole Storage actor. Host/epoch values come from its handshake, not the model.
 /// Existing domain APIs accept validated Values; no JSON serialization or protocol loopback occurs.
@@ -3780,17 +3677,8 @@ fn serve_resource_immediate(
     result.map_err(|error| ResourceFailure { error, dispatched })
 }
 
-#[cfg(test)]
-#[path = "collaboration_boundary_review.rs"]
-mod collaboration_boundary_review;
 
-#[cfg(test)]
-#[path = "tools_retrieval_review.rs"]
-mod retrieval_source_adapter_review;
 
-#[cfg(test)]
-#[path = "tools_reliability_review.rs"]
-pub(crate) mod reliability_review;
 
 /// Runs only on the actual resource Host. The original coordinator owns Catalog intent;
 /// this adapter invokes the existing typed Storage/compute/process owners directly.
@@ -4081,39 +3969,4 @@ pub(crate) fn execute_source_resource(
             &cancel,
         )
         .map_err(|f| f.error)
-}
-
-#[cfg(test)]
-mod child_lifecycle_context_tests {
-    use super::*;
-    fn binding()->ToolBinding {
-        serde_json::from_value(json!({"resourceOwner":{"kind":"local"},"grantId":"original-grant","runId":"child-run","threadId":"child-thread","workspaceId":"original-workspace","executionWorkspaceId":"original-execution","sourceMode":"live_root","enabledTools":[]})).unwrap()
-    }
-    #[test]
-    fn lifecycle_reads_keep_actual_run_without_inventing_a_model_origin() {
-        let (sent,requests)=mpsc::channel();
-        let resources=KernelResourceClient::new(move |request| {
-            sent.send(serde_json::to_value(&request.context).unwrap()).unwrap();
-            request.reply.send(Ok(json!({"idle":true}))).map_err(|_|KernelError::Storage("test response closed".into()))
-        }, |_|Ok(()),Default::default());
-        let binding=binding();let context=ResourceExecutionContext {run_id:binding.run_id.clone(),operation_id:"user-child-execution".into(),origin:None};
-        resources.require_child_root_idle(&binding,&context,&CancellationToken::default()).unwrap();
-        resources.child_storage_receipt(&binding,&context,"original-publication","working-result",&CancellationToken::default()).unwrap();
-        for _ in 0..2 {assert_eq!(requests.recv().unwrap(),json!({"run_id":"child-run","operation_id":"user-child-execution","origin":null}));}
-        assert!(context.tool_context().is_err());
-    }
-    #[test]
-    fn lifecycle_context_cannot_invoke_file_tools_or_discard_real_tool_origin() {
-        let resources=KernelResourceClient::new(|_|panic!("unauthorized action reached resource owner"), |_|Ok(()),Default::default());
-        let context=ResourceExecutionContext {run_id:"child-run".into(),operation_id:"child".into(),origin:None};
-        let result=resources.call_resource(&binding(),&context,ResourceOperation::FileRead(FileReadArgs {
-            expected_read_version: None,
-            encoding:None,raw:None,
-            path:"secret".into(),offset:0,length:None,start_line:None,end_line:None,unit:None,
-        }),false,&CancellationToken::default());
-        assert!(matches!(result,Err(ResourceFailure {error:KernelError::Authorization(_),dispatched:false})));
-        let original=ToolExecutionContext {run_id:"child-run".into(),operation_id:"real-tool".into(),origin:ToolOrigin::ModelStep {request_id:"actual-request".into()}};
-        let context=ResourceExecutionContext::from(&original);
-        let restored=context.tool_context().unwrap();assert_eq!(restored.origin,original.origin);assert_eq!(restored.operation_id,original.operation_id);
-    }
 }

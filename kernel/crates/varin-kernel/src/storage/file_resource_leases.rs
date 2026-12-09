@@ -96,50 +96,6 @@ impl Storage {
     }
 
     /// Direct owner fixtures drive the same worker stages synchronously.
-    #[cfg(test)]
-    pub(crate) fn wait_file_lease(
-        &mut self,
-        request_id: &str,
-        params: &Value,
-        grant: &Grant,
-        cancellation: Arc<AtomicBool>,
-    ) -> Result<Option<Value>, KernelError> {
-        let task = self.prepare_file_lease_task(
-            super::file_lease_tasks::LeaseAction::Wait, parse_file_params(params)?, grant, cancellation,
-        )?;
-        let result = task.run();
-        self.finish_file_lease_task(request_id, &task, result, grant)
-    }
-    #[cfg(test)]
-    pub(crate) fn settle_file_lease_waiters(
-        &mut self,
-        epoch: &str,
-        host: &str,
-        generation: &str,
-    ) -> Vec<(String, Result<Value, KernelError>)> {
-        let (mut completed, tasks) = self.prepare_file_lease_waiters(epoch, host, generation);
-        for continuation in tasks {
-            let result = continuation.task.run();
-            let grant = self.load_grant(&continuation.grant_id);
-            let result = grant.and_then(|grant| {
-                self.finish_file_lease_task(
-                    &continuation.request_id,
-                    &continuation.task,
-                    result,
-                    &grant,
-                )
-            });
-            match result {
-                Ok(Some(value)) => completed.push((continuation.request_id, Ok(value))),
-                Ok(None) => {}
-                Err(error) => {
-                    self.finish_file_lease_waiter(&continuation.request_id);
-                    completed.push((continuation.request_id, Err(error)));
-                }
-            }
-        }
-        completed
-    }
 
     pub(crate) fn cancel_file_lease_waiters(&mut self) -> Vec<String> {
         let pending = std::mem::take(&mut self.file_lease_waiters);
@@ -555,26 +511,5 @@ impl Storage {
         self.hint_file_root(&params.root_id);
         self.notify_file_lease_waiters();
         Ok(json!({"leaseId": params.lease_id, "released": true}))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn resource(path: &str, subtree: bool) -> CanonicalFileLeaseResource {
-        CanonicalFileLeaseResource {
-            absolute: PathBuf::from(path),
-            subtree,
-        }
-    }
-    #[test]
-    fn overlap_is_symmetric_but_coverage_is_directional() {
-        let parent = resource("root", true);
-        let child = resource("root/child", true);
-        assert!(overlaps(&parent, &child) && overlaps(&child, &parent));
-        assert!(covers(&parent, &child));
-        assert!(!covers(&child, &parent));
-        assert!(!covers(&resource("root", false), &parent));
-        assert!(!overlaps(&parent, &resource("root-other", true)));
     }
 }

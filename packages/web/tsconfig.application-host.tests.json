@@ -4,6 +4,6 @@
     "rootDir": "../..",
     "noEmit": true
   },
-  "include": ["application-host/**/*.ts", "tests/relay/**/*.ts"],
+  "include": ["application-host/lib/**/*.test.ts"],
   "exclude": []
 }

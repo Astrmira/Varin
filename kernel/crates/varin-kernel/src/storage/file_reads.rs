@@ -85,8 +85,6 @@ pub(crate) struct FileReadTask {
     identity_method: Option<&'static str>,
     expected_key: Option<String>,
     live_root: Option<varin_runtime::catalog::launches::LiveRoot>,
-    #[cfg(test)]
-    hold: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 pub(crate) struct PreparedFileRead {
     pub value: Value,
@@ -114,10 +112,6 @@ impl FileReadTask {
     pub(crate) fn with_observed_version(mut self, version: Option<String>) -> Self { self.expected_version = version; self }
     pub(crate) fn with_text_receipts(mut self, allowed: bool)->Self {self.use_text_receipts=allowed; self}
 
-    #[cfg(test)]
-    pub(crate) fn hold_at(&mut self, hold: Box<dyn FnOnce() + Send>) {
-        *self.hold.get_mut().unwrap() = Some(hold);
-    }
     pub(crate) fn identity_only(mut self) -> Self {
         self.identity_only = true;
         self
@@ -227,10 +221,6 @@ impl FileReadTask {
         Ok(canonical)
     }
     pub(crate) fn run(&self) -> Result<PreparedFileRead, KernelError> {
-        #[cfg(test)]
-        if let Some(hold) = self.hold.lock().unwrap().take() {
-            hold();
-        }
         self.check()?;
         if let Some(root) = &self.live_root {
             if root.host_id != self.grant.host_id
@@ -499,8 +489,6 @@ impl Storage {
             identity_method: None,
             expected_key: None,
             live_root: None,
-            #[cfg(test)]
-            hold: Default::default(),
         };
         task.check()?;
         Ok(task)

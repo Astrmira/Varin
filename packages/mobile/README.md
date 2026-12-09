@@ -156,4 +156,4 @@ bun run branding:generate
 ```
 
 The generated native assets are committed so Android/iOS builds do not depend on a release-time
-image tool. Run `bun run test:identity` after changing identifiers, targets, schemes, or branding.
+image tool.

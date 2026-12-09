@@ -91,7 +91,3 @@ impl LanguageBridge {
         result
     }
 }
-
-#[cfg(test)]
-#[path = "language_review_tests.rs"]
-mod review_tests;

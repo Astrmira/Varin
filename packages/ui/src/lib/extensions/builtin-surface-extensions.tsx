@@ -1,5 +1,4 @@
 import React from 'react';
-/* eslint-disable react-refresh/only-export-components */
 import {
   VARIN_BUILTIN_AGENTS_EXTENSION,
   VARIN_BUILTIN_EXTENSION_DEFINITIONS,

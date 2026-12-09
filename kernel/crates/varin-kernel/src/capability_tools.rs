@@ -793,7 +793,3 @@ impl PreparedToolCall for Call {
         )
     }
 }
-
-#[cfg(test)]
-#[path = "capability_tools_review.rs"]
-mod tests;

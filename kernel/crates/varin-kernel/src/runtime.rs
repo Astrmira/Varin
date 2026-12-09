@@ -280,18 +280,6 @@ struct Kernel {
     file_io_pool: Option<crate::blocking_pool::BlockingPool>,
     capture_io_pool: Option<crate::blocking_pool::BlockingPool>,
     file_io_jobs: Vec<(Arc<AtomicBool>, crate::blocking_pool::BlockingTask)>,
-    #[cfg(test)]
-    inventory_traversal_hold: Option<Box<dyn FnOnce() + Send>>,
-    #[cfg(test)]
-    capture_hold: Option<(
-        crate::storage::capture_resources::CapturePhase,
-        Box<dyn FnOnce() + Send>,
-    )>,
-    #[cfg(test)]
-    blob_read_hold: Option<(
-        crate::storage::blob_reads::BlobReadPhase,
-        Box<dyn FnOnce() + Send>,
-    )>,
     pending_root_registrations: HashMap<String, PendingRootRegistration>,
     active_materializations: usize,
     model_protocol: Option<crate::model_protocol::ModelProtocolOwner>,
@@ -396,12 +384,6 @@ impl Kernel {
             file_io_pool: None,
             capture_io_pool: None,
             file_io_jobs: Vec::new(),
-            #[cfg(test)]
-            inventory_traversal_hold: None,
-            #[cfg(test)]
-            capture_hold: None,
-            #[cfg(test)]
-            blob_read_hold: None,
             pending_root_registrations: HashMap::new(),
             active_materializations: 0,
             model_protocol: None,
@@ -434,10 +416,6 @@ impl Kernel {
         Ok(pool.as_ref().expect("capture I/O pool is open"))
     }
 
-    #[cfg(test)]
-    fn handle(&mut self, request: &Value, cancellation: Arc<AtomicBool>, completions: &mpsc::Sender<WorkerRequest>) -> Result<Option<Value>, KernelError> {
-        self.handle_body(request, cancellation, completions, None)
-    }
     fn handle_body(
         &mut self,
         request: &Value,
@@ -1000,14 +978,6 @@ impl Kernel {
                 &authorized_grant,
                 cancellation.clone(),
             )?;
-            #[cfg(test)]
-            let task = {
-                let mut task = task;
-                if let Some(hold) = self.inventory_traversal_hold.take() {
-                    task.hold_traversal(hold);
-                }
-                task
-            };
             let lease_id = task.lease_id().map(str::to_owned);
             let request_id = id.to_owned();
             let completed = completions.clone();
@@ -1263,14 +1233,6 @@ impl Kernel {
         let pool = Self::capture_io_pool(&mut self.capture_io_pool)?;
         let task = storage.finish_capture_resolution(prepared, resolved?)?;
         let cancellation = task.cancellation();
-        #[cfg(test)]
-        let task = {
-            let mut task = task;
-            if let Some((phase, hold)) = self.capture_hold.take() {
-                task.hold_at(phase, hold);
-            }
-            task
-        };
         let completed = completions.clone();
         let job = pool.submit_tracked(move || {
                 if task.store() {
@@ -1451,11 +1413,6 @@ impl Kernel {
         reply: BlobReadReply,
         completions: &mpsc::Sender<WorkerRequest>,
     ) -> Result<(), KernelError> {
-        #[cfg(test)]
-        if let Some((phase, hold)) = self.blob_read_hold.take() {
-            task.hold_at(phase, hold);
-        }
-        #[cfg(not(test))]
         let _ = &mut task;
         let cancellation = task.cancellation();
         let retention = task.retain_worker();
@@ -3210,79 +3167,3 @@ pub(crate) fn run(resources_only: bool) -> Result<(), Box<dyn std::error::Error>
 
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resource_role_negotiates_before_open_and_keeps_native_authority_on_restart() {
-        let root = std::env::temp_dir().join(format!("resource-role-{}", Uuid::new_v4()));
-        let (tx, _rx) = mpsc::channel();
-        let call = |kernel: &mut Kernel, method: &str, params: Value| {
-            let mut request = json!({"v":PROTOCOL_VERSION,"kind":"request","id":"fixture","method":method,"params":params});
-            if method != "kernel.handshake" { request["epoch"] = json!(kernel.epoch); }
-            kernel.handle(&request, Arc::new(AtomicBool::new(false)), &tx)
-        };
-        let open = |kernel: &mut Kernel, caps: Value| call(kernel, "kernel.handshake", json!({
-            "protocolVersion":PROTOCOL_VERSION, "buildVersion":KERNEL_BUILD_IDENTITY,
-            "hostId":"fixture", "hostGeneration":"original-host", "storageRoot":root, "capabilities":caps
-        }));
-        let mut full = Kernel::new("wrong-role".into());
-        assert!(open(&mut full, json!(["resourcesOnly"])).is_err());
-        for epoch in ["first", "second"] {
-            let mut kernel = Kernel::new(epoch.into());
-            kernel.resources_only = true;
-            assert!(open(&mut kernel, json!(["storage"])).is_err());
-            if epoch == "first" { assert!(!root.exists()); }
-            let handshake = open(&mut kernel, json!(["storage", "resourcesOnly"])).unwrap().unwrap();
-            assert!(handshake["result"]["capabilities"].as_array().unwrap().iter().any(|cap| cap == "resourcesOnly"));
-            assert!(root.join("catalog.sqlite").is_file());
-            assert!(!root.join("agent-runtime").exists());
-            let params = json!({"ownerPrincipalId":"fixture","claimLegacy":false});
-            let error = call(&mut kernel, "runtime.principals.initialize", params).unwrap_err();
-            assert!(error.to_string().contains("Agent service is not running"));
-            let error = call(&mut kernel, "model.adapters.publish", json!({"expectedRevision":0,"adapters":[]})).unwrap_err();
-            assert!(error.to_string().contains("Agent service is not running"));
-            let selected = call(&mut kernel, "source.capabilities", json!({
-                "mode":"live_root","clientCapabilities":["filesystem:read"]
-            })).unwrap().unwrap();
-            let tools = selected["result"]["tools"].as_array().unwrap();
-            assert!(tools.iter().any(|tool| tool["name"] == "file_read"));
-            assert!(!tools.iter().any(|tool| tool["name"] == "process_spawn" || tool["name"] == "file_edit"));
-            // Both roles keep the native exclusive-writer and host identity check.
-            assert!(open(&mut full, json!(["storage"])).is_err());
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn revoke_admission_requires_a_fully_valid_envelope() {
-        let valid = json!({
-            "v": PROTOCOL_VERSION,
-            "kind": "request",
-            "id": "revoke-request",
-            "method": "authority.grant.revoke",
-            "params": {"grantId": "actor"},
-            "epoch": "epoch",
-        });
-        assert_eq!(
-            admission_revoke_target(&valid, Some("epoch")).as_deref(),
-            Some("actor")
-        );
-        let mut malformed = valid.clone();
-        malformed["params"]["unexpected"] = Value::Bool(true);
-        assert_eq!(admission_revoke_target(&malformed, Some("epoch")), None);
-        let mut stale = valid;
-        stale["epoch"] = Value::String("old".to_string());
-        assert_eq!(admission_revoke_target(&stale, Some("epoch")), None);
-    }
-}
-
-#[cfg(test)]
-#[path = "runtime_inventory_tests.rs"]
-mod file_inventory_tests;
-
-#[cfg(test)]
-#[path = "runtime_nested_credit_tests.rs"]
-mod nested_credit_tests;

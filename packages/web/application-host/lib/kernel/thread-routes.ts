@@ -291,11 +291,13 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     'history/usage': ['runtime', 'threadId', 'branchId', 'headId', 'beforeId', 'limit'], enqueue: ['runtime', 'threadId', 'branchId', 'key', 'text', 'images', 'attachmentImageReferences', 'materials', 'attachments', 'mode', 'harnessOptions', 'clientTime', 'skills', 'references', 'contentReferences', 'contentReferenceOccurrences'],
     'input/edit': ['inputId', 'expectedRevision', 'text', 'images', 'skills', 'contentReferences', 'contentReferenceOccurrences'], 'input/cancel': ['inputId', 'expectedRevision'],
     'input/send-now': ['inputId', 'expectedRevision', 'expectedRunId'],
-    run: ['runId'], 'run/cancel': ['runId'], 'run/resume': ['runId', 'waitId'], 'run/retry-preparation': ['runId'], operation: ['operationId'], 'operation/cancel': ['operationId'], events: ['cursor'],
+    run: ['runId'], 'run/cancel': ['runId'], 'run/resume': ['runId', 'waitId'], 'run/retry-preparation': ['runId'], 'run/reconcile-harness': ['runId'], operation: ['operationId'], 'operation/cancel': ['operationId'], events: ['cursor'],
     'operation/effect-rule': ['operationId'], 'operation/effect-rule/set': ['operationId', 'enabled', 'expectedRevision'], 'operation/effect-reconcile': ['operationId'],
     'operation/effect-retry': ['operationId'],
   };
   fields['operation/calls'] = ['operationId'];
+  fields['harness/open-terminal'] = ['runtime', 'threadId', 'branchId', 'key', 'mode'];
+  fields['harness/refresh-history'] = ['runtime', 'threadId', 'branchId'];
   fields['harness/options'] = ['runtime', 'threadId', 'branchId', 'refresh'];
   fields['operation/retrieval-trace'] = ['operationId', 'headId', 'beforeId'];
   fields['operation/retrieval-file'] = ['operationId', 'itemId', 'path'];

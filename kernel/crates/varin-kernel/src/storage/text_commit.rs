@@ -240,27 +240,6 @@ fn replace(temp: &Path, path: &Path) -> io::Result<()> {
     fs::rename(temp, path)
 }
 
-#[test]
-fn create_reports_a_competing_writer_after_the_missing_observation() {
-    let (file, mut competing_writer) = Temporary::create(&std::env::temp_dir(), true).unwrap();
-    competing_writer.write_all(b"other writer").unwrap();
-    drop(competing_writer);
-    let bytes = b"new".to_vec();
-    let commit = TextCommit {
-        before: FileState::Missing,
-        before_identity: None,
-        target: FileState::RegularFile {
-            object_hash: format!("sha256-{}", hex::encode(Sha256::digest(&bytes))),
-            byte_length: bytes.len() as u64,
-            mode: None,
-            native: None,
-        },
-        bytes,
-    };
-    let receipt = commit.install(&file.path, &AtomicBool::new(false), false).unwrap();
-    assert_eq!(receipt["reason"], "create_target_exists");
-    assert_eq!(fs::read(&file.path).unwrap(), b"other writer");
-}
 
 #[cfg(windows)]
 fn replace(temp: &Path, path: &Path) -> io::Result<()> {

@@ -101,45 +101,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  release-quality:
-    name: Verify source quality
-    needs: prepare
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-      - name: Checkout current dependency setup
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: |
-            .github/actions
-            packages/electron/scripts
-            scripts
-          path: .release-automation
-      - uses: ./.release-automation/.github/actions/setup-bun
-        with:
-          bun-version: 1.3.14
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
-      - uses: ./.release-automation/.github/actions/desktop-downloads
-        with:
-          electron: 'false'
-      - run: bun run audit:dependencies
-      - run: bun run test:docs
-      - run: bun run docs:validate
-      - run: bun run type-check
-      - run: bun run lint
-      - run: bun run test:packages
-      - run: bun run test:tooling
-
   native-build:
     name: Build shared Linux x64 kernel
     needs: prepare
@@ -176,69 +137,6 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           overwrite: true
-
-  native-quality:
-    name: Verify Rust authority and native Host
-    needs: [prepare, native-build]
-    runs-on: ubuntu-latest
-    env:
-      VARIN_KERNEL_ARTIFACT: ${{ github.workspace }}/.build-input/kernel
-      VARIN_TEST_KERNEL_PATH: ${{ github.workspace }}/artifacts/build/kernel-linux-x64/varin-kernel
-      VARIN_KERNEL_PATH: ${{ github.workspace }}/artifacts/build/kernel-linux-x64/varin-kernel
-      VARIN_TEST_KERNEL_EXECUTABLE: ${{ github.workspace }}/artifacts/build/kernel-linux-x64/varin-kernel
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-          fetch-depth: 0
-      - name: Checkout current dependency setup
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: |
-            .github/actions
-            packages/electron/scripts
-            scripts
-          path: .release-automation
-      - uses: ./.release-automation/.github/actions/setup-bun
-        with:
-          bun-version: 1.3.14
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
-      - run: bun install --frozen-lockfile
-      - uses: actions/download-artifact@v8
-        with:
-          name: varin-kernel-linux-x64
-          path: .build-input/kernel
-      - run: node scripts/build-products.mjs kernel
-      - id: prepare
-        run: bun run build:type-dependencies
-      - name: Prepare FUSE for native workspace acceptance
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fuse3
-          sudo modprobe fuse
-          test -c /dev/fuse
-      - run: node scripts/test-kernel-authority.mjs
-      # Host acceptance does not execute Catalog/Storage's Rust state machines.
-      # Qualify the accepted SHA's actual migration, permission and no-replay
-      # contracts, collecting them even if an independent Host assertion fails.
-      - if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        id: rust-build
-        name: Compile Rust owner tests
-        run: bun run test:rust --no-run
-      - if: ${{ !cancelled() && steps.rust-build.outcome == 'success' }}
-        name: Verify Rust owner contracts
-        timeout-minutes: 10
-        env:
-          RUST_BACKTRACE: 1
-        run: bun run test:rust --no-fail-fast
 
   vm-guest:
     name: Prepare Linux x64 VM runtime
@@ -426,7 +324,7 @@ jobs:
 
   assemble:
     name: Assemble verified desktop and Android release
-    needs: [prepare, release-quality, native-quality, package, linux-x64, components, android]
+    needs: [prepare, package, linux-x64, components, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

@@ -73,19 +73,6 @@ impl Task {
     pub(super) fn run_local(&self, s: &mut Storage) -> Result<Value, KernelError> {
         self.run_with(&mut Local(s))
     }
-    #[cfg(test)]
-    pub(crate) fn run_local_resource(
-        &self,
-        s: &mut Storage,
-    ) -> Result<Value, crate::tools::ResourceFailure> {
-        self.run_local(s)
-            .map_err(|error| crate::tools::ResourceFailure {
-                error,
-                dispatched: !s
-                    .process_spawn_not_dispatched(self.params["processId"].as_str().unwrap())
-                    .unwrap_or(false),
-            })
-    }
     pub(crate) fn run_resource(
         &self,
         mut port: workspace_session::StoragePort,

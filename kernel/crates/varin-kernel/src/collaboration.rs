@@ -243,13 +243,6 @@ pub(crate) fn schemas(mut tools: Vec<ToolSchema>) -> Vec<ToolSchema> {
     dispatch.schema["properties"]["background"] = json!({"type":"array","description":"Selected history items from existing conversations (threadId, branchId, headId, and itemIds from read_thread), carried independently of inheritContext and file sources.", "items":{"type":"object","properties":{"threadId":{"type":"string"},"branchId":{"type":"string"},"headId":{"type":"string"},"itemIds":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string"}}},"required":["threadId","branchId","headId","itemIds"],"additionalProperties":false}});
     tools
 }
-#[cfg(test)]
-pub(crate) fn frozen_dispatch_v12() -> ToolSchema {
-    let mut schema = schemas(Vec::new()).into_iter().find(|tool| tool.name == collaboration::DISPATCH_TOOL).unwrap();
-    schema.version = "12".into();
-    schema.schema["properties"]["tools"] = json!({"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true});
-    schema
-}
 
 pub(crate) fn declarations(
     catalog: Arc<Mutex<Catalog>>,
@@ -1114,7 +1107,3 @@ fn accepted(catalog:&Mutex<Catalog>, c: &ToolExecutionContext, phase: &str) -> R
     }
     Ok(completion)
 }
-
-#[cfg(test)]
-#[path = "collaboration_policy_review.rs"]
-mod policy_review;

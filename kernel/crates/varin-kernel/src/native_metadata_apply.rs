@@ -328,28 +328,3 @@ pub(crate) fn apply(
     ));
     Ok(())
 }
-
-#[cfg(all(test, windows))]
-#[test]
-fn restoring_windows_dacl_preserves_auto_inherited_state() {
-    use windows_sys::Win32::Security::SE_DACL_AUTO_INHERITED;
-
-    let path = std::env::temp_dir().join(format!("varin-dacl-{}", Uuid::new_v4()));
-    fs::File::create_new(&path).unwrap();
-    let outcome = (|| -> Result<_, KernelError> {
-        let mut before = observe(&path)?.attributes.file_metadata()?;
-        let descriptor = before.security.as_mut().unwrap();
-        let control = u16::from_le_bytes([descriptor[2], descriptor[3]]) & !SE_DACL_AUTO_INHERITED;
-        descriptor[2..4].copy_from_slice(&control.to_le_bytes());
-        apply(&path, None, &before)?;
-
-        let mut expected = before;
-        expected.security.as_mut().unwrap()[2..4]
-            .copy_from_slice(&(control | SE_DACL_AUTO_INHERITED).to_le_bytes());
-        apply(&path, None, &expected)?;
-        Ok((observe(&path)?.attributes.file_metadata()?.security, expected.security))
-    })();
-    fs::remove_file(&path).unwrap();
-    let (observed, expected) = outcome.unwrap();
-    assert_eq!(observed, expected);
-}

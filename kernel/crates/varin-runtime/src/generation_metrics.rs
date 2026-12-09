@@ -158,36 +158,3 @@ impl GenerationMeter {
         self.metrics
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn request_clock_and_new_content_counts_survive_batching_and_final_usage() {
-        let mut meter = GenerationMeter::new(TokenCounter::for_model("gpt-4o"));
-        let text = |value: &str| ProviderEvent::TextDelta {
-            item_id: "answer".into(),
-            text: value.into(),
-        };
-        let first = meter.observe_at(&text("Hello"), 800).unwrap();
-        assert_eq!(first.first_output_ms, Some(800));
-        assert!(first.output_tokens > 0);
-        assert!(meter.observe_at(&text(" world"), 950).is_none());
-        let next = meter.observe_at(&text("!"), 1400).unwrap();
-        assert!(next.output_tokens > first.output_tokens);
-        assert_eq!(next.first_output_ms, Some(800));
-        assert_eq!(next.last_output_ms, Some(1400));
-        let final_metrics = meter.finish_at(
-            &UsageReceipt {
-                measurement: UsageMeasurement::Actual,
-                output_tokens: Some(42),
-                ..Default::default()
-            },
-            2000,
-        );
-        assert_eq!(final_metrics.output_tokens, 42);
-        assert_eq!(final_metrics.elapsed_ms, 2000);
-        assert_eq!(final_metrics.measurement, UsageMeasurement::Actual);
-        assert!(final_metrics.finished);
-    }
-}

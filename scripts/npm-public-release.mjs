@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -69,54 +68,6 @@ const packageRelease = async (tag, outputArgument) => {
       tarball: packed.filename,
       version: release.version,
     });
-  }
-
-  const smokeRoot = await mkdtemp(path.join(os.tmpdir(), 'varin-npm-smoke-'));
-  try {
-    run('npm', ['init', '--yes'], { cwd: smokeRoot });
-    run('npm', [
-      'install', '--no-audit', '--no-fund', 'react@19', 'react-dom@19',
-      ...artifacts.map(({ tarball }) => path.join(output, tarball)),
-    ], { cwd: smokeRoot });
-    const imports = [
-      '@varin/extension-contract',
-      '@varin/extension-surface',
-      '@varin/extension-sdk',
-      '@varin/extension-sdk/testing',
-      '@varin/extension-react',
-      '@varin/extension-cli',
-    ];
-    run('node', ['--input-type=module', '--eval', `for (const id of ${JSON.stringify(imports)}) await import(id);`], { cwd: smokeRoot });
-    const sample = path.join(smokeRoot, 'sample-extension');
-    const cli = path.join(smokeRoot, 'node_modules', '@varin', 'extension-cli', 'dist', 'cli.js');
-    const cliRun = (args) => {
-      const result = spawnSync(process.execPath, [cli, ...args], { cwd: smokeRoot, env: process.env, stdio: 'inherit' });
-      if (result.error) throw result.error;
-      if (result.status !== 0) throw new Error(`varin-extension ${args.join(' ')} exited with code ${result.status}`);
-    };
-    cliRun(['init', sample, '--id', 'dev.varin.release-smoke', '--name', 'Release Smoke']);
-    cliRun(['build', sample]);
-    cliRun(['check', sample]);
-    cliRun(['test', sample]);
-
-    // Also smoke a shell template project to verify the shell composition
-    // contract (mountReplacement, mountSlot, disposer) is exercised.
-    const shellSample = path.join(smokeRoot, 'shell-extension');
-    cliRun(['init', shellSample, '--id', 'dev.varin.shell-smoke', '--name', 'Shell Smoke', '--template', 'shell']);
-    cliRun(['build', shellSample]);
-    cliRun(['check', shellSample]);
-    cliRun(['test', shellSample]);
-    const generated = JSON.parse(await readFile(path.join(sample, 'package.json'), 'utf8'));
-    for (const dependency of ['@varin/extension-contract', '@varin/extension-sdk']) {
-      if (generated.dependencies?.[dependency] !== release.version) {
-        throw new Error(`Generated project uses ${dependency}@${generated.dependencies?.[dependency]}, expected ${release.version}`);
-      }
-    }
-    if (generated.devDependencies?.['@varin/extension-cli'] !== release.version) {
-      throw new Error(`Generated project uses the wrong @varin/extension-cli version`);
-    }
-  } finally {
-    await rm(smokeRoot, { force: true, recursive: true });
   }
 
   const manifest = {

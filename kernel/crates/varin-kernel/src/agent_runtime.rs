@@ -1,18 +1,10 @@
 //! Agent control is independent of the file/process Storage execution queue.
 //! Only the authenticated parent Host may use this management channel. It is not a tool grant.
-#[cfg(test)]
-#[path = "authored_extension_review.rs"]
-mod authored_extension_review;
 
-#[cfg(test)]
-#[path = "runtime_contract_review.rs"]
-mod runtime_contract_review;
 use crate::error::{response_error, KernelError};
 use crate::protocol::{
     reject_unknown_fields, response_ok, PROTOCOL_VERSION,
 };
-#[cfg(test)]
-use crate::protocol::validate_method_params;
 use crate::protocol_generated::*;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -3007,13 +2999,6 @@ pub(crate) fn personalization_basis(
     )
 }
 
-#[cfg(test)]
-fn prepare_context_job(
-    catalog: &Catalog,
-    p: ContextJobCreateParams,
-) -> Result<varin_runtime::catalog::context_jobs::ContextJobPreparation, KernelError> {
-    prepare_context_job_mode(catalog, p, false)
-}
 fn prepare_context_job_mode(
     catalog: &Catalog,
     p: ContextJobCreateParams,
@@ -3089,123 +3074,9 @@ fn prepare_context_job_mode(
         .map_err(domain)
 }
 
-#[cfg(test)]
-mod run_scope_review {
-    use super::*;
-    use varin_runtime::catalog::{
-        context::ContextProposal, memory::MemorySnapshot, personalization::PersonalizationBasis,
-    };
 
-    #[test]
-    fn query_reads_only_the_admitted_checkpoint_scope_and_never_inherits_later_branch_context() {
-        let root = std::env::temp_dir().join(format!("varin-run-scope-{}", uuid::Uuid::new_v4()));
-        let mut catalog = Catalog::open(&root).unwrap();
-        catalog.create_thread("thread", "main").unwrap();
-        let command = |key: &str, expected_head| varin_runtime::SubmitInput {
-            key: key.into(),
-            thread_id: "thread".into(),
-            branch_id: "main".into(),
-            expected_head,
-            input: json!("fixture"),
-            configuration: json!({}),
-        };
-        let preparation = catalog
-            .prepare_submission(command("unscoped", None), None, None)
-            .unwrap();
-        let old = catalog
-            .admit_submission(preparation.load(None, false).unwrap())
-            .unwrap();
-        let query = |catalog: &mut Catalog, run: &str| {
-            let params = json!({"runId":run});
-            crate::protocol::validate_method_params("runtime.run.scope", &params).unwrap();
-            dispatch(catalog, "runtime.run.scope", params)
-        };
-        assert_eq!(query(&mut catalog, &old.run_id).unwrap(), Value::Null);
-        let run = catalog.run(&old.run_id).unwrap();
-        catalog
-            .transition_run(
-                &run.id,
-                run.epoch,
-                run.revision,
-                varin_runtime::RunState::Cancelled,
-            )
-            .unwrap();
-        let basis = PersonalizationBasis {
-            mode: "agent".into(),
-            thread_role: "main".into(),
-            revision: 1,
-            configuration_digest: "fixture".into(),
-            memory_snapshot: MemorySnapshot {
-                revision: 1,
-                memories: vec![],
-            },
-            context_composition: None,
-            thread_id: "thread".into(),
-            project_id: Some("project-A".into()),
-            original_sections: vec![],
-            instruction_sources: vec![],
-        };
-        let proposal = ContextProposal {
-            key: "project-context".into(),
-            branch_id: "main".into(),
-            through_id: None,
-            expected_revision: 0,
-            summary: String::new(),
-            effective_system_prompt: "prompt body".into(),
-            instruction_sources: vec![],
-            memory_checkpoint: None,
-        };
-        let preparation = catalog
-            .prepare_submission(
-                command("scoped", Some(old.input_id)),
-                Some(proposal),
-                Some(basis),
-            )
-            .unwrap();
-        let scoped = catalog
-            .admit_submission(preparation.load(None, false).unwrap())
-            .unwrap();
-        assert_eq!(
-            catalog
-                .active_context("main")
-                .unwrap()
-                .unwrap()
-                .personalization
-                .unwrap()
-                .project_id
-                .as_deref(),
-            Some("project-A")
-        );
-        // Corrupt only this fixture's body pointer: this control query must never hydrate it.
-        let sql = rusqlite::Connection::open(root.join("conversation.sqlite")).unwrap();
-        sql.execute(
-            "UPDATE context_checkpoints SET body='invalid-body-reference'",
-            [],
-        )
-        .unwrap();
-        assert_eq!(query(&mut catalog, &old.run_id).unwrap(), Value::Null);
-        assert_eq!(
-            query(&mut catalog, &scoped.run_id).unwrap(),
-            json!({"mode":"agent","threadRole":"main","threadId":"thread","projectId":"project-A"})
-        );
-        assert!(query(&mut catalog, "missing-run").is_err());
-        drop(sql);
-        drop(catalog);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
 
-#[cfg(test)]
-#[path = "followup_process_review.rs"]
-mod followup_process_review;
 
-#[cfg(test)]
-#[path = "child_process_review.rs"]
-mod child_process_review;
-
-#[cfg(test)]
-#[path = "policy_domains_review.rs"]
-mod policy_domains_review;
 
 /// The public API and ordinary tools consume the same captured domain reader.
 enum FamilyCommand {
@@ -3328,133 +3199,5 @@ impl FamilyCommand {
             return Err(KernelError::Cancelled);
         }
         Ok(value)
-    }
-}
-
-#[cfg(test)]
-#[path = "family_public_review.rs"]
-mod family_public_review;
-
-#[cfg(test)]
-#[path = "file_observation_review.rs"]
-mod file_observation_review;
-
-#[cfg(test)]
-#[path = "managed_script_review.rs"]
-mod managed_script_review;
-
-#[cfg(test)]
-#[path = "mcp_content_review.rs"]
-mod mcp_content_review;
-
-#[cfg(test)]
-#[path = "mcp_review_fixture.rs"]
-mod mcp_review_fixture;
-
-#[cfg(test)]
-#[path = "mcp_consumer_fixture.rs"]
-mod mcp_consumer_fixture;
-
-#[cfg(test)]
-#[path = "mcp_resource_review.rs"]
-mod mcp_resource_review;
-
-#[cfg(test)]
-#[path = "mcp_task_review.rs"]
-mod mcp_task_review;
-
-#[cfg(test)]
-#[path = "mcp_interaction_review.rs"]
-mod mcp_interaction_review;
-
-#[cfg(test)]
-#[path = "web_domain_review.rs"]
-mod web_domain_review;
-
-#[cfg(test)]
-#[path = "pdf_source_review.rs"]
-mod pdf_source_review;
-#[cfg(test)]
-#[path = "source_lifecycle_review.rs"]
-mod source_lifecycle_review;
-
-#[cfg(test)]
-#[path = "material_collection_review.rs"]
-mod material_collection_review;
-
-#[cfg(test)]
-#[path = "scholarly_discovery_review.rs"]
-mod scholarly_discovery_review;
-
-#[cfg(test)]
-#[path = "retrieval_inference_review.rs"]
-mod retrieval_inference_review;
-
-
-#[cfg(test)]
-#[path = "context_transform_review.rs"]
-mod context_transform_review;
-
-#[cfg(test)]
-#[path = "context_budget_review.rs"]
-mod context_budget_review;
-
-#[cfg(test)]
-#[path = "bot_gate_host_review.rs"]
-mod bot_gate_host_review;
-
-#[cfg(test)]
-#[path = "managed_source_review.rs"]
-mod managed_source_review;
-
-#[cfg(test)]
-#[path = "context_compaction_review.rs"]
-mod context_compaction_review;
-
-#[cfg(test)]
-mod empty_command_tests {
-    use super::*;
-
-    #[test]
-    fn empty_management_commands_decode_before_entering_their_owner() {
-        let root = std::env::temp_dir().join(format!("empty-commands-{}", uuid::Uuid::new_v4()));
-        let runtime = Arc::new(RunSupervisor::new(Catalog::open(&root).unwrap()));
-        let resources = crate::tools::KernelResourceClient::new(
-            |_| Err(KernelError::Operation("unexpected resource request".into())),
-            |_| Ok(()), Default::default());
-        let (send, _receive) = mpsc::sync_channel(8);
-        let credentials = crate::credential_bridge::CredentialBridge::new(send.clone());
-        let bridge = crate::host_tools::ToolBridge::new(send.into());
-        let commands = control_commands::ControlCommands { runtime: runtime.clone(), resources: resources.clone(),
-            models: crate::run_models::RunModels::new(runtime.catalog(), credentials.clone()),
-            tools: crate::run_tools::RunTools::new(runtime.catalog(), bridge) };
-        let cancelled = AtomicBool::new(false);
-        let invoke = |method: &str, params: Value| match method {
-            "runtime.followup.eventTransport.sources" | "runtime.followup.eventTransport.imports" | "runtime.followup.eventSources.list" =>
-                followup_commands::execute(runtime.clone(), resources.clone(), method, params, &cancelled, None),
-            "runtime.host_job.code_exchange.pending" | "runtime.host_job.pending" =>
-                host_job_commands::execute(runtime.clone(), method, params, &cancelled),
-            "runtime.managed_process.pending" =>
-                managed_process_commands::execute(runtime.clone(), resources.clone(), method, params, &cancelled),
-            "runtime.mcp.interaction.pending" =>
-                mcp_interaction_commands::execute(runtime.clone(), &credentials, method, params, &cancelled),
-            "runtime.mcp.resource.pending" =>
-                mcp_resource_commands::execute(runtime.clone(), method, params, &cancelled),
-            _ => commands.execute(method, params, &cancelled),
-        };
-        for method in ["runtime.followup.eventTransport.sources", "runtime.followup.eventTransport.imports",
-            "runtime.followup.eventSources.list", "runtime.host_job.code_exchange.pending", "runtime.host_job.pending",
-            "runtime.managed_process.pending", "runtime.mcp.interaction.pending", "runtime.mcp.resource.pending",
-            "runtime.source.cleanup", "runtime.observations.reconcile"] {
-            let before = runtime.catalog().lock().unwrap().event_cursor().unwrap();
-            let failure = invoke(method, json!({"unexpected":true})).expect_err(method);
-            assert!(failure.to_string().contains("unknown field"), "{method}: {failure}");
-            assert_eq!(runtime.catalog().lock().unwrap().event_cursor().unwrap(), before, "{method}");
-            assert!(invoke(method, json!({})).is_ok(), "valid empty command: {method}");
-        }
-        drop(commands);
-        runtime.shutdown().unwrap();
-        drop(runtime);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

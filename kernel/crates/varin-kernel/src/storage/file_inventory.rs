@@ -39,8 +39,6 @@ pub(crate) struct InventoryTask {
     authority: Arc<FileAuthority>,
     lease: Option<FileLease>,
     cancellation: Arc<AtomicBool>,
-    #[cfg(test)]
-    traversal_hold: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 pub(crate) struct InventoryResult {
@@ -116,10 +114,6 @@ impl InventoryTask {
     fn directory_entries(&self, directory: &Path) -> Result<Vec<fs::DirEntry>, KernelError> {
         self.check_cancelled()?;
         let entries = fs::read_dir(directory)?;
-        #[cfg(test)]
-        if let Some(hold) = self.traversal_hold.lock().unwrap().take() {
-            hold();
-        }
         let mut result = Vec::new();
         for entry in entries {
             self.check_cancelled()?;
@@ -129,10 +123,6 @@ impl InventoryTask {
         Ok(result)
     }
 
-    #[cfg(test)]
-    pub(crate) fn hold_traversal(&mut self, hold: Box<dyn FnOnce() + Send>) {
-        *self.traversal_hold.get_mut().unwrap() = Some(hold);
-    }
 
     fn fingerprint(&self, paths: &[String]) -> Result<String, KernelError> {
         struct DigestWriter<'a> {
@@ -403,8 +393,6 @@ impl Storage {
             query,
             authority: self.file_authorities.retain(grant)?,
             cancellation,
-            #[cfg(test)]
-            traversal_hold: std::sync::Mutex::new(None),
         };
         task.check_cancelled()?;
         if let Some(id) = task.lease_id() {

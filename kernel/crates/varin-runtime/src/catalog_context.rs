@@ -445,13 +445,6 @@ impl Catalog {
         let reference = checkpoint.save(&self.content)?;
         Ok((checkpoint, reference))
     }
-    #[cfg(test)]
-    pub(crate) fn set_context_history_read_hook(
-        &self,
-        hook: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
-    ) {
-        self.content.set_history_read_hook(hook);
-    }
 
     pub fn prepare_context_read(
         &self,

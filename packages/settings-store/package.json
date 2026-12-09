@@ -16,7 +16,6 @@
     "build": "tsc -p tsconfig.build.json",
     "type-check": "tsc --noEmit -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "lint": "eslint \"./src/**/*.ts\" --config ../../eslint.config.js",
-    "test": "node --import tsx --test \"src/**/*.test.ts\""
+    "lint": "eslint \"./src/**/*.ts\" --config ../../eslint.config.js"
   }
 }

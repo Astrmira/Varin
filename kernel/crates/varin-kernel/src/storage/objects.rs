@@ -62,17 +62,7 @@ impl BlobUpload {
 }
 
 impl Storage {
-    #[cfg(test)]
-    pub(super) fn begin_blob_stream(&mut self, params: &Value, grant_id: &str) -> Result<Value, KernelError> {
-        self.begin_blob_upload(serde::Deserialize::deserialize(params)?, grant_id)
-    }
 
-    #[cfg(test)]
-    pub(super) fn finish_blob_stream(&mut self, params: &Value, grant_id: &str) -> Result<Value, KernelError> {
-        let mut params = params.clone();
-        params.as_object_mut().expect("fixture upload args").remove("byteLength");
-        self.finish_blob_upload(&serde_json::from_value(params)?, grant_id)
-    }
 
     pub(super) fn record_root_blobs(&mut self, root: &str) -> Result<(), KernelError> {
         let mut nodes = BTreeSet::new();

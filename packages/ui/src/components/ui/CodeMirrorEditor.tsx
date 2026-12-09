@@ -446,7 +446,6 @@ export function CodeMirrorEditor({
       viewRef.current = null;
       setPortalWidgets([]);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blockWidgetsRef, syncEditorCssVars, syncPortalWidgets]);
 
   React.useEffect(() => {

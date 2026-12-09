@@ -88,7 +88,6 @@ export interface CdpEvent { method: string; params: CdpResult; sessionId?: strin
 // CDP is a negotiated, extensible domain protocol. Validate its envelope here;
 // each operation checks the result fields it consumes rather than casting a
 // single fixed Chromium version's generated schema over every provider.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type CdpResult = Record<string, any>;
 
 /** Owner-configured transport, never a model-supplied egress or credential path. */

@@ -325,7 +325,6 @@ export const DocumentMonacoEditor: React.FC<DocumentMonacoEditorProps> = ({
       editorInstance.dispose();
     };
     // Theme, profile presentation and settings update the live editor separately; none may recreate the view/model.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity, instanceOwner, modelSnapshot.status === 'ready' ? modelSnapshot.model : null, models, monaco, path, providerId, viewId, shellActive]);
 
   React.useEffect(() => {

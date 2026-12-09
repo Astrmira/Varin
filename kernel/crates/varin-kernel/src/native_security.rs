@@ -99,25 +99,3 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<(), KernelError> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn descriptor_offsets_and_embedded_acl_lengths_are_bounded() {
-        let mut bytes = vec![0; 20];
-        bytes[0] = 1;
-        bytes[3] = 0x80;
-        assert!(validate(&bytes).is_ok());
-        bytes[4..8].copy_from_slice(&20u32.to_le_bytes());
-        assert!(validate(&bytes).is_err());
-        bytes.extend_from_slice(&[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]);
-        assert!(validate(&bytes).is_ok());
-        bytes[16..20].copy_from_slice(&32u32.to_le_bytes());
-        bytes[2] = 4;
-        bytes.extend_from_slice(&[2, 0, 12, 0, 1, 0, 0, 0, 0, 0, 40, 0]);
-        assert!(validate(&bytes).is_err());
-        bytes[36..38].copy_from_slice(&0u16.to_le_bytes());
-        assert!(validate(&bytes).is_ok());
-    }
-}

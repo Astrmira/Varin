@@ -38,7 +38,6 @@ import catalog from '../../../../tools/desktop-companion-animation/coverage.json
 import { companionAssetBase } from '@varin/application-client';
 
 // The companion window entry is mounted once; it is not a hot-reloaded component module.
-// eslint-disable-next-line react-refresh/only-export-components
 function CompanionApp({ apis }: { apis: RuntimeAPIs }) {
   const { t } = useI18n();
   const { currentTheme } = useThemeSystem();

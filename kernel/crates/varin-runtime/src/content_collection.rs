@@ -49,20 +49,8 @@ pub struct ContentCollection {
     database: PathBuf,
     lease: CollectorLease,
     _owner: Arc<File>,
-    #[cfg(test)]
-    hook: Option<Arc<dyn Fn(CollectionPoint) + Send + Sync>>,
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CollectionPoint {
-    Roots,
-    Verify,
-    BeforeSweep,
-    Sweep,
-    ObjectRemoved,
-    Staging,
-}
 
 fn report(status: Status, reason: Option<&str>) -> ContentCollectionReport {
     ContentCollectionReport {
@@ -107,8 +95,6 @@ impl ContentStore {
                 cancellation,
             },
             _owner: owner,
-            #[cfg(test)]
-            hook: None,
         })
     }
 }
@@ -140,17 +126,6 @@ impl ContentCollection {
             return Err(Stopped::PublicationChanged);
         }
         Ok(())
-    }
-    #[cfg(test)]
-    pub(crate) fn with_hook(mut self, hook: Arc<dyn Fn(CollectionPoint) + Send + Sync>) -> Self {
-        self.hook = Some(hook);
-        self
-    }
-    #[cfg(test)]
-    fn at(&self, point: CollectionPoint) {
-        if let Some(hook) = &self.hook {
-            hook(point);
-        }
     }
     pub fn run(self) -> ContentCollectionReport {
         let mut result = report(Status::Completed, None);
@@ -279,8 +254,6 @@ impl ContentCollection {
             if manifest.version != 2 {
                 return Err(RuntimeError::Invalid("unsupported content manifest".into()).into());
             }
-            #[cfg(test)]
-            self.at(CollectionPoint::Verify);
             self.check()?;
             live.insert(reference.content_object);
             references.extend(
@@ -306,8 +279,6 @@ impl ContentCollection {
             }
         }
         self.check()?;
-        #[cfg(test)]
-        self.at(CollectionPoint::BeforeSweep);
         self.check()?;
         // A foreground body already holding the shared gate registered a read or publication.
         // Never wait behind it: discard this pass instead of delaying foreground I/O.
@@ -323,12 +294,8 @@ impl ContentCollection {
         };
         self.check()?;
         result.phase = Phase::Sweep;
-        #[cfg(test)]
-        self.at(CollectionPoint::Sweep);
         self.sweep(&live, result)?;
         result.phase = Phase::Staging;
-        #[cfg(test)]
-        self.at(CollectionPoint::Staging);
         self.staging(result)?;
         Ok(())
     }
@@ -353,8 +320,6 @@ impl ContentCollection {
     }
     fn roots(&self, db: &Connection) -> WorkResult<CollectionRoots> {
         capture_roots(db, &|| self.check(), &|| {
-            #[cfg(test)]
-            self.at(CollectionPoint::Roots);
         })
     }
     /// The check and unlink are one admission operation with respect to snapshot
@@ -408,8 +373,6 @@ impl ContentCollection {
                     changed = true;
                     result.removed_objects += 1;
                     result.removed_bytes += bytes;
-                    #[cfg(test)]
-                    self.at(CollectionPoint::ObjectRemoved);
                 }
                 Ok(())
             })();

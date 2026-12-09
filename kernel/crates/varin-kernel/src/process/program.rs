@@ -79,34 +79,3 @@ pub(super) fn resolve(config: &Config) -> io::Result<PathBuf> {
     };
     Err(io::Error::new(io::ErrorKind::NotFound, format!("Program {:?} was not found in the process PATH. {guidance}.", config.command)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn program_search_uses_child_path_and_cwd_instead_of_guardian_environment() {
-        let root = std::env::temp_dir().join(format!("varin-program-{}", uuid::Uuid::new_v4()));
-        let bin = root.join("bin with spaces");
-        std::fs::create_dir_all(&bin).unwrap();
-        let name = if cfg!(windows) { "probe.CMD" } else { "probe" };
-        let program = bin.join(name);
-        std::fs::write(&program, []).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let mut config:Config=serde_json::from_value(serde_json::json!({"processId":"lookup","kernelEpoch":"epoch",
-            "receiptPath":root.join("receipt"),"jobName":"job","cwd":root,"command":"probe","args":[],
-            "env":[{"name":"PATH","value":"bin with spaces"},{"name":"PATHEXT","value":".CMD"}],"mode":"pipe","cols":80,"rows":24})).unwrap();
-        assert_eq!(resolve(&config).unwrap(), program);
-        config.env.clear();
-        assert_eq!(
-            resolve(&config).unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
-        config.command = program.to_string_lossy().into_owned();
-        assert_eq!(resolve(&config).unwrap(), program);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}

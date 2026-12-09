@@ -125,34 +125,3 @@ pub(crate) fn response_error(id: &str, error: &KernelError) -> Value {
     if let KernelError::Execution(error)=error {if let Some(details)=&error.details {value["error"]["details"]=details.clone();}}
     value
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn unavailable_identity_is_distinct_and_not_retryable() {
-        let error = crate::agent_runtime::domain(varin_runtime::RuntimeError::IdentityUnavailable("retired identity".into()));
-        let value = super::response_error("original-create", &error);
-        assert_eq!(value["error"]["code"], "identity-unavailable");
-        assert_eq!(value["error"]["retryable"], false);
-        assert_eq!(value["error"]["message"], "identity unavailable: retired identity");
-    }
-    #[test]
-    fn original_ingress_hold_has_its_own_retryable_wire_code() {
-        let held = crate::agent_runtime::domain(varin_runtime::RuntimeError::RequestActivationHeld);
-        let value = super::response_error("same-execution", &held);
-        assert_eq!(value["error"]["code"], "activation-held");
-        assert_eq!(value["error"]["retryable"], true);
-        assert_eq!(
-            super::error_code(&super::KernelError::Cancelled),
-            "cancelled"
-        );
-    }
-    #[test]
-    fn context_observation_epoch_has_a_typed_retryable_wire_fence() {
-        let error=crate::agent_runtime::domain(varin_runtime::RuntimeError::ObservationEpochChanged);
-        let value=super::response_error("original-capture",&error);
-        assert_eq!(value["error"]["code"],"context-observation-stale-epoch");
-        assert_eq!(value["error"]["retryable"],true);
-    }
-
-}

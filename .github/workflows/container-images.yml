@@ -1,7 +1,7 @@
 name: Build container candidates
 
 # Publication callers admit an exact source first. This workflow only writes
-# candidate/cache references; qualification and tag promotion stay in callers.
+# candidate/cache references; startup checks and tag promotion stay in callers.
 on:
   workflow_call:
     inputs:

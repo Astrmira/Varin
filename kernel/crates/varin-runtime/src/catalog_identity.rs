@@ -163,7 +163,3 @@ pub(super) fn create_public(
     event(tx, thread, 1, "thread.created", json!({"branch_id":branch}))?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "catalog_identity_tests.rs"]
-mod tests;

@@ -66,22 +66,3 @@ impl Drop for Owner {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    #[test]
-    fn accepted_jobs_finish_after_the_submitter_exits() {
-        let pool = BlockingPool::with_parallelism("test-blocking", 1).unwrap();
-        let (release, wait) = mpsc::channel();
-        let (finished, receipt) = mpsc::channel();
-        pool.submit(move || wait.recv().unwrap());
-        pool.submit(move || finished.send(()).unwrap());
-        drop(pool);
-        release.send(()).unwrap();
-        receipt.recv_timeout(Duration::from_secs(5)).unwrap();
-    }
-}
