@@ -106,6 +106,7 @@ vi.mock('@/components/ui/dropdown-menu', () => {
     DropdownMenu: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
     DropdownMenuTrigger: ({ children }: React.PropsWithChildren) => children,
     DropdownMenuContent: ({ children }: React.PropsWithChildren) => <div role="menu">{children}</div>,
+    DropdownMenuItem: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props}>{children}</button>,
     DropdownMenuLabel: ({ children }: React.PropsWithChildren) => <p>{children}</p>,
     DropdownMenuRadioGroup: ({ children, onValueChange }: React.PropsWithChildren<{ onValueChange(value: string): void }>) =>
       <choose.Provider value={onValueChange}>{children}</choose.Provider>,
@@ -190,54 +191,65 @@ const choose = (label: string, value: string) => act(async () => {
 });
 const submit = () => act(async () => container.querySelector('form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
 
-it('scans the chosen Agent on request and tracks each batch result, keeping the retry key', async () => {
-  vi.stubGlobal('Element', window.Element);
-  vi.stubGlobal('HTMLElement', window.HTMLElement);
+it('scans on request, selects by row, and shows weighted batch progress while stopping', async () => {
   const { api } = fixture();
   const scan = vi.fn<ExternalAgentsAPI['scanNativeSessions']>(async () => ({ unavailableCount: 1, sessions: [
-    { reference: 'first', title: 'First session', cwd: '/project', state: 'idle' },
-    { reference: 'second', title: 'Second session', cwd: '/project', state: 'idle', previouslyDeleted: true },
+    { reference: 'first', title: 'First session', cwd: '/project', state: 'idle', recordBytes: 800 },
+    { reference: 'second', title: 'Second session', cwd: '/project', state: 'idle', recordBytes: 100, previouslyDeleted: true },
+    { reference: 'third', title: 'Third session', cwd: '/project', state: 'idle', recordBytes: 100 },
   ] }));
   const adopt = vi.fn<ExternalAgentsAPI['joinNativeSessions']>(async ({ sessions }, report) => {
-    for (const session of sessions) report({ key: session.key, id: session.reference, adoptionStatus: 'added' });
+    for (const session of sessions) report({ kind: 'result', receipt: { key: session.key, id: session.reference, adoptionStatus: 'added' } });
   });
+  let reading!: () => void;
   let reportFirst!: () => void;
   let finishSecond!: () => void;
   adopt.mockImplementationOnce(({ sessions }, report) => new Promise(resolve => {
-    reportFirst = () => report({ key: sessions[0]!.key, error: 'Native read failed' });
+    report({ kind: 'ready' });
+    reading = () => report({ kind: 'progress', key: sessions[0]!.key, stage: { step: 'read', fraction: .5 } });
+    reportFirst = () => {
+      report({ kind: 'result', receipt: { key: sessions[0]!.key, error: 'Native read failed' } });
+      report({ kind: 'progress', key: sessions[1]!.key, stage: { step: 'write' } });
+    };
     finishSecond = () => {
-      report({ key: sessions[1]!.key, id: 'second', adoptionStatus: 'added' });
+      report({ kind: 'result', receipt: { key: sessions[1]!.key, id: 'second', adoptionStatus: 'added' } });
+      report({ kind: 'done' });
       resolve();
     };
   }));
-  Object.assign(api, { scanNativeSessions: scan, joinNativeSessions: adopt });
+  const stop = vi.fn<ExternalAgentsAPI['stopJoiningNativeSessions']>(async () => {});
+  Object.assign(api, { scanNativeSessions: scan, joinNativeSessions: adopt, stopJoiningNativeSessions: stop });
   await act(async () => root.render(<ExternalSessionBrowser open selection={{ configurationId: 'agent' }} onOpenChange={() => {}} />));
   expect(scan).not.toHaveBeenCalled();
-  expect(container.querySelector('[aria-label="Search session titles"]')).toBeNull();
-  await click('Start scan');
+  expect(container.querySelector('[aria-label="Search title or directory"]')?.hasAttribute('disabled')).toBe(true);
+  await click('Scan');
   expect(scan.mock.calls.map(([selection]) => selection.configurationId)).toEqual(['agent']);
-  expect(api.settings.mock.calls.map(call => call[2])).toEqual([undefined]);
-  for (const title of ['First session', 'Second session']) {
-    const checkbox = container.querySelector<HTMLInputElement>(`[aria-label="Select ${title}"]`)!;
-    await act(async () => { checkbox.checked = true; checkbox.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  expect(api.settings.mock.calls.map(call => call[2])).toEqual([true]);
+  for (const title of ['First session', 'Second session', 'Third session']) {
+    const label = container.querySelector<HTMLElement>(`[title="${title}"]`)!;
+    await act(async () => { label.click(); });
   }
   await click('Add selected');
   expect(adopt).not.toHaveBeenCalled();
   await click('Add again');
   const progress = () => container.querySelector('[role="progressbar"]');
-  expect(progress()?.getAttribute('aria-valuemax')).toBe('2');
+  expect(progress()?.getAttribute('aria-valuemax')).toBe('100');
   expect(progress()?.getAttribute('aria-valuenow')).toBe('0');
+  await act(async () => reading());
+  expect(progress()?.getAttribute('aria-valuenow')).toBe('36');
   await act(async () => reportFirst());
-  expect(progress()?.getAttribute('aria-valuenow')).toBe('1');
+  expect(progress()?.getAttribute('aria-valuenow')).toBe('89');
   expect(container.querySelector('[role="status"]')?.textContent).toContain('Second session');
   expect(adopt).toHaveBeenCalledOnce();
   const requests = adopt.mock.calls[0]![0].sessions;
-  expect(requests.map(request => [request.reference, request.rejoinDeleted])).toEqual([['first', undefined], ['second', true]]);
+  expect(requests.map(request => [request.reference, request.rejoinDeleted])).toEqual([['first', undefined], ['second', true], ['third', undefined]]);
+  await click('Stop');
+  expect(stop).toHaveBeenCalledWith(adopt.mock.calls[0]![0].batchId, expect.any(AbortSignal));
   await act(async () => finishSecond());
   expect(progress()).toBeNull();
-  expect(container.textContent).toContain('Native read failed');
+  expect(container.textContent).toContain('1 added · 1 failed · 1 skipped');
   await click('Add selected');
-  expect(adopt.mock.calls[1]![0].sessions).toEqual([requests[0]]);
+  expect(adopt.mock.calls[1]![0].sessions).toEqual([requests[0], requests[2]]);
   expect(api.connect).not.toHaveBeenCalled();
   expect(f.select).not.toHaveBeenCalled();
 });

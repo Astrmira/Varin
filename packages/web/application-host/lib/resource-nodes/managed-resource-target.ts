@@ -83,7 +83,7 @@ export function createManagedResourceTarget(options: {
             'workspace', 'workspaceUpload', 'workspaceAsset', 'projectManagement'].map(name => '/sources/' + name)]);
         if (routes.office) posts.add('/office/convert');
         if (hasExternalPrograms) {
-          for (const method of ['externalSettings', 'externalNativeSessions', 'externalNativeHistoryBatch', 'externalTerminal', 'externalInspect', 'externalDetect', 'externalPrepare', 'externalBinding',
+          for (const method of ['externalSettings', 'externalNativeSessions', 'externalNativeHistoryBatch', 'externalNativeHistoryAdvance', 'externalTerminal', 'externalInspect', 'externalDetect', 'externalPrepare', 'externalBinding',
             'externalSpawn', 'externalControl', 'externalRemovePrivateSource', 'externalFile', 'externalCapture', 'attachmentBegin', 'attachmentPath']) {
             posts.add('/sources/' + method);
           }

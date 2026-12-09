@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { ExternalAgentError, type ExternalAgentConfiguration, type ExternalItem, type ExternalNativeHistoryTurn, type ExternalNativeSession } from '@varin/application-client';
+import { ExternalAgentError, type ExternalAgentConfiguration, type ExternalItem, type ExternalNativeHistoryTurn, type ExternalNativeJoinStage, type ExternalNativeSession } from '@varin/application-client';
 import { record, text } from './transport.js';
 import { observedBlockImages } from './observed-images.js';
 
 export const NATIVE_SESSION_READERS = ['codex', 'claude', 'pi', 'acp'] as const;
-export type NativeSessionMetadata = Omit<ExternalNativeSession, 'reference' | 'conversationId' | 'previouslyDeleted' | 'project'> & { nativeId: string };
+export type NativeSessionMetadata = Omit<ExternalNativeSession, 'reference' | 'conversationId' | 'previouslyDeleted' | 'project'> & { nativeId: string; createdAt?: number | undefined };
 export interface NativeTerminalSession {
   configurationId: string;
   harness: 'codex' | 'claude';
@@ -18,12 +18,11 @@ export type NativeSessionQuery =
   | { action: 'list'; cwd?: string; search?: string; cursor?: string; scan?: true }
   | { action: 'describe'; nativeId: string; namespace: string }
   | { action: 'read'; nativeId: string; namespace: string; cursor?: string; cwd?: string; complete?: true; through?: string }
-  | { action: 'rename'; nativeId: string; namespace: string; title: string }
   | { action: 'fork'; nativeId: string; namespace: string; checkpoint?: string; cwd?: string };
 export type NativeSessionResult = { namespace: string } & (
   | { action: 'list'; sessions: NativeSessionMetadata[]; nextCursor?: string | undefined }
   | { action: 'read'; session: NativeSessionMetadata; turns: ExternalNativeHistoryTurn[]; nextCursor?: string | undefined }
-  | { action: 'describe' | 'fork' | 'rename'; session: NativeSessionMetadata }
+  | { action: 'describe' | 'fork'; session: NativeSessionMetadata }
 );
 export type NativeSessionReader = (
   configurationId: string, query: NativeSessionQuery, hostId: string,
@@ -36,8 +35,9 @@ export type NativeHistoryReceipt = { index: number } & (
   | { history: NativeHistoryResult }
   | { error: string }
 );
-export type NativeHistoryReporter = (receipt: NativeHistoryReceipt) => Promise<void>;
-export type NativeHistoryBatchEvent = { kind: 'result'; receipt: NativeHistoryReceipt } | { kind: 'done' };
+export type NativeHistoryUpdate = NativeHistoryReceipt | { index: number; stage: ExternalNativeJoinStage };
+export type NativeHistoryReporter = (update: NativeHistoryUpdate) => Promise<boolean | void>;
+export type NativeHistoryBatchEvent = { kind: 'update'; update: NativeHistoryUpdate } | { kind: 'done' };
 export type NativeHistoryBatchReader = (configurationId: string, reads: NativeHistoryRead[], hostId: string,
   canRead: (cwd: string) => Promise<boolean>, report: NativeHistoryReporter, signal?: AbortSignal) => Promise<void>;
 
@@ -96,7 +96,7 @@ export async function nativeSessionStore(config: ExternalAgentConfiguration, env
 
 export function nativeHistoryPage<T extends { nativeId: string }>(turns: T[], cursor?: string) {
   const upper = cursor === undefined ? turns.length : turns.findIndex(turn => turn.nativeId === cursor);
-  if (upper < 0) throw new ExternalAgentError('native_history_changed', 'The native history changed. Reopen its preview to continue.', 409);
+  if (upper < 0) throw new ExternalAgentError('native_history_changed', 'The native history changed. Read the first page again.', 409);
   const start = Math.max(0, upper - 20);
   return { turns: turns.slice(start, upper), nextCursor: start > 0 ? turns[start]?.nativeId : undefined };
 }

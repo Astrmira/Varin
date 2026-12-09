@@ -320,10 +320,10 @@ export interface ExternalNativeSession {
   title: string;
   cwd: string;
   updatedAt?: number | undefined;
+  recordBytes?: number;
   state: 'active' | 'idle' | 'unknown';
   fork?: boolean;
   forkAtTurn?: boolean;
-  rename?: boolean;
   canResume?: boolean;
   historyAvailable?: boolean;
   conversationId?: string;
@@ -351,7 +351,12 @@ export type ExternalNativeJoinReceipt = { key: string } & (
   | Pick<ExternalNativeAdoption, 'id' | 'adoptionStatus'>
   | { error: string }
 );
-export type ExternalNativeJoinEvent = { kind: 'result'; receipt: ExternalNativeJoinReceipt } | { kind: 'done' };
+export type ExternalNativeJoinStage = { step: 'launch' | 'write' } | { step: 'read'; fraction?: number };
+export type ExternalNativeJoinEvent =
+  | { kind: 'ready' }
+  | { kind: 'progress'; key: string; stage: ExternalNativeJoinStage }
+  | { kind: 'result'; receipt: ExternalNativeJoinReceipt }
+  | { kind: 'done' };
 export interface ExternalNativeHistoryPage {
   session: ExternalNativeSession;
   turns: ExternalNativeHistoryTurn[];
@@ -496,14 +501,11 @@ export interface ExternalAgentsAPI {
     resourceOwner?: import('@varin/protocol').SourceResourceOwner, unavailable?: (error: unknown) => void): Promise<void>;
   detect(id: string, signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner): Promise<ExternalAgentDetection>;
   inspectExecutor(id: string, signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner): Promise<ExternalExecutorInspection>;
-  nativeSessions(input: ExternalNativeHistorySelection & { cwd?: string; search?: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeSessionPage>;
   scanNativeSessions(input: ExternalNativeHistorySelection, signal?: AbortSignal): Promise<ExternalNativeSessionScan>;
-  nativeHistory(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeHistoryPage>;
-  joinNativeSession(input: ExternalNativeJoinInput & Pick<ExternalNativeHistorySelection, 'resourceOwner'>, signal?: AbortSignal): Promise<Pick<ExternalNativeAdoption, 'id' | 'adoptionStatus'>>;
-  joinNativeSessions(input: { sessions: ExternalNativeJoinInput[]; resourceOwner?: ExternalNativeHistorySelection['resourceOwner'] },
-    listener: (receipt: ExternalNativeJoinReceipt) => void, signal?: AbortSignal): Promise<void>;
-  copyNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; checkpoint?: string }, signal?: AbortSignal): Promise<{ id: string }>;
-  renameNativeSession(input: ExternalNativeHistorySelection & { reference: string; title: string }, signal?: AbortSignal): Promise<ExternalNativeSession>;
+  joinNativeSessions(input: { batchId: string; sessions: ExternalNativeJoinInput[]; resourceOwner?: ExternalNativeHistorySelection['resourceOwner'] },
+    listener: (event: ExternalNativeJoinEvent) => void, signal?: AbortSignal): Promise<void>;
+  stopJoiningNativeSessions(batchId: string, signal?: AbortSignal): Promise<void>;
+  copyNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string }, signal?: AbortSignal): Promise<{ id: string }>;
   create(input: {
     key: string;
     configurationId: string;
@@ -590,10 +592,7 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
     },
     detect: (id, signal, resourceOwner) => request('detect', { id, ...(resourceOwner ? { resourceOwner } : {}) }, signal),
     inspectExecutor: (id, signal, resourceOwner) => request('inspect-executor', { id, ...(resourceOwner ? { resourceOwner } : {}) }, signal),
-    nativeSessions: (input, signal) => request('native-sessions', input, signal),
     scanNativeSessions: (input, signal) => request('scan-native-sessions', input, signal),
-    nativeHistory: (input, signal) => request('native-history', input, signal),
-    joinNativeSession: (input, signal) => request('join-session', input, signal),
     async joinNativeSessions(input, listener, signal) {
       const response = await post('join-sessions', input, signal, 'application/x-ndjson');
       if (!response.ok) await readResponse(response);
@@ -601,13 +600,13 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
         throw new Error('External session import results are unavailable');
       for await (const event of readJsonLines<ExternalNativeJoinEvent>(response.body, signal)) {
         current();
+        listener(event);
         if (event.kind === 'done') return;
-        listener(event.receipt);
       }
       throw new Error('The external session import response ended before all results. Refresh the scan before retrying.');
     },
+    stopJoiningNativeSessions: (batchId, signal) => request('stop-joining-sessions', { batchId }, signal),
     copyNativeSession: (input, signal) => request('copy-session', input, signal),
-    renameNativeSession: (input, signal) => request('rename-native-session', input, signal),
     create: (input) => request('create', input),
     read: (id, before, signal) => request('read', { id, before }, signal),
     connect: (id, signal) => request('connect', { id }, signal),

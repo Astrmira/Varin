@@ -221,7 +221,7 @@ async function queryPiSessions(root: string, namespace: string, query: NativeSes
   readHistory: (filename: string, query: NativeHistoryRead) => Promise<{ turns: ExternalNativeHistoryTurn[]; nextCursor?: string | undefined }>,
   signal?: AbortSignal): Promise<NativeSessionResult> {
   if (query.action === 'fork') throw new Error('Pi native fork is unavailable');
-  if (query.action === 'rename' || query.action === 'describe') throw new Error('Pi native operation is unavailable');
+  if (query.action === 'describe') throw new Error('Pi native operation is unavailable');
   if (query.action === 'read') {
     const canonical = path.isAbsolute(query.nativeId) && inside(root, query.nativeId) ? await realpath(query.nativeId).catch(() => '') : '';
     const details = canonical && inside(root, canonical) && path.extname(canonical) === '.jsonl' ? await stat(canonical).catch(() => undefined) : undefined;
@@ -230,10 +230,10 @@ async function queryPiSessions(root: string, namespace: string, query: NativeSes
       throw new ExternalAgentError('native_session_missing', 'The original Pi session is unavailable', 404);
     return { action: 'read', namespace, session, ...await readHistory(canonical, query) };
   }
-  const files: { filename: string; at: number }[] = [];
+  const files: { filename: string; at: number; size: number }[] = [];
   for await (const filename of sessionFiles(root, signal)) {
     const details = await stat(filename).catch(() => undefined);
-    if (details?.isFile()) files.push({ filename, at: details.mtimeMs });
+    if (details?.isFile()) files.push({ filename, at: details.mtimeMs, size: details.size });
   }
   files.sort((a,b) => b.at-a.at || a.filename.localeCompare(b.filename));
   const sessions: NativeSessionMetadata[] = [];
@@ -243,7 +243,7 @@ async function queryPiSessions(root: string, namespace: string, query: NativeSes
     const session = await metadata(file.filename, file.at, signal);
     if (session && (!query.cwd || path.relative(query.cwd, session.cwd) === '') &&
         (!query.search || session.title.toLowerCase().includes(query.search.toLowerCase())) && await canRead(session.cwd))
-      sessions.push(session);
+      sessions.push({ ...session, recordBytes: file.size });
   }
   return { action: 'list', namespace, sessions, nextCursor: offset < files.length ? String(offset) : undefined };
 }

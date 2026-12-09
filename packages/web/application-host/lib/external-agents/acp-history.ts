@@ -54,7 +54,7 @@ export async function createAcpSessionReader(peer: HarnessTransport, namespace: 
     }
     if (query.action === 'fork' && (!canFork || query.checkpoint && !historyAvailable))
       throw new ExternalAgentError('native_fork_unsupported', 'This ACP Agent does not offer a supported copy operation', 409);
-    if (query.action === 'rename' || query.action === 'describe')
+    if (query.action === 'describe')
       throw new ExternalAgentError('native_operation_unsupported', 'This ACP Agent does not offer this native operation', 409);
     const session = await findSession(query.nativeId, query.cwd);
     if (!session) throw new ExternalAgentError('native_session_missing', 'The original ACP session is unavailable', 404);

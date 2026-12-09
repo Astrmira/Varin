@@ -44,7 +44,7 @@ export const managedSourceRoutes = {
   externalDetect: observe,
   externalInspect: observe,
   externalSettings: observe,
-  externalNativeSessions: { ...observe, settle: (body: Body) => ['fork', 'rename'].includes(String(object(body.query).action)) },
+  externalNativeSessions: { ...observe, settle: (body: Body) => object(body.query).action === 'fork' },
   externalTerminal: { ...observe, settle: (body: Body) => body.action === 'open' },
   externalFile: { ...observe, settle: (body: Body) => object(body.input).action === 'write' },
   externalConfigure: observe,
@@ -103,6 +103,7 @@ export const managedSourceStreamRoutes = {
   workspaceUpload: { method: 'POST', path: '/sources/workspaceUpload' },
   processSubscribe: { method: 'POST', path: '/sources/processSubscribe', accept: 'application/x-ndjson' },
   externalNativeHistoryBatch: { method: 'POST', path: '/sources/externalNativeHistoryBatch', accept: 'application/x-ndjson' },
+  externalNativeHistoryAdvance: { method: 'POST', path: '/sources/externalNativeHistoryAdvance' },
   attachmentPut: { method: 'PUT', path: '/sources/attachments/objects/:objectHash' },
 } as const;
 

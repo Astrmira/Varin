@@ -35,10 +35,13 @@ if(m.method==='model/list')reply(m.id,{data:[{id:'remote-model',model:'remote-mo
 if(m.method==='collaborationMode/list'||m.method==='permissionProfile/list')reply(m.id,{data:[]});
 if(m.method==='thread/start'||m.method==='thread/resume'){appendFileSync('sessions',m.method+'\\n');reply(m.id,{thread:{id:'target-native-session'}})}
 const stored=id=>({id,cwd:${JSON.stringify(await realpath(directory))},name:'Remote session',status:{type:'idle'}});
-if(m.method==='thread/list')reply(m.id,{data:[stored('saved-remote-session')]});
+if(m.method==='thread/list')reply(m.id,{data:['saved-remote-session','another-session','pending-session'].map(stored)});
 if(m.method==='thread/read')reply(m.id,{thread:stored(m.params.threadId)});
-if(m.method==='thread/turns/list')reply(m.id,{data:m.params.threadId==='saved-remote-session'
+if(m.method==='thread/turns/list'){
+appendFileSync('history-reads',m.params.threadId+'\\n');
+reply(m.id,{data:m.params.threadId==='saved-remote-session'
   ? [{id:'remote-saved-turn',status:'completed',items:[{id:'remote-saved-reply',type:'agentMessage',text:'Original device history'}]}] : []});
+}
 if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))appendFileSync('delivered',readFileSync(m.params.input[0].text.slice(5)));const id=randomUUID();n++;reply(m.id,{turn:{id}});send({method:'turn/started',params:{threadId:'target-native-session',turn:{id}}});send({method:'item/agentMessage/delta',params:{threadId:'target-native-session',turnId:id,itemId:'answer'+n,delta:'REMOTE:'+m.params.input[0].text}});send({method:'turn/completed',params:{threadId:'target-native-session',turn:{id,status:'completed'}}})}
 });}`);
   const make=(native:typeof target,managed?:ConstructorParameters<typeof ExternalAgentsService>[0]['managed'])=>new ExternalAgentsService({kernel:native.client,spawn:native.service.spawn,
@@ -70,9 +73,15 @@ if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))append
   const selection = { configurationId: 'remote-only', resourceOwner };
   const { sessions } = await service.scanNativeSessions(selection, 'principal');
   const joined: ExternalNativeJoinReceipt[] = [];
-  await service.importNativeThreads([{ configurationId: 'remote-only', reference: sessions[0]!.reference, key: 'import-remote' }],
-    resourceOwner, 'principal', async receipt => { joined.push(receipt); });
-  expect(joined).toEqual([{ key: 'import-remote', id: expect.any(String), adoptionStatus: 'added' }]);
+  let stopped = false;
+  await service.importNativeThreads(sessions.map((session, index) => ({
+    configurationId: 'remote-only', reference: session.reference, key: String(index),
+  })), resourceOwner, 'principal', async receipt => { joined.push(receipt); }, undefined, {
+    stopped: () => stopped, progress: async (key, stage) => { if (key === '1' && stage.step === 'write') stopped = true; },
+  });
+  expect(joined).toEqual(['0', '1'].map(key => ({ key, id: expect.any(String), adoptionStatus: 'added' })));
+  expect((await readFile(path.join(target.root, 'probe', 'history-reads'), 'utf8')).trim().split('\n'))
+    .toEqual(['saved-remote-session', 'another-session']);
   const thread = await runtime.thread((joined[0] as { id: string }).id);
   expect((await runtime.threadView({ threadId: thread.thread_id, branchId: thread.main_branch_id, historyLimit: 10 })).history[0]?.content)
     .toMatchObject({ content: { text: 'Original device history' } });

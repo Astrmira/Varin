@@ -387,18 +387,15 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
     async externalNativeSessions(principal, input, signal) {
       const canRead = nativeSessionAccess(principal, input.coordinatorHostId, !!options.externalNativeSessions);
       const query = input.query;
-      if (!query || !['list', 'read', 'fork', 'rename'].includes(query.action) || typeof input.configurationId !== 'string' ||
+      if (!query || !['list', 'read', 'fork'].includes(query.action) || typeof input.configurationId !== 'string' ||
           (query.action === 'read' && !validNativeHistoryRead(query)) ||
           (query.action === 'list' && ((query.cursor !== undefined && typeof query.cursor !== 'string') ||
             (query.scan !== undefined && query.scan !== true) || (query.cwd !== undefined && typeof query.cwd !== 'string') ||
             (query.search !== undefined && typeof query.search !== 'string'))) ||
           (query.action !== 'list' && (typeof query.nativeId !== 'string' || typeof query.namespace !== 'string')) ||
           (query.action === 'fork' && query.cwd !== undefined && typeof query.cwd !== 'string') ||
-          (query.action === 'rename' && (typeof query.title !== 'string' || !query.title.trim())) ||
           (query.action === 'fork' && query.checkpoint !== undefined && typeof query.checkpoint !== 'string'))
         throw new SourceAdmissionError('source_changed');
-      if (query.action === 'rename' && !principal.capabilities.includes('filesystem:write'))
-        throw new SourceAdmissionError('source_authority_denied');
       return options.externalNativeSessions!(input.configurationId, query, options.hostId, canRead, signal);
     },
     async externalNativeHistoryBatch(principal, input, report, signal) {

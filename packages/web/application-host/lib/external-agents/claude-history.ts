@@ -8,7 +8,8 @@ type Sdk = typeof import('@anthropic-ai/claude-agent-sdk');
 function summary(session: import('@anthropic-ai/claude-agent-sdk').SDKSessionInfo): NativeSessionMetadata | undefined {
   if (!session.cwd || !session.sessionId) return undefined;
   return { nativeId: session.sessionId, cwd: session.cwd, title: session.customTitle || session.summary || session.firstPrompt || 'Claude Code',
-    updatedAt: session.lastModified, state: 'unknown', forkAtTurn: true, rename: true };
+    updatedAt: session.lastModified, state: 'unknown', forkAtTurn: true,
+    ...(session.fileSize === undefined ? {} : { recordBytes: session.fileSize }) };
 }
 
 /** Run in the worker launched with Claude's own config directory and OS environment. */
@@ -26,11 +27,6 @@ export async function claudeHistoryRequest(sdk: Sdk, method: string, params: Rec
     return { session: session ? summary(session) : undefined };
   }
   const dir = String(params.cwd);
-  if (method === 'history/rename') {
-    await sdk.renameSession(sessionId, String(params.title), { dir });
-    const session = await sdk.getSessionInfo(sessionId, { dir });
-    return { session: session ? summary(session) : undefined };
-  }
   if (method === 'history/fork') {
     const { sessionId: copyId } = await sdk.forkSession(sessionId, {
       dir, ...(typeof params.checkpoint === 'string' ? { upToMessageId: params.checkpoint } : {}),
@@ -82,14 +78,6 @@ export async function queryClaudeSessions(peer: HarnessTransport, namespace: str
   if (!session || session.nativeId !== query.nativeId || !await canRead(session.cwd))
     throw new ExternalAgentError('native_session_missing', 'The original Claude Code session is unavailable', 404);
   if (query.action === 'describe') return { action: 'describe', namespace, session };
-  if (query.action === 'rename') {
-    if (session.title === query.title) return { action: 'rename', namespace, session };
-    const updated = await peer.request('history/rename', { nativeId: query.nativeId, cwd: session.cwd, title: query.title }, { signal });
-    const renamed = updated.session as NativeSessionMetadata | undefined;
-    if (renamed?.nativeId !== session.nativeId || renamed.cwd !== session.cwd || renamed.title !== query.title)
-      throw new ExternalAgentError('native_rename_unconfirmed', 'Refresh the original Claude Code session to verify its title', 409);
-    return { action: 'rename', namespace, session: renamed };
-  }
   if (query.action === 'fork') {
     const result = await peer.request('history/fork', { nativeId: query.nativeId, cwd: session.cwd, checkpoint: query.checkpoint }, { signal });
     if (typeof result.nativeId !== 'string' || !result.nativeId || result.nativeId === query.nativeId)

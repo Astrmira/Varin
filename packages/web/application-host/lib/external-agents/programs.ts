@@ -69,7 +69,7 @@ export function createExternalPrograms(options: {
   const gateways = new Set<() => Promise<void>>();
   const probeDirectory = path.join(options.directory, 'probe');
   const readPiSessions = createPiSessionReader();
-  type Read = (query: NativeSessionQuery) => Promise<NativeSessionResult>;
+  type Read = (query: NativeSessionQuery, readProgress?: (fraction: number) => Promise<void>) => Promise<NativeSessionResult>;
   async function withNativeReader<T>(config: ExternalAgentConfiguration, hostId: string, canRead: (cwd: string) => Promise<boolean>,
     use: (read: Read) => Promise<T>, signal?: AbortSignal, programDirectory?: string): Promise<T> {
     const harness = requireNativeSessionReader(config);
@@ -78,16 +78,14 @@ export function createExternalPrograms(options: {
     const store = await nativeSessionStore(config, env, hostId);
     if (!store) throw new ExternalAgentError('native_store_unavailable', 'Configure an absolute Agent session directory to browse sessions');
     const { root, namespace } = store;
-    const read = (reader: Read) => use(async query => {
+    const read = (reader: Read) => use(async (query, readProgress) => {
       signal?.throwIfAborted();
       if (query.action !== 'list' && query.namespace !== namespace)
         throw new ExternalAgentError('native_reference_expired', 'The original Agent session store changed', 409);
       if (query.action === 'fork' && harness === 'pi')
         throw new ExternalAgentError('native_fork_unsupported', 'This Agent has no supported native fork operation', 409);
-      if (query.action === 'rename' && (harness === 'pi' || harness === 'acp'))
-        throw new ExternalAgentError('native_rename_unsupported', 'This Agent has no supported native rename operation', 409);
       return query.action === 'list' && query.scan && (harness === 'codex' || harness === 'acp')
-        ? scanNativeDirectory(query, namespace, reader, signal) : reader(query);
+        ? scanNativeDirectory(query, namespace, reader, signal) : reader(query, readProgress);
     });
     if (harness === 'pi') return read(input => readPiSessions(root, namespace, input, canRead, signal));
     await mkdir(probeDirectory, { recursive: true });
@@ -106,7 +104,7 @@ export function createExternalPrograms(options: {
         if (harness === 'claude') return await read(input => queryClaudeSessions(peer, namespace, input, canRead, signal));
         if (harness === 'acp') return await read(await createAcpSessionReader(peer, namespace, canRead, signal));
         await initializeCodex(peer, signal);
-        return await read(input => queryCodexSessions(peer, namespace, input, canRead, signal));
+        return await read((input, progress) => queryCodexSessions(peer, namespace, input, canRead, signal, progress, root));
       } finally { await peer.close(); }
     } finally {
       await gateway?.release();
@@ -116,23 +114,28 @@ export function createExternalPrograms(options: {
     canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal, programDirectory?: string) {
     return withNativeReader(config, hostId, canRead, read => read(query), signal, programDirectory);
   }
-  function nativeHistoryBatch(config: ExternalAgentConfiguration, queries: NativeHistoryRead[], hostId: string,
+  async function nativeHistoryBatch(config: ExternalAgentConfiguration, queries: NativeHistoryRead[], hostId: string,
     canRead: (cwd: string) => Promise<boolean>, report: NativeHistoryReporter, signal?: AbortSignal, programDirectory?: string) {
+    if (!queries.length) return;
+    if (config.harness !== 'pi') await report({ index: 0, stage: { step: 'launch' } });
     return withNativeReader(config, hostId, canRead, async read => {
       for (const [index, query] of queries.entries()) {
+        await report({ index, stage: { step: 'read' } });
+        const progress = async (fraction: number) => { await report({ index, stage: { step: 'read', fraction } }); };
         let receipt: NativeHistoryReceipt;
         try {
           // The scan lists ACP sessions across directories. Retain the verified
           // directory in this reader as it visits each requested native ID.
           const { cwd, ...selected } = query;
-          const history = await read(config.harness === 'acp' ? selected : query);
-          if (history.action !== 'read' || history.nextCursor !== undefined) throw new Error('Invalid complete session history');
+          const history = await read(config.harness === 'acp' ? selected : query, progress);
+          if (history.action !== 'read') throw new Error('Invalid native history result');
           receipt = { index, history };
         } catch (error) {
           signal?.throwIfAborted();
           receipt = { index, error: error instanceof Error ? error.message : String(error) };
         }
-        await report(receipt);
+        if ('history' in receipt) await progress(1);
+        if (await report(receipt) === false) return;
       }
     }, signal, programDirectory);
   }

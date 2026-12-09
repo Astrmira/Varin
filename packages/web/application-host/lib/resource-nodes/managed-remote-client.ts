@@ -641,7 +641,7 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       providerBindings.delete(key);
     };
     const sourceResponse = (
-      name: 'attachmentContent' | 'terminalStream' | 'processSubscribe' | 'workspaceAsset' | 'externalNativeHistoryBatch',
+      name: 'attachmentContent' | 'terminalStream' | 'processSubscribe' | 'workspaceAsset' | 'externalNativeHistoryBatch' | 'externalNativeHistoryAdvance',
       input: { coordinatorHostId: string }, signal?: AbortSignal,
     ) => {
       if (input.coordinatorHostId !== options.coordinatorHostId) throw new Error('Managed stream belongs to another coordinator');
@@ -704,7 +704,11 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
           throw new Error('The execution device does not offer batch session history');
         for await (const event of readJsonLines<NativeHistoryBatchEvent>(response.body, signal)) {
           if (event.kind === 'done') return;
-          await report(event.receipt);
+          if (await report(event.update) === false) return;
+          if (!('stage' in event.update) && event.update.index + 1 < input.reads.length) {
+            const advance = { coordinatorHostId: input.coordinatorHostId, batchId: input.batchId, index: event.update.index };
+            await sourceResponse('externalNativeHistoryAdvance', advance, signal);
+          }
         }
         throw new Error('The execution device disconnected before returning all sessions');
       },

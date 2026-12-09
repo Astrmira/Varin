@@ -12,6 +12,7 @@ import type { ExternalNativeJoinReceipt } from '@varin/application-client';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -50,9 +51,8 @@ createInterface({ input: process.stdin }).on('line', line => {
     reply(m.id,{thread:{id:session}});
   }
   const cwd = fileURLToPath(new URL('.', import.meta.url));
-  const titles = new URL('./native-titles.json', import.meta.url);
-  const names = existsSync(titles) ? JSON.parse(readFileSync(titles, 'utf8')) : {};
-  const stored = id => ({id, cwd, name: names[id] ?? 'Stored Codex session', status: {type: 'idle'}});
+  const stored = id => ({id, cwd, name: 'Stored Codex session', status: {type: 'idle'},
+    createdAt: 1000, updatedAt: 1299, path: fileURLToPath(new URL('./' + id + '.jsonl', import.meta.url))});
   if (m.method === 'thread/list') {
     if (existsSync(new URL('./hold-native-list', import.meta.url))) {
       writeFileSync(new URL('./native-list-started', import.meta.url), '');
@@ -63,11 +63,6 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
   }
   if (m.method === 'thread/read') reply(m.id, {thread:stored(m.params.threadId)});
-  if (m.method === 'thread/name/set') {
-    names[m.params.threadId] = m.params.name;
-    writeFileSync(titles, JSON.stringify(names));
-    reply(m.id, {});
-  }
   if (m.method === 'thread/turns/list') {
     const catalog = new URL('./batch-history.json', import.meta.url);
     if (existsSync(catalog)) {
@@ -281,10 +276,6 @@ it('copies a saved native checkpoint once across concurrent retries and binds th
   expect((await runtime.threadView({ threadId: copy.threadId, branchId: copy.branchId, historyLimit: 20 })).history.at(-1)?.content).toMatchObject({ content: { text: 'Saved reply' } });
   const nativeRequests = (await readFile(path.join(directory, 'copy-requests'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   expect(nativeRequests).toEqual([{ threadId: 'stored-thread', excludeTurns: true, lastTurnId: 'checkpoint' }]);
-  const renamed = await service.renameNativeSession({ ...selection, reference, title: 'Original renamed' }, null);
-  expect(renamed).toMatchObject({ reference, title: 'Original renamed' });
-  expect((await service.nativeSessions(selection, null)).sessions[0]?.title).toBe('Original renamed');
-  expect((await runtime.thread(copy.threadId)).title).not.toBe('Original renamed');
 });
 
 it('refreshes a reopened bound conversation from native history without connecting its live prompt', async () => {
@@ -380,14 +371,19 @@ it('scans, adopts into the matching project, and requires confirmation for a del
 
 it('streams independent import receipts and reads a 300-turn history in one Codex process', async () => {
   const { directory, service, processes, native } = await fixture();
+  vi.stubEnv('CODEX_HOME', directory);
+  const rollout = 'Rollout on the execution device';
+  await writeFile(path.join(directory, 'long-session.jsonl'), rollout);
   const turns = Array.from({ length: 300 }, (_, index) => ({
-    id: `turn-${index}`, status: 'completed', items: [{ id: `reply-${index}`, type: 'agentMessage', text: `Reply ${index}` }],
+    id: `turn-${index}`, startedAt: 1000 + index, status: 'completed',
+    items: [{ id: `reply-${index}`, type: 'agentMessage', text: `Reply ${index}` }],
   }));
   await writeFile(path.join(directory, 'batch-history.json'), JSON.stringify({
     'long-session': turns.slice().reverse(), 'broken-session': null, 'last-session': [turns[0]],
   }));
   const selection = { configurationId: 'fixture' };
   const { sessions } = await service.scanNativeSessions(selection, null);
+  expect(sessions.map(session => session.recordBytes)).toEqual([Buffer.byteLength(rollout), undefined, undefined]);
   const preview = await service.nativeHistory({ ...selection, reference: sessions[0]!.reference }, null);
   expect(preview.turns.map(turn => turn.nativeId)).toEqual(turns.slice(-20).map(turn => turn.id));
   expect(preview.nextCursor).toBeDefined();
@@ -395,6 +391,8 @@ it('streams independent import receipts and reads a 300-turn history in one Code
   await writeFile(log, '');
   const previousProcesses = processes.length;
   const results: ExternalNativeJoinReceipt[] = [];
+  const stages: Array<[string, string]> = [];
+  const fractions: number[] = [];
   const imports = sessions.map((session, index) => ({ ...selection, reference: session.reference, key: String(index) }));
   const runtime = new AgentRuntimeClient(native.client);
   await service.importNativeThreads(imports, undefined, null, async result => {
@@ -407,7 +405,10 @@ it('streams independent import receipts and reads a 300-turn history in one Code
     const view = await runtime.threadView({ threadId: result.id, branchId: thread.main_branch_id, historyLimit: 300 });
     expect(view.history.map(item => (item.content as { content: { text: string } }).content.text))
       .toEqual(turns.map(turn => turn.items[0]!.text));
-  });
+  }, undefined, { progress: async (key, stage) => {
+    stages.push([key, stage.step]);
+    if (key === '0' && stage.step === 'read' && stage.fraction !== undefined) fractions.push(stage.fraction);
+  } });
   expect(results).toEqual([
     { key: '0', id: expect.any(String), adoptionStatus: 'added' },
     { key: '1', error: 'Original session could not be read' },
@@ -415,6 +416,9 @@ it('streams independent import receipts and reads a 300-turn history in one Code
   ]);
   expect(processes.slice(previousProcesses)).toHaveLength(1);
   expect(processes.at(-1)?.exitConfirmed).toBe(true);
+  expect(stages.filter(([, step]) => step === 'launch')).toEqual([['0', 'launch']]);
+  expect(stages.filter(([, step]) => step === 'write')).toEqual([['0', 'write'], ['2', 'write']]);
+  expect(fractions).toEqual([49, 99, 149, 199, 249].map(elapsed => elapsed / 299).concat(1));
 });
 
 it('closes the temporary native directory process when a scan is cancelled', async () => {

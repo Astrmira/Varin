@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
 import { ExternalAgentError, type ExternalContentBlock, type ExternalItem, type ExternalNativeActivity, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { HarnessProtocolError, clientInfo, record, text, type HarnessTransport, type RecordValue } from './transport.js';
 import { nativePages, selectNativeHistory, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
@@ -8,30 +9,21 @@ type HistoryItem = Omit<ExternalItem, 'turnId'>;
 
 export async function queryCodexSessions(
   peer: HarnessTransport, namespace: string, query: NativeSessionQuery,
-  canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal,
+  canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal, progress?: (fraction: number) => Promise<void>, store?: string,
 ): Promise<NativeSessionResult> {
   if (query.action === 'list') {
     const page = await listCodexSessions(peer, query, signal);
-    const allowed = await Promise.all(page.sessions.map(session => canRead(session.cwd)));
-    return { action: 'list', namespace, ...page, sessions: page.sessions.filter((_session, index) => allowed[index]) };
+    const sessions = await Promise.all(page.sessions.map(async ({ session, rollout }) => {
+      if (!await canRead(session.cwd)) return [];
+      const recordBytes = query.scan && store ? await codexRecordBytes(rollout, store) : undefined;
+      return [{ ...session, ...(recordBytes === undefined ? {} : { recordBytes }) }];
+    }));
+    return { action: 'list', namespace, nextCursor: page.nextCursor, sessions: sessions.flat() };
   }
   const session = await readCodexSession(peer, query.nativeId, signal);
   if (!await canRead(session.cwd))
     throw new ExternalAgentError('native_session_missing', 'The original Codex session is unavailable', 404);
   if (query.action === 'describe') return { action: 'describe', namespace, session };
-  if (query.action === 'rename') {
-    const { nativeId: threadId, title: name } = query;
-    if (session.title === name) return { action: 'rename', namespace, session };
-    await peer.request('thread/name/set', { threadId, name }, { signal }).catch(error => {
-      if (error instanceof HarnessProtocolError && error.code === -32601)
-        throw new ExternalAgentError('native_rename_unsupported', 'This Codex version does not offer native rename', 409);
-      throw error;
-    });
-    const updated = await readCodexSession(peer, threadId, signal);
-    if (updated.title !== name || updated.cwd !== session.cwd)
-      throw new ExternalAgentError('native_rename_unconfirmed', 'Refresh the original Codex session to verify its title', 409);
-    return { action: 'rename', namespace, session: updated };
-  }
   if (query.action === 'fork') {
     if (session.state === 'active') throw new ExternalAgentError('native_session_busy', 'Stop the original Codex execution before copying it', 409);
     let observed: NativeSessionMetadata | undefined;
@@ -60,8 +52,15 @@ export async function queryCodexSessions(
     filename => readObservedImage(filename, canRead, signal), query.complete ? undefined : 20);
   if (!query.complete) return { action: 'read', namespace, session, ...await read(query.cursor) };
   const pages: ExternalNativeHistoryTurn[][] = [];
+  const start = session.createdAt, end = session.updatedAt;
+  let fraction = 0;
   for await (const page of nativePages(undefined, read, signal)) {
     pages.push(page.turns);
+    if (progress && page.nextCursor && start !== undefined && end !== undefined && end > start) {
+      const oldest = page.turns.reduce((minimum, turn) => Math.min(minimum, turn.createdAt ?? Infinity), Infinity);
+      const next = Math.min(.99, (end - oldest) / (end - start));
+      if (next > fraction) { fraction = next; await progress(next); }
+    }
     if (query.through && page.turns.some(turn => turn.nativeId === query.through)) break;
   }
   return { action: 'read', namespace, session, ...selectNativeHistory(pages.reverse().flat(), query) };
@@ -153,13 +152,13 @@ function codexSession(raw: RecordValue): NativeSessionMetadata | undefined {
   return {
     nativeId, cwd, title: text(raw.name).trim() || text(raw.preview).trim() || 'Codex',
     updatedAt: milliseconds(raw.updatedAt),
+    createdAt: milliseconds(raw.createdAt),
     state: status === 'active' ? 'active' : status === 'idle' ? 'idle' : 'unknown',
     forkAtTurn: true,
-    rename: true,
   };
 }
 
-export async function listCodexSessions(
+async function listCodexSessions(
   peer: HarnessTransport, query: { cursor?: string; cwd?: string; search?: string }, signal?: AbortSignal,
 ) {
   const page = await peer.request('thread/list', {
@@ -168,7 +167,20 @@ export async function listCodexSessions(
     modelProviders: [], limit: 25,
   }, { signal });
   if (!Array.isArray(page.data)) throw new Error('Codex returned an invalid session list');
-  return { sessions: page.data.map(record).map(codexSession).filter(value => value !== undefined), nextCursor: text(page.nextCursor) || undefined };
+  return { sessions: page.data.map(record).flatMap(value => {
+    const session = codexSession(value);
+    return session ? [{ session, rollout: text(value.path) }] : [];
+  }), nextCursor: text(page.nextCursor) || undefined };
+}
+
+async function codexRecordBytes(filename: string, store: string) {
+  if (!path.isAbsolute(filename)) return undefined;
+  const canonical = await realpath(filename).catch(() => undefined);
+  if (!canonical || path.extname(canonical) !== '.jsonl') return undefined;
+  const relative = path.relative(store, canonical);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined;
+  const details = await stat(canonical).catch(() => undefined);
+  return details?.isFile() ? details.size : undefined;
 }
 
 export async function readCodexSession(peer: HarnessTransport, nativeId: string, signal?: AbortSignal) {

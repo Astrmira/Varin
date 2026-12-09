@@ -2,6 +2,7 @@ import {sendResourceAsset} from '../workspace/asset-response.js';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
 import {writeTerminalFrame} from '../terminal/stream-backpressure.js';
 import { writeJsonLine } from '../platform/json-stream.js';
 import type { NativeHistoryBatchEvent } from '../external-agents/native-sessions.js';
@@ -296,7 +297,7 @@ export function registerManagedRemoteRoutes(
 
   const stream = (name: ManagedSourceStreamMethod, handler: Parameters<typeof managedRoute>[0]) => {
     const { method, path } = managedSourceStreamRoutes[name];
-    const observes = name === 'processSubscribe' || name === 'terminalStream' || name === 'externalNativeHistoryBatch';
+    const observes = name === 'processSubscribe' || name === 'terminalStream' || name === 'externalNativeHistoryBatch' || name === 'externalNativeHistoryAdvance';
     app[method === 'POST' ? 'post' : 'put'](base + path, requireAuth, requireSourceAuth, route(handler, () => observes));
   };
 
@@ -339,15 +340,39 @@ export function registerManagedRemoteRoutes(
     try{await service.sources().terminalStream(principals.get(request)!,input,frame=>writeTerminalFrame(response,frame,controller.signal),controller.signal);if(!response.destroyed)response.end();}finally{response.off('close',close);}
   });
 
+  const nativeHistoryGates = new Map<string, { index: number; ready: EventEmitter } | null>();
+  const nativeHistoryKey = (request: Request, coordinator: unknown, batch: unknown) => {
+    authorize(request, coordinator);
+    return JSON.stringify([principals.get(request)!.principalId, coordinator, asString(batch, 'Native history batch')]);
+  };
   stream('externalNativeHistoryBatch', async (request, response) => {
     const input = value(request.body) as unknown as Parameters<ManagedSourceService['externalNativeHistoryBatch']>[1];
-    authorize(request, input.coordinatorHostId);
-    await whileResponseOpen(response, async signal => {
-      const send = (event: NativeHistoryBatchEvent) => writeJsonLine(response, event, signal);
-      await service.sources().externalNativeHistoryBatch(principals.get(request)!, input, receipt => send({ kind: 'result', receipt }), signal);
-      await send({ kind: 'done' });
-      response.end();
-    });
+    const key = nativeHistoryKey(request, input.coordinatorHostId, input.batchId);
+    if (nativeHistoryGates.has(key)) throw new InvalidManagedRequest('Native history batch is already active');
+    nativeHistoryGates.set(key, null);
+    try {
+      await whileResponseOpen(response, async signal => {
+        const send = (event: NativeHistoryBatchEvent) => writeJsonLine(response, event, signal);
+        await service.sources().externalNativeHistoryBatch(principals.get(request)!, input, async update => {
+          if ('stage' in update || update.index + 1 === input.reads.length) return send({ kind: 'update', update });
+          // The coordinator settles this session before giving the reader its next one.
+          const ready = new EventEmitter();
+          nativeHistoryGates.set(key, { index: update.index, ready });
+          await Promise.all([once(ready, 'advance', { signal }), send({ kind: 'update', update })]);
+          nativeHistoryGates.set(key, null);
+        }, signal);
+        await send({ kind: 'done' });
+        response.end();
+      });
+    } finally { nativeHistoryGates.delete(key); }
+  });
+  stream('externalNativeHistoryAdvance', async (request, response) => {
+    const input = value(request.body);
+    const key = nativeHistoryKey(request, input.coordinatorHostId, input.batchId);
+    const gate = nativeHistoryGates.get(key);
+    if (!gate || gate.index !== input.index) throw new InvalidManagedRequest('Native history batch has no matching result');
+    gate.ready.emit('advance');
+    response.status(204).end();
   });
 
   stream('workspaceAsset', async (request,response) => {
