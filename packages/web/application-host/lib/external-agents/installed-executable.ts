@@ -62,19 +62,27 @@ async function findPackageProgram(modules: string[], name: string, command: stri
   }
 }
 
+/** Inspect manifests using the installed package's own lookup paths. */
+async function installedDependencyManifest(issuer: string, name: string): Promise<string | undefined> {
+  for (const directory of createRequire(issuer).resolve.paths(name) ?? []) {
+    const manifest = await realpath(path.join(directory, name, 'package.json')).catch(() => undefined);
+    if (manifest) return manifest;
+  }
+}
+
 /** Follow the installed bridge's Node dependencies, including hoisted packages. */
 export async function findClaudeAcpExecutable(bridgeRoots: string[], platform: NodeJS.Platform, arch: string): Promise<string | undefined> {
   for (const root of bridgeRoots) {
     const manifest = await realpath(path.join(root, 'package.json')).catch(() => undefined);
     if (!manifest) continue;
     try {
-      const bridge = createRequire(manifest);
-      if (bridge(manifest).name !== claudeBridge) continue;
-      const sdk = createRequire(bridge.resolve(claudeSdk));
+      if (JSON.parse(await readFile(manifest, 'utf8')).name !== claudeBridge) continue;
+      const sdk = await installedDependencyManifest(manifest, claudeSdk);
+      if (!sdk) continue;
       const target = `${claudeSdk}-${platform}-${arch}`;
       for (const pkg of platform === 'linux' ? [target, `${target}-musl`] : [target]) {
-        let packageFile: string;
-        try { packageFile = sdk.resolve(`${pkg}/package.json`); } catch { continue; }
+        const packageFile = await installedDependencyManifest(sdk, pkg);
+        if (!packageFile) continue;
         const executable = path.join(path.dirname(packageFile), platform === 'win32' ? 'claude.exe' : 'claude');
         if (await isFile(executable)) return executable;
       }

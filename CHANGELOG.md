@@ -3,6 +3,20 @@
 All notable changes to Varin are recorded here. The project is pre-1.0; the
 private runtime protocol and product surfaces still move together.
 
+## 0.9.63 - 2026-12-09
+
+### English
+
+- Fixed Docker builds for the resource node. Varin locates an installed Claude Code executable through package manifests, including hoisted installations.
+
+[Changes since 0.9.62](https://github.com/Astrmira/Varin/compare/v0.9.62...v0.9.63)
+
+### 中文
+
+- 修复 Docker 资源节点镜像构建。Varin 通过已安装软件包的清单定位 Claude Code，也支持依赖安装在上级目录的情况。
+
+[查看 0.9.62 以来的改动](https://github.com/Astrmira/Varin/compare/v0.9.62...v0.9.63)
+
 ## 0.9.62 - 2026-12-09
 
 ### English

@@ -53,7 +53,7 @@
     },
     "packages/web": {
       "name": "@varin/web",
-      "version": "0.9.62",
+      "version": "0.9.63",
       "dependencies": {
         "@varin/application-client": "workspace:*",
         "@varin/extension-builtins": "workspace:*",
