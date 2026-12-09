@@ -20,6 +20,7 @@ import { toast } from '@/components/ui';
 import { ActiveEditorSuggestion } from '../conversation/ActiveEditorSuggestion';
 import { MessageHandoff, MessageHandoffContext } from '../conversation/messageHandoff';
 import { MessageEditTarget } from '../conversation/MessageEditTarget';
+import type { ChatUserMessage } from '../conversation/types';
 import { isChatTimelineTailVisible } from '../conversation/chatTimelineScrollState';
 import { useTimelineViewStore } from '../conversation/timelineViewStore';
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
@@ -150,8 +151,15 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const draft = useThreadDraftStore(state => state.drafts[draftKey] ?? EMPTY_THREAD_DRAFT);
   const messageEdit = readOnly ? undefined : draft.messageEdit;
   const editedEntryId = messageEdit?.request.entryId;
-  const [inlineEditorTarget, setInlineEditorTarget] = React.useState<HTMLDivElement | null>(null);
-  const editTarget = React.useMemo(() => editedEntryId ? { entryId: editedEntryId, mount: setInlineEditorTarget } : null, [editedEntryId]);
+  const editKey = messageEdit?.request.key;
+  const [inlineMount, setInlineMount] = React.useState<{ key: string; node: HTMLDivElement } | null>(null);
+  const mountInlineEditor = React.useCallback((node: HTMLDivElement | null) => {
+    setInlineMount(node && editKey ? { key: editKey, node } : null);
+  }, [editKey]);
+  const inlineEditorTarget = inlineMount?.key === editKey ? inlineMount?.node ?? null : null;
+  const editTarget = React.useMemo(() => editedEntryId
+    ? { entryId: editedEntryId, mount: mountInlineEditor, ready: inlineEditorTarget !== null }
+    : null, [editedEntryId, mountInlineEditor, inlineEditorTarget]);
   const setText = React.useCallback((value: React.SetStateAction<string>) => useThreadDraftStore.getState().patch(draftKey, current => ({ text: typeof value === 'function' ? value(current.text) : value })), [draftKey]);
   const setImages = React.useCallback((value: React.SetStateAction<ImageAttachment[]>) => useThreadDraftStore.getState().patch(draftKey, current => ({ images: typeof value === 'function' ? value(current.images) : value })), [draftKey]);
   const setMaterials = React.useCallback((value: React.SetStateAction<ThreadMaterialAttachment[]>) => useThreadDraftStore.getState().patch(draftKey, current => ({ materials: typeof value === 'function' ? value(current.materials) : value })), [draftKey]);
@@ -467,14 +475,20 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     await projection.current?.refresh();
   } });
   const pending = actionPending || recovery.blocked || draft.firstSend?.status === 'sending';
-  const canEditMessage = !readOnly && !active && !pending && !messageEdit && !history.connecting && snapshot &&
+  const canEditMessage = !readOnly && !active && !pending && !messageEdit && !history.connecting && branch && snapshot &&
     !draft.pendingInput && (!delegated || harness) && !harness?.terminalOpen && !snapshot.inputs.some(input => input.state === 'queued') &&
     (harness?.harness !== 'acp' || harnessCapabilities?.historyFork === true);
-  const beginMessageEdit = (entryId: string) => act(async () => {
-    const generation = identityGeneration.current;
-    const original = await api.prepareNavigation({ ...identity, entryId });
-    if (generation !== identityGeneration.current || host !== getRuntimeEndpointGeneration()) return;
-    if (original.editorText === undefined) throw new Error(t('chat.messageEdit.unavailable'));
+  const beginMessageEdit = (entryId: string, message: ChatUserMessage) => {
+    if (!canEditMessage) return;
+    if (typeof message.content !== 'string') { toast.error(t('chat.messageEdit.unavailable')); return; }
+    const original = restoreDraftReferences({
+      identity, editorText: message.content, editorContentReferences: message.contentReferences,
+      editorContentReferenceOccurrences: message.contentReferenceOccurrences, editorAttachments: message.fileAttachments,
+      editorAttachmentImageReferences: message.attachmentImageReferences,
+      storedImages: { identity, holder: { kind: 'history', itemId: entryId }, parts: message.imageParts ?? [] },
+    });
+    resourceFailure.current = null;
+    setError(undefined);
     useThreadDraftStore.getState().patch(draftKey, current => {
       const previous: MessageDraftContents = {
         text: current.text, images: current.images, files: current.files, materials: current.materials,
@@ -482,10 +496,10 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         markerObjects: current.markerObjects, selectedAttachments: current.selectedAttachments,
         retainedContentReferences: current.retainedContentReferences, directoryImports: current.directoryImports,
       };
-      return { ...restoreDraftReferences({ ...original, identity }), files: [], materials: [], directoryImports: undefined,
-        messageEdit: { previous, request: { ...identity, key: crypto.randomUUID(), entryId, expectedHeadId: original.expectedHeadId } } };
+      return { ...original, files: [], materials: [], directoryImports: undefined, sendError: undefined,
+        messageEdit: { previous, request: { ...identity, key: crypto.randomUUID(), entryId, expectedHeadId: branch.head ?? null } } };
     });
-  });
+  };
   const cancelMessageEdit = React.useCallback(() => {
     const store = useThreadDraftStore.getState();
     const current = store.drafts[draftKey];
@@ -755,8 +769,10 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       onQuestion={operationId => { setQuestionOperation(operationId); setQuestionReveal(value => value + 1); }}
       onFork={!harness && !readOnly && snapshot && !history.connecting && !pending && onBranchCreated ? id => void forkFrom(id) : undefined}
       onRecover={!recoveryDisabled && !history.connecting && !pending && snapshot ? id => { void recovery.recover(id); } : undefined}
-      onEdit={canEditMessage ? id => { void beginMessageEdit(id); } : undefined}
+      onEdit={canEditMessage ? beginMessageEdit : undefined}
       footer={<>
+      {messageEdit?.appliedHead !== undefined && !visibleHistory.some(item => item.id === editedEntryId) &&
+        <div className="chat-message-column" ref={mountInlineEditor} />}
       {snapshot?.harnessReview && run && <ChatRunFailureCard title={t('external.harnessReviewTitle')} retryLabel={t('external.harnessReviewAction')}
         message={t('external.harnessReviewMessage')}
         retry={readOnly || pending ? undefined : () => { void act(async () => {
@@ -813,8 +829,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         return saved;
       }} onCancel={input => act(() => api.cancelInput(input.id, input.revision), true)}
       onSendNow={(!harness || harnessCapabilities?.steering) && active && run ? input => act(() => api.sendInputNow(input.id, input.revision, run.id)) : undefined} />}</div>
-    <InlineMessageEditor target={inlineEditorTarget} editing={Boolean(messageEdit)}
-      detached={messageEdit?.appliedHead !== undefined && !visibleHistory.some(item => item.id === editedEntryId)} cancel={cancelMessageEdit}>
+    <InlineMessageEditor target={inlineEditorTarget} editing={Boolean(messageEdit)} cancel={cancelMessageEdit}>
     {(!messageEdit && workflows.directed) || <form className="space-y-2" onSubmit={event => {
       event.preventDefault();
       const requestedMode = submitMode.current ?? inputMode;
@@ -942,7 +957,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           ? { outgoingMessage: undefined } : {});
       }));
     }}>
-      {messageEdit?.appliedHead !== undefined && <p role="status" className="px-1 typography-meta text-muted-foreground">{t('chat.messageEdit.retryDescription')}</p>}
+      {!messageEdit && <>
       {sourceCannotBeApplied && <p role="status" className="text-sm text-muted-foreground">The prepared workspace needs a new run. Keep the current workspace to queue this message, or wait for this run to finish.</p>}
       {pause && <p role="status" aria-label="Policy pause" className="text-sm text-muted-foreground">Paused: {pause.reason || 'Waiting for your explicit resume.'} Messages can be queued while paused.</p>}
       {policy?.preparation && <p role="status" aria-label="Strategy preparation" className="text-sm text-muted-foreground">{policy.preparation.status === 'preparing' ? 'The Host is preparing a strategy candidate.' : `The Host could not prepare the strategy candidate: ${policy.preparation.code ?? 'preparation failed'}`}</p>}
@@ -951,6 +966,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       {snapshot?.launch?.preparation_failure && <p role="alert" className="text-sm text-destructive">{t('chat.run.preparationFailed', { reason: (snapshot.launch.preparation_failure === 'credentials_unavailable' || snapshot.launch.preparation_failure === 'binding_changed')
         ? t(snapshot.launch.preparation_failure === 'binding_changed' ? 'calendar.failure.reason.binding_changed' : 'calendar.failure.reason.credentials_unavailable')
         : snapshot.launch.preparation_failure_detail ?? threadSourceFailureMessage(snapshot.launch.preparation_failure) ?? snapshot.launch.preparation_failure })}</p>}
+      </>}
       {draft.pendingInput?.status === 'unknown' && <p role="status" className="text-sm text-muted-foreground">{draft.pendingInput.kind === 'submit' && draft.pendingInput.acceptedRunId ? t('chat.send.goalPending') : t('chat.send.unconfirmed')}</p>}
       {(draft.pendingInput?.status === 'waiting' || Boolean(inboxObservations?.length)) && <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         {t('chat.send.waitingForHost')}
@@ -981,8 +997,8 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         onChange={event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void addFiles(files); }} />
       <input ref={pdfInput} type="file" multiple hidden aria-label={t('chat.attachments.choose')}
         onChange={event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void addFiles(files); }} />
-      {!botSurface && <AutoReviewBanner identity={identity} />}
-      {!harness && !botSurface && draft.goalArmed && <p className="px-2 typography-meta text-primary">{t('thread.composer.goalArmed')}</p>}
+      {!messageEdit && !botSurface && <AutoReviewBanner identity={identity} />}
+      {!messageEdit && !harness && !botSurface && draft.goalArmed && <p className="px-2 typography-meta text-primary">{t('thread.composer.goalArmed')}</p>}
       {harness?.terminalOpen && <Button type="button" variant="outline" disabled={pending} onClick={() => void act(() => openHarnessTerminal('resume'))}>{t('external.terminal.active')}</Button>}
       <ThreadComposer onReferenceSelect={reference => selectComposerFile(draftKey, reference)} attachmentCandidates={[...(draft.files ?? []).map(file => ({ id: file.id, name: file.filename, fileId: file.id })), ...composerHistoryAttachments(visibleHistory).map(attachment => ({ id: attachment.ref, name: attachment.filename, attachment }))]} referenceScope={referenceScope} commandActions={{ ...composerCommands, ...workflows.actions,
         ...(harnessTerminal ? { 'terminal-resume': { run: () => openHarnessTerminal('resume') },
@@ -998,7 +1014,6 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           })) } } : { kind: 'native' }}
         previewingSubmission={submissionPreview.editorText === text && Boolean(submissionPreview.message || previewEntryId)
           && (submissionPreview.status === 'preparing' || submissionPreview.status === 'dispatching')}
-        sendTitle={messageEdit ? t('chat.messageEdit.send') : undefined}
         permissionWorkspacePath={localWorkspacePath}
         agentControls={!harness && !botSurface && !snapshot?.thread.bot_id && !delegated ? <ThreadAgentControls workFocus={workFocus} pending={active} disabled={pending || Boolean(draft.firstSend || draft.pendingInput)}
           onWorkFocusChange={workFocus => useThreadDraftStore.getState().patch(draftKey, { workFocus })} /> : undefined}
@@ -1046,12 +1061,12 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           }} />} />
         </div>
       </ThreadComposer>
-      <div className="chat-input-column flex gap-2">
+      {!messageEdit && <div className="chat-input-column flex gap-2">
         {run && pause && <Button type="button" variant="outline" disabled={pending || run.cancel_requested} onClick={() => void act(() => api.resume(run.id, pause.wait_id))}>{t('chat.run.resume')}</Button>}
         {active && run && policyUpdate && policyIncompatible && <Button type="button" variant="outline" disabled={pending || run.cancel_requested} onClick={() => void act(() => api.restartPolicy(identity, run.id, policyUpdate.selection_id))}>Restart strategy state</Button>}
         {active && run && policyUpdate && policyUpdatePending && <Button type="button" variant="ghost" disabled={pending || run.cancel_requested} onClick={() => void act(() => api.cancelPolicyUpdate(identity, run.id, policyUpdate.selection_id))}>Cancel strategy update</Button>}
         {run && run.state !== 'failed' && launch?.startable && launch.requires_rebind && launch.preparation_failure && !pause && <Button type="button" variant="ghost" disabled={pending} onClick={() => void act(() => api.retryPreparation(run.id))}>{t('chat.run.retryPreparation')}</Button>}
-      </div>
+      </div>}
     </form>}
     </InlineMessageEditor>
     {!harness && !botSurface && <Departure present={empty} animated={sendDeparts} exit="sink" stagger=".varin-draft-starters > *" className="conversation-starters"><DraftPresetChips cwd={workspacePath ?? initialWorkspacePath} sessionId={identity.threadId} className="varin-draft-starters"

@@ -15,6 +15,7 @@ import { computerResultSummary } from './computerToolPresentation';
 import { toolSubject } from './toolSubject';
 import React from 'react';
 import { MessageHandoffContext } from './messageHandoff';
+import { MessageEditMotion } from './MessageEditMotion';
 import { MessageEditTarget } from './MessageEditTarget';
 import { ConversationImage } from '@/components/images/ConversationImage';
 import { InteractiveUiCard } from '@/components/interactive-ui/InteractiveUiCard';
@@ -939,6 +940,7 @@ export const ChatTurnUserMessage: React.FC<{
   const transfer = React.useContext(MessageHandoffContext);
   const editTarget = React.useContext(MessageEditTarget);
   const editing = editTarget !== null && entry?.id === editTarget.entryId;
+  const editorReady = editing && editTarget.ready;
   const submissionKey = message.submissionKey ?? (entry && transfer?.previewEntryId === entry.id ? transfer.previewKey : undefined);
   const handoff = transfer?.handoff;
   const userMessage = React.useRef<HTMLElement>(null);
@@ -958,7 +960,9 @@ export const ChatTurnUserMessage: React.FC<{
   }, [messageText, t]);
   return (
     <article ref={userMessage} id={entry ? `conversation-entry-${entry.id}` : undefined} data-conversation-user-message data-conversation-message-role="user" data-conversation-entry-id={entry?.id} className="group/message conversation-user-message-frame">
-      {editing ? <div ref={editTarget.mount} /> : <>
+      <MessageEditMotion editing={editorReady}>
+      {editing && <div ref={editTarget.mount} />}
+      {!editorReady && <>
       <ChatUserImages message={message} messageId={messageId} itemId={entry?.id} />
       {message.contentReferences?.length || message.contentReferenceOccurrences?.length
         ? <ChatUserReferences message={message} messageId={messageId} plain={plain} readAttachment={readAttachment}>{pendingFiles}</ChatUserReferences>
@@ -1073,6 +1077,7 @@ export const ChatTurnUserMessage: React.FC<{
       ) : null}
       <EntryExtras itemId={entry?.id} hideImages />
       </>}
+      </MessageEditMotion>
     </article>
   );
 };

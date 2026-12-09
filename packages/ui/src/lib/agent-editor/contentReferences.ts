@@ -1,5 +1,6 @@
 import { ChangeSet, EditorState, Transaction } from '@codemirror/state';
-import { getRuntimeEndpointGeneration, type ContentReference, type ContentReferenceInput, type ContentReferenceOccurrence } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, type ContentReference, type ContentReferenceInput, type ContentReferenceOccurrence, type ThreadIdentity } from '@varin/application-client';
+import type { Attachment, ImageAttachment, OutputMediaHolder, StoredMedia } from '@varin/protocol';
 import { createComposerMarkerState, insertComposerMarker, composerMarkerObjects, setComposerMarkerObjects, replaceComposerMarkerObjects, type ComposerMarkerObject } from '@/components/chat/composer/editor/markers';
 import { composerReferences, setComposerReferences, composerMarkerObjectId, isComposerMarker, mapComposerReferences, type ComposerReference } from '@/components/chat/composer/editor/references';
 import { interactionRanges, setInteractionRanges, ComposerClosedError, mapInteractionRanges, type InteractionRange } from '@/components/chat/composer/editor/interactionRanges';
@@ -132,8 +133,17 @@ export function insertDraftMarkerAt(key: string, object: ComposerMarkerObject, c
   saveComposerState(key, state.update(insertComposerMarker(state, object, cursor)).state);
 }
 
-/** Restore only the accepted fixed content, never reinterpret current source paths. */
-export function restoreDraftReferences(input: { identity?: import('@varin/application-client').ThreadIdentity; editorText?: string; editorImages?: import('@varin/protocol').ImageAttachment[]; editorContentReferences?: ContentReference[]; editorContentReferenceOccurrences?: ContentReferenceOccurrence[]; editorAttachments?: import('@varin/protocol').Attachment[]; editorAttachmentImageReferences?: Record<string, number> }): Partial<ThreadDraft> {
+/** Restore the accepted content and bind retained images to their original holder. */
+export function restoreDraftReferences(input: {
+  identity?: ThreadIdentity;
+  editorText?: string;
+  editorImages?: ImageAttachment[];
+  storedImages?: { identity: ThreadIdentity; holder: OutputMediaHolder; parts: readonly { media: StoredMedia; partIndex: number; reference?: number }[] };
+  editorContentReferences?: ContentReference[];
+  editorContentReferenceOccurrences?: ContentReferenceOccurrence[];
+  editorAttachments?: Attachment[];
+  editorAttachmentImageReferences?: Record<string, number>;
+}): Partial<ThreadDraft> {
   if (input.editorText === undefined) return {};
   const text = input.editorText, host = getRuntimeEndpointGeneration();
   const objects: ComposerMarkerObject[] = [];
@@ -142,6 +152,19 @@ export function restoreDraftReferences(input: { identity?: import('@varin/applic
   for (const [index, image] of (input.editorImages ?? []).entries()) {
     const number = image.reference ?? index + 1, reference = content.find(reference => reference.imageReference === number);
     objects.push({ id: reference?.ref ?? crypto.randomUUID(), kind: 'image', number, label: imageMarkerLabel(number), host, sourceLabel: reference && contentReferenceLabel(reference), payload: { kind: 'image', image, contentReference: reference } });
+  }
+  if (input.storedImages) {
+    const { identity, holder, parts } = input.storedImages;
+    const attachmentNumbers = Object.values(input.editorAttachmentImageReferences ?? {});
+    const inline = parts.filter(part => part.media.media_type.startsWith('image/')
+      && (part.reference === undefined || !attachmentNumbers.includes(part.reference)));
+    for (const [index, part] of inline.entries()) {
+      const number = part.reference ?? index + 1;
+      const reference = content.find(reference => reference.imageReference === number);
+      objects.push({ id: reference?.ref ?? crypto.randomUUID(), kind: 'image', number, label: imageMarkerLabel(number), host,
+        sourceLabel: reference && contentReferenceLabel(reference),
+        payload: { kind: 'stored-image', identity, holder, media: part.media, partIndex: part.partIndex, contentReference: reference } });
+    }
   }
   for (const reference of content.filter(reference => reference.imageReference !== undefined)) {
     if (objects.some(object => object.id === reference.ref)) continue;

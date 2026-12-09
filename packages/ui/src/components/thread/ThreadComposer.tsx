@@ -61,7 +61,7 @@ export type ComposerExecutor =
   | { kind: 'group'; control: React.ReactNode; members: readonly ComposerMenuItem[]; mentionLabel: string; placeholder: string };
 
 export function ThreadComposer({ editorRef, value, onChange, interactions, models, providerId, modelId, thinkingLevel, onModelChange,
-  modelDisabled, attachmentDisabled, imageDisabled, sendDisabled: sendUnavailable, sendTitle, pending, active, stopping = false, retrying, suggestion, suggestionError, onSuggestionDismiss, prepareSendMode, previewingSubmission,
+  modelDisabled, attachmentDisabled, imageDisabled, sendDisabled: sendUnavailable, pending, active, stopping = false, retrying, suggestion, suggestionError, onSuggestionDismiss, prepareSendMode, previewingSubmission,
   onFiles, onAttachImages, onAttachPdfs, onStop, onGoal, goalArmed, children, attachmentNames, imageReferences, skills, hasInput, onWorkspace, workspaceLabel, workspacePath, permissionWorkspacePath, identityKey, messageHistory: sentMessageHistory = [], placement = 'bottom', queue, onCompact, onOpenHistory, agentControls, executorSelector, api, identity, source, references, commandActions, onReferenceSelect, backendCommands, referenceScope, pendingSource, directoryLocation, allowDirectoryImport = true, attachmentCandidates, backendIdentity, executor, connectionStatus }: {
   editorRef: React.Ref<ComposerEditorHandle>; value: string; onChange(value: string, references?: readonly ComposerReference[], interactions?: readonly InteractionRange[]): void;
   previewingSubmission?: boolean;
@@ -79,7 +79,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   identityKey?: string; messageHistory?: readonly string[]; placement?: 'center' | 'bottom' | 'inline'; queue?: React.ReactNode; onCompact?(): void | Promise<void>; onOpenHistory?(): void;
   models: ThreadModelInfo[]; providerId: string; modelId: string; thinkingLevel: ThreadThinkingLevel;
   onModelChange(provider: string, model: string, thinking: ThreadThinkingLevel): void | Promise<void>;
-  modelDisabled: boolean; attachmentDisabled: boolean; imageDisabled: boolean; sendDisabled: boolean; sendTitle?: string;
+  modelDisabled: boolean; attachmentDisabled: boolean; imageDisabled: boolean; sendDisabled: boolean;
   pending: boolean; active: boolean; stopping?: boolean; retrying: boolean;
   onFiles(files: File[]): void; onAttachImages(): void; onAttachPdfs(): void; onStop?(): void; onGoal?(): void;
   hasInput: boolean; onWorkspace?(): void; workspaceLabel: string;
@@ -235,7 +235,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   const canSend = hasInput || Boolean(ghostSuggestion);
   const composerActions = { primary: active && !hasInput && !retrying ? 'stop' : 'send', showSecondaryStop: active && hasInput && Boolean(onStop) };
   const primaryBusy = loading || (composerActions.primary === 'stop' ? aborting : sending);
-  const sendLabel = sendTitle ?? t(retrying ? 'chat.messages.retry' : external?.delivery
+  const sendLabel = t(retrying ? 'chat.messages.retry' : external?.delivery
     ? external.delivery.mode === 'steer' ? 'external.sendCurrentTurn' : 'external.sendNextTurn'
     : 'chat.chatInput.actions.sendMessageAria');
   const primaryIcon = { name: primaryBusy ? 'loader-4' : composerActions.primary === 'stop' ? 'stop' : 'arrow-up', spin: primaryBusy } as const;

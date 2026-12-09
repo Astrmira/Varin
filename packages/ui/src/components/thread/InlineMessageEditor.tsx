@@ -2,10 +2,9 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { isIMECompositionEvent } from '@/lib/ime';
 
-export function InlineMessageEditor({ target, editing, detached, cancel, children }: React.PropsWithChildren<{
+export function InlineMessageEditor({ target, editing, cancel, children }: React.PropsWithChildren<{
   target: HTMLDivElement | null;
   editing: boolean;
-  detached: boolean;
   cancel(): boolean;
 }>) {
   const inside = React.useRef<PointerEvent | null>(null);
@@ -30,9 +29,9 @@ export function InlineMessageEditor({ target, editing, detached, cancel, childre
   }, [editing, target, cancel]);
 
   if (!editing) return children;
-  const editor = <div data-inline-message-editor="true"
+  if (!target) return null;
+  return createPortal(<div data-inline-message-editor="true"
     onPointerDownCapture={event => { inside.current = event.nativeEvent; }}>
     {children}
-  </div>;
-  return target ? createPortal(editor, target) : detached ? <div className="chat-input-column">{editor}</div> : null;
+  </div>, target);
 }

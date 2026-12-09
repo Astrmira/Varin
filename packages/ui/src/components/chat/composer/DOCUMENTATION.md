@@ -23,9 +23,11 @@ Selections retain their source identity. A new conversation is created on its fi
 new input follows the user's queue or current-task setting; a queued message can be sent now. Drafts
 and pending input remain available when delivery fails or its outcome needs reconciliation.
 
-Editing a sent message moves the conversation's composer into that message row. Its model and thinking
-controls apply to the edited send. Before sending, Escape or a click outside restores the message and
-the previous unsent draft.
+Editing a sent message expands its row into the conversation composer using the loaded history and
+keeps the reading position.
+Images keep their original attachments and resolve their bytes when needed. Sending uses the chosen
+model and thinking level, and checks that the branch still has the head it had when editing began.
+Escape or a click outside before sending restores the message and previous unsent draft.
 
 ## Interactive content
 

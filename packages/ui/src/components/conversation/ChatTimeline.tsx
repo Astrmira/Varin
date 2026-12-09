@@ -56,6 +56,7 @@ import { springTransition, transitionFor, TWEENS } from '@/lib/motion/tokens';
 import { useChatTimelinePresentation } from './useChatTimelinePresentation';
 import { useTimelineHistoryPrefetch } from './useTimelineHistoryPrefetch';
 import { ChatHistoryRetry } from './ChatHistoryRetry';
+import { MessageEditTarget } from './MessageEditTarget';
 
 /** Following is a critically damped spring on the scroll position. */
 const FOLLOW_SPRING = omegaSpring(14);
@@ -530,6 +531,21 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     generationRef.current += 1;
     cancelTimelineAutomation(props.sessionId);
   }, [cancelTimelineAutomation, haltScrollMotion, props.sessionId]);
+
+  const editedEntryId = React.useContext(MessageEditTarget)?.entryId;
+  React.useLayoutEffect(() => {
+    if (!editedEntryId) return;
+    const node = timelineScroller(listRef.current);
+    const row = node?.querySelector(`[data-conversation-entry-id="${CSS.escape(editedEntryId)}"]`);
+    if (!row) return;
+    // Expanding the composer and resizing the viewport must preserve this row.
+    stopViewportScroll(node);
+    takeManualOwnership();
+    manualIntent.current.direction = 0;
+    pinnedDisclosure.current = true;
+    readingAnchor.current?.pin(row);
+    return () => { pinnedDisclosure.current = false; };
+  }, [editedEntryId, takeManualOwnership]);
 
   const anchoredTurnId = timelineView.newTurn?.turnId;
   const anchorIndex = React.useMemo(() => anchoredTurnId

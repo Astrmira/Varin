@@ -48,7 +48,7 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
   toolProgress?: ToolExecutionProgress[];
   liveGeneration?: import('@/lib/agent-runtime/thread-projection').ProgressActivity;
   liveUser?: ChatUserMessage; liveUserStatus?: ChatSessionSubmissionStatus;
-  onFork?(id: string): void; onRecover?(id: string): void; onEdit?(id: string): void; memory?: ThreadMemoryAPI;
+  onFork?(id: string): void; onRecover?(id: string): void; onEdit?(id: string, message: ChatUserMessage): void; memory?: ThreadMemoryAPI;
   onQuestion?(operationId: string): void;
   onOpenSection?(section: 'plan' | 'recovery' | 'context' | 'threads'): void;
   header?: React.ReactNode; footer?: React.ReactNode;
@@ -261,7 +261,9 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
   }, [fileTarget, identity]);
   const forkEntry = React.useCallback<NonNullable<ChatTimelineProps['onFork']>>(entry => onFork?.(entry.id), [onFork]);
   const recoverEntry = React.useCallback<NonNullable<ChatTimelineProps['onRecover']>>(entry => onRecover?.(entry.id), [onRecover]);
-  const editEntry = React.useCallback<NonNullable<ChatTimelineProps['onEdit']>>(entry => onEdit?.(entry.id), [onEdit]);
+  const editEntry = React.useCallback<NonNullable<ChatTimelineProps['onEdit']>>(entry => {
+    if (entry.message.role === 'user') onEdit?.(entry.id, entry.message);
+  }, [onEdit]);
   const context = React.useMemo(() => {
     const harness = snapshot?.thread.harness;
     const names = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi', acp: harness?.profileId ?? 'ACP' };
