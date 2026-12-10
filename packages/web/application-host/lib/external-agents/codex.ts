@@ -1,9 +1,7 @@
 import {
-  CODEX_PERMISSION_PROFILE_OPTION,
   CODEX_SERVICE_TIER_OPTION,
   ExternalAgentError,
   type ExternalAgentCapabilities,
-  type ExternalAgentConfigOption,
   type ExternalItem,
   type ExternalInteractionResponse,
   type ExternalNativeActivity,
@@ -17,20 +15,10 @@ import { fileInputText } from './attachments.js';
 import { dedicatedOptions } from './dedicated-options.js';
 import { HarnessProtocolError, HarnessTransport, record, text, type RecordValue } from './transport.js';
 import { codexChildActivity, codexObservedItem, initializeCodex } from './codex-history.js';
+import { codexModels, readCodexModels, readCodexModeOptions } from './codex-options.js';
 import { observedPlan } from './plan-content.js';
 import { requestCodexPrediction } from './codex-prediction.js';
 import { nativePages } from './native-sessions.js';
-
-function serviceTierOption(model: RecordValue, current: string): ExternalAgentConfigOption | undefined {
-  if (!Array.isArray(model.serviceTiers)) return;
-  const tiers = model.serviceTiers.map(record).flatMap(tier => text(tier.id) && tier.id !== 'default'
-    ? [{ value: text(tier.id), name: text(tier.name) || text(tier.id) }] : []);
-  if (!tiers.length) return;
-  const fast = tiers.length === 1 && tiers[0]!.value === 'fast';
-  return { id: CODEX_SERVICE_TIER_OPTION, name: fast ? tiers[0]!.name : 'Service tier', category: 'model_config',
-    type: fast ? 'boolean' : 'select', currentValue: fast ? current === 'fast' : current,
-    options: [{ value: 'default', name: 'Standard' }, ...tiers] };
-}
 
 function approvalOption(decision: unknown, index: number) {
   const native = record(decision);
@@ -47,20 +35,6 @@ function approvalOption(decision: unknown, index: number) {
     if (action === 'deny') { kind = 'deny'; label = 'Apply the proposed network deny rule'; }
   }
   return { id: typeof decision === 'string' ? decision : `decision:${index}`, label: label ?? 'Select', decision: kind };
-}
-
-async function readCodexCatalog(peer: HarnessTransport, method: 'model/list' | 'permissionProfile/list', params: RecordValue, data: unknown[]) {
-  const catalog = method === 'model/list' ? 'model' : 'permission profile';
-  let cursor: string | undefined;
-  const cursors = new Set<string>();
-  do {
-    const page = await peer.request(method, { ...params, ...(cursor ? { cursor } : {}) });
-    if (!Array.isArray(page.data)) throw new Error(`Codex returned an invalid ${catalog} catalog`);
-    data.push(...page.data);
-    cursor = text(page.nextCursor) || undefined;
-    if (cursor && cursors.has(cursor)) throw new Error(`Codex repeated its ${catalog} catalog cursor`);
-    if (cursor) cursors.add(cursor);
-  } while (cursor);
 }
 
 const codexSandboxProfiles: Record<string, string> = {
@@ -94,56 +68,21 @@ export async function connectCodex(
   let stopRequested = false;
   let modelData: unknown[] = [];
   const loadModels = async () => {
-    const data: unknown[] = [];
-    modelsError = undefined;
-    try {
-      await readCodexCatalog(peer, 'model/list', {}, data);
-    } catch (error) {
-      modelsError = String(error);
-    }
+    const { data, error } = await readCodexModels(peer);
+    modelsError = error ? String(error) : undefined;
     if (!modelsError || !modelData.length) modelData = data;
   };
-  const profileData: unknown[] = [];
-  const [, modeCatalog] = await Promise.all([
+  const [, { modes, presets, permissionOption }] = await Promise.all([
     loadModels(),
-    peer.request('collaborationMode/list', {}).catch((): RecordValue => ({})),
-    readCodexCatalog(peer, 'permissionProfile/list', { cwd: text(opened.cwd) || cwd }, profileData).catch(() => {}),
+    readCodexModeOptions(peer, text(opened.cwd) || cwd),
   ]);
-  const profiles = profileData.map(record).flatMap(profile => {
-    const id = text(profile.id), description = text(profile.description);
-    return profile.allowed === true && id
-      ? [{ value: id, name: id, ...(description ? { description } : {}) }]
-      : [];
-  });
-  const permissionOption: ExternalAgentConfigOption | undefined = profiles.length ? {
-    id: CODEX_PERMISSION_PROFILE_OPTION, name: 'Codex permissions', purpose: 'permission', type: 'select',
-    currentValue: activeCodexPermission(opened),
-    options: profiles,
-  } : undefined;
-  const modes = (Array.isArray(modeCatalog.data) ? modeCatalog.data : []).map(record)
-    .filter(preset => text(preset.mode) && text(preset.name));
+  if (permissionOption) permissionOption.currentValue = activeCodexPermission(opened);
   let lastAcceptedModel = text(opened.model);
   let serviceTier = text(opened.serviceTier) || 'default';
   let reroutedModel: string | undefined;
   let settingsRevision = 0;
 
-  const models = () =>
-    modelData
-      .map((value) => {
-        const model = record(value);
-        const efforts = (Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : []).map(record);
-        const tier = serviceTierOption(model, serviceTier);
-        return {
-          id: text(model.model ?? model.id),
-          name: text(model.displayName ?? model.model ?? model.id),
-          ...(text(model.provider) ? { provider: text(model.provider) } : {}),
-          thinkingLevels: efforts.map(value => text(value.reasoningEffort)).filter(Boolean),
-          thinkingLabels: Object.fromEntries(efforts.flatMap(value => text(value.name) && text(value.reasoningEffort)
-            ? [[text(value.reasoningEffort), text(value.name)]] : [])),
-          ...(tier ? { configOptions: [tier] } : {}),
-        };
-      })
-      .filter((value) => value.id);
+  const models = () => codexModels(modelData, serviceTier);
   const capabilities: ExternalAgentCapabilities = {
     resume: true,
     images: true,
@@ -163,7 +102,7 @@ export async function connectCodex(
       ...(text(record(opened.collaborationMode).mode) ? { mode: text(record(opened.collaborationMode).mode) } : {}),
     },
     models: models(),
-    modes: modes.map(preset => ({ id: text(preset.mode), name: text(preset.name) })),
+    modes,
     ...(permissionOption ? { configOptions: [permissionOption] } : {}),
   };
   let predictionsSupported = true;
@@ -650,9 +589,9 @@ export async function connectCodex(
       const selected = dedicatedOptions({ ...input, config }, 'Codex', capabilities.modes);
       compaction = input.control === 'compact';
       const permission = input.permissionProfile;
-      if (permission !== undefined && !profiles.some(profile => profile.value === permission))
+      if (permission !== undefined && !permissionOption?.options.some(profile => profile.value === permission))
         throw new Error('This Codex execution Host does not offer the selected permission profile');
-      const preset = selected.mode ? modes.find(mode => mode.mode === selected.mode) : undefined;
+      const preset = selected.mode ? presets.find(mode => mode.mode === selected.mode) : undefined;
       const modeModel = selected.model ?? (text(preset?.model) || capabilities.current?.model || lastAcceptedModel);
       let turnTier: string | undefined;
       if (requestedTier !== undefined) {

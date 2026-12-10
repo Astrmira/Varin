@@ -752,10 +752,10 @@ export interface ThreadsAPI {
   reconcileHarnessRun(runId: string, signal?: AbortSignal): Promise<{ reconciled: boolean }>;
   openHarnessTerminal(identity: ThreadIdentity, key: string, mode: 'resume' | 'copy'): Promise<{ threadId: string; branchId: string; cwd: string; sessionId: string }>;
   refreshHarnessHistory(identity: ThreadIdentity, signal?: AbortSignal): Promise<void>;
-  harnessOptions(identity: ThreadIdentity, refresh?: boolean, signal?: AbortSignal): Promise<{
-    capabilities: import('./external-agents.js').ExternalAgentCapabilities;
-    source: 'session' | 'cache';
-  }>;
+  harnessOptions(identity: ThreadIdentity, refresh?: boolean, signal?: AbortSignal): Promise<
+    { capabilities: import('./external-agents.js').ExternalAgentCapabilities; source: 'session' | 'cache' | 'configuration' }
+    | { capabilities?: never; source: 'disconnected' }
+  >;
   retryPreparation(runId: string): Promise<void>;
   events(cursor: number): Promise<RuntimeEvent[]>;
   /** Reconnect from the last durable cursor; progress is presentation-only. */

@@ -314,7 +314,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
     if (scope !== currentIdentity.current || commandContext.composer?.host !== getRuntimeEndpointGeneration() || commandPending.current) return;
     if (command.disabled) { setCommandError(command.disabled); return; }
     const action = command.source === 'varin' ? actions[command.name] : undefined;
-    if (action?.content) { if (external && ['model', 'thinking', 'mode'].includes(command.name)) external.onInteract('menu'); if (fragment) setAutocomplete(fragment); dismissed.current = undefined; setLayer(command); setCommandError(undefined); return; }
+    if (action?.content) { if (external && ['model', 'thinking', 'mode'].includes(command.name)) external.onInteract?.('menu'); if (fragment) setAutocomplete(fragment); dismissed.current = undefined; setLayer(command); setCommandError(undefined); return; }
     const registration = registrations.find(item => item.contributionId === command.id);
     if (!registration) { setCommandError(t('composer.menu.unavailable')); return; }
     const capturedScope = scope, host = getRuntimeEndpointGeneration(), originalText = value, originalReferences = references;
@@ -365,7 +365,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   const openPicker = (kind: AutocompleteTrigger['kind']) => {
     const editor = inputRef.current;
     if (!editor) return;
-    external?.onInteract('menu');
+    external?.onInteract?.('menu');
     dismissed.current = undefined; setLayer(undefined); setCommandError(undefined);
     returnToEditor.current = true;
     const text = editor.getValue(), cursor = editor.getSelection().end;
@@ -526,9 +526,9 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
             onMarkerActivate={setMarkerPreview}
             autocomplete={autocomplete && !layer ? { id: menuId, activeId: activeOption } : undefined}
             interactions={interactions}
-            onFocus={() => external?.onInteract('focus')}
+            onFocus={() => external?.onInteract?.('focus')}
             onChange={(change) => {
-              external?.onInteract('input');
+              external?.onInteract?.('input');
               latestDraft.current = { value: change.value, references: change.references };
               if (pendingHistoryTextRef.current === change.value) {
                 pendingHistoryTextRef.current = null;

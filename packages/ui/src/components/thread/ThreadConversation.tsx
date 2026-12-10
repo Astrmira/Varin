@@ -1007,7 +1007,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         backendCommands={harnessCapabilities?.commands}
         executor={harness && harnessChoice ? { kind: 'harness', options: { capabilities: harnessCapabilities, source: harnessOptions.source, loadError: harnessOptions.error, choice: harnessChoice, disabled: pending,
           ...(active ? { delivery: { mode: canSteerHarness && inputMode === 'boundary' ? 'steer' as const : 'next_turn' as const, canSteer: canSteerHarness } } : {}),
-          onInteract: harnessOptions.onInteract, onRetryModels: harnessOptions.retry,
+          session: harnessOptions.session, onRetryModels: harnessOptions.retry,
           onChange: ({ model, ...options }) => useThreadDraftStore.getState().patch(draftKey, current => ({
             externalModels: { ...current.externalModels, [harness.configurationId]: model ?? '' },
             externalOptions: { ...current.externalOptions, [harness.configurationId]: options },

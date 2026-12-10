@@ -2,7 +2,7 @@ import { ThreadEventStream } from './thread-event-stream.js';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createThreadImagePreview } from './thread-media-preview.js';
-import { parseConversationOrganizationPlacement } from '@varin/application-client';
+import { ExternalAgentError, parseConversationOrganizationPlacement } from '@varin/application-client';
 import { currentRequestPrincipal, assertRequestAccess } from './request-principal.js';
 import { parseAttachmentSelections, THINKING_LEVELS, isWorkFocusId } from '@varin/protocol';
 import { parseThreadObjectReferences } from './thread-object-input.js';
@@ -360,6 +360,10 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
         }
         if (reason instanceof WorkspaceBackendUnavailableError) {
           response.status(503).json({ code: reason.code, error: reason.message, admission: 'not_started' }); return;
+        }
+        if (method === 'harness/options' && reason instanceof ExternalAgentError) {
+          response.status(reason.status).json({ code: reason.code, error: 'Could not load the original Agent options' });
+          return;
         }
         const sourceCode = sourceFailureCode(error instanceof ThreadPreAdmissionError ? error.reason : error);
         const admission = error instanceof ThreadPreAdmissionError ? { admission: 'not_started' as const } : {};

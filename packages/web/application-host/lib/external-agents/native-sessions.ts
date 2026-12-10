@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { ExternalAgentError, type ExternalAgentConfiguration, type ExternalItem, type ExternalNativeHistoryTurn, type ExternalNativeJoinStage, type ExternalNativeSession } from '@varin/application-client';
+import { ExternalAgentError, type ExternalAgentCapabilities, type ExternalAgentConfiguration, type ExternalItem, type ExternalNativeHistoryTurn, type ExternalNativeJoinStage, type ExternalNativeSession } from '@varin/application-client';
 import { record, text } from './transport.js';
 import { observedBlockImages } from './observed-images.js';
 
@@ -16,13 +16,14 @@ export interface NativeTerminalSession {
 }
 export type NativeSessionQuery =
   | { action: 'list'; cwd?: string; search?: string; cursor?: string; scan?: true }
-  | { action: 'describe'; nativeId: string; namespace: string }
+  | { action: 'describe'; nativeId: string; namespace: string; includeOptions?: true }
   | { action: 'read'; nativeId: string; namespace: string; cursor?: string; cwd?: string; complete?: true; through?: string; stream?: true }
   | { action: 'fork'; nativeId: string; namespace: string; checkpoint?: string; cwd?: string };
 export type NativeSessionResult = { namespace: string } & (
   | { action: 'list'; sessions: NativeSessionMetadata[]; nextCursor?: string | undefined }
   | { action: 'read'; session: NativeSessionMetadata; turns: ExternalNativeHistoryTurn[]; nextCursor?: string | undefined }
-  | { action: 'describe' | 'fork'; session: NativeSessionMetadata }
+  | { action: 'describe'; session: NativeSessionMetadata; capabilities?: ExternalAgentCapabilities }
+  | { action: 'fork'; session: NativeSessionMetadata }
 );
 export type NativeSessionReader = (
   configurationId: string, query: NativeSessionQuery, hostId: string,

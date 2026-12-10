@@ -30,7 +30,7 @@ import { releaseExternalCaptures } from './attachment-capture.js';
 import type { KernelClient } from '../kernel/kernel-client.js';
 import type { createKernelProcessService } from '../kernel/process-service.js';
 import { createPlatformEnvironmentRuntime } from '../platform/environment-runtime.js';
-import { HarnessTransport, record, text } from './transport.js';
+import { HarnessProtocolError, HarnessTransport, record, text } from './transport.js';
 import type { HarnessConnection } from './adapter.js';
 import { createHarnessSessionEvents, HarnessSteeringRejected, observeHarnessInput } from './adapter.js';
 import { EXTERNAL_AGENT_PROFILES, getExternalAgentProfile } from './profiles.js';
@@ -1610,11 +1610,14 @@ export class ExternalAgentsService {
       const binding = await this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId: id }, signal);
       if (!binding) throw new ExternalAgentError('harness-session-unavailable', 'The original Agent session is unavailable', 404);
       const existing = this.connections.get(id);
-      if ((!refresh || !canResume) && existing && !existing.closing && !existing.failure && !existing.peer.disconnected && !existing.connection.failure)
+      if (existing && !existing.closing && !existing.failure && !existing.peer.disconnected && !existing.connection.failure) {
+        if (refresh && canResume && existing.connection.capabilities.modelsError) await existing.connection.refreshCapabilities?.();
         return { capabilities: existing.connection.capabilities, source: 'session' };
-      if ((!refresh || !canResume || !binding.session || this.messageEdits.has(id)) && binding.capabilities) return { capabilities: binding.capabilities, source: 'session' };
-      if (!refresh || !canResume) {
-        const cached = (await this.settings(signal, binding.source?.resource_owner)).capabilityCache?.[binding.configurationId]?.capabilities;
+      }
+      if (!refresh) {
+        if (binding.capabilities) return { capabilities: binding.capabilities, source: 'session' };
+        const resourceOwner = binding.source?.resource_owner ?? undefined;
+        const cached = (await this.settings(signal, resourceOwner)).capabilityCache?.[binding.configurationId]?.capabilities;
         if (cached) {
           // The shared catalogue belongs to the launch configuration. Current values belong to a session.
           const { current: _current, configOptions, models, ...catalogue } = cached;
@@ -1623,15 +1626,36 @@ export class ExternalAgentsService {
           return { source: 'cache', capabilities: { ...catalogue, ...(configOptions ? { configOptions: withoutValues(configOptions) } : {}),
             models: models.map(model => model.configOptions ? { ...model, configOptions: withoutValues(model.configOptions) } : model) } };
         }
+        if (binding.harness === 'codex' && binding.session) {
+          const response = await this.queryNativeSessions({ configurationId: binding.configurationId, ...(resourceOwner ? { resourceOwner } : {}) },
+            { action: 'describe', includeOptions: true, namespace: binding.session.namespace, nativeId: binding.session.sessionId }, signal);
+          if (response.action === 'describe' && response.capabilities)
+            return { source: 'configuration', capabilities: response.capabilities };
+        }
+        return { source: 'disconnected' };
       }
       if (binding.terminalSessionId) throw new ExternalAgentError('harness-terminal-active', 'Close the original terminal before reconnecting', 409);
       if (!canResume) throw new ExternalAgentError('conversation_busy', 'The external Agent session is already in use', 409);
       signal?.throwIfAborted();
       if (!binding.session || this.messageEdits.has(id))
         throw new ExternalAgentError('conversation_busy', 'Agent settings will be available after the conversation reconnects', 409);
-      const live = await this.openBoundSession(id, binding);
-      if (refresh && live.connection.capabilities.modelsError) await live.connection.refreshCapabilities?.();
-      return { capabilities: live.connection.capabilities, source: 'session' };
+      try {
+        const live = await this.openBoundSession(id, binding);
+        return { capabilities: live.connection.capabilities, source: 'session' };
+      } catch (error) {
+        signal?.throwIfAborted();
+        const cause = error instanceof AggregateError ? error.errors[0] : error;
+        const protocol = cause instanceof HarnessProtocolError ? cause : undefined;
+        console.warn('[External Agents] Reopening a bound session failed', {
+          harness: binding.harness, threadId: id,
+          ...(protocol ? { method: protocol.method, ...(typeof protocol.code === 'number' ? { rpcCode: protocol.code } : {}) }
+            : cause instanceof ExternalAgentError ? { code: cause.code } : {}),
+          ...(error instanceof AggregateError ? { cleanupUnconfirmed: true } : {}),
+        });
+        if (cause instanceof ExternalAgentError && !(error instanceof AggregateError)) throw cause;
+        throw new ExternalAgentError(protocol?.method === 'thread/resume' || protocol?.method === 'session/load'
+          ? 'harness-resume-rejected' : 'harness-connection-failed', 'Could not reconnect to the original Agent session', 409);
+      }
     });
   }
 

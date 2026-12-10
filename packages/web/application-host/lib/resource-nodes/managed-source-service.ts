@@ -387,12 +387,13 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
     async externalNativeSessions(principal, input, signal) {
       const canRead = nativeSessionAccess(principal, input.coordinatorHostId, !!options.externalNativeSessions);
       const query = input.query;
-      if (!query || !['list', 'read', 'fork'].includes(query.action) || typeof input.configurationId !== 'string' ||
+      if (!query || !['list', 'read', 'fork', 'describe'].includes(query.action) || typeof input.configurationId !== 'string' ||
           (query.action === 'read' && !validNativeHistoryRead(query)) ||
           (query.action === 'list' && ((query.cursor !== undefined && typeof query.cursor !== 'string') ||
             (query.scan !== undefined && query.scan !== true) || (query.cwd !== undefined && typeof query.cwd !== 'string') ||
             (query.search !== undefined && typeof query.search !== 'string'))) ||
           (query.action !== 'list' && (typeof query.nativeId !== 'string' || typeof query.namespace !== 'string')) ||
+          (query.action === 'describe' && query.includeOptions !== true) ||
           (query.action === 'fork' && query.cwd !== undefined && typeof query.cwd !== 'string') ||
           (query.action === 'fork' && query.checkpoint !== undefined && typeof query.checkpoint !== 'string'))
         throw new SourceAdmissionError('source_changed');

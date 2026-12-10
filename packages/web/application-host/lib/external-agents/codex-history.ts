@@ -4,6 +4,7 @@ import { ExternalAgentError, type ExternalContentBlock, type ExternalItem, type 
 import { HarnessProtocolError, clientInfo, record, text, type HarnessTransport, type RecordValue } from './transport.js';
 import { nativePages, selectNativeHistory, type NativeHistoryPage, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { observedDataImage, readObservedImage } from './observed-images.js';
+import { readCodexConfigurationOptions } from './codex-options.js';
 
 type HistoryItem = Omit<ExternalItem, 'turnId'>;
 
@@ -24,7 +25,8 @@ export async function queryCodexSessions(
   const session = await readCodexSession(peer, query.nativeId, signal);
   if (!await canRead(session.cwd))
     throw new ExternalAgentError('native_session_missing', 'The original Codex session is unavailable', 404);
-  if (query.action === 'describe') return { action: 'describe', namespace, session };
+  if (query.action === 'describe') return { action: 'describe', namespace, session,
+    ...(query.includeOptions ? { capabilities: await readCodexConfigurationOptions(peer, session.cwd, signal) } : {}) };
   if (query.action === 'fork') {
     if (session.state === 'active') throw new ExternalAgentError('native_session_busy', 'Stop the original Codex execution before copying it', 409);
     let observed: NativeSessionMetadata | undefined;
