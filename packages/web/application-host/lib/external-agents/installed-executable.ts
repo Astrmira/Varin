@@ -39,9 +39,11 @@ function userInstallLocations(env: NodeJS.ProcessEnv, home: string, platform: No
   const npmPrefixes = [...new Set([npm, ...(windows ? [roaming && path.join(roaming, 'npm')]
     : [path.join(home, '.local'), '/usr/local', ...(platform === 'darwin' ? ['/opt/homebrew'] : [])])].filter(present))];
   const bins = [path.join(home, '.local', 'bin'), ...npmPrefixes.map(prefix => windows ? prefix : path.join(prefix, 'bin')),
+    windows && path.join(home, '.local'),
     path.join(bun, 'bin'), pnpm, windows && local && path.join(local, 'Microsoft', 'WinGet', 'Links'),
     windows && path.join(absolute(env.SCOOP) ?? path.join(home, 'scoop'), 'shims')].filter(present);
   const npmModules = [...npmPrefixes.map(prefix => windows ? path.join(prefix, 'node_modules') : path.join(prefix, 'lib', 'node_modules')),
+    path.join(home, '.local', ...(windows ? [] : ['lib']), 'node_modules'),
     path.join(bun, 'install', 'global', 'node_modules')];
   return { bins: [...new Set(bins)], npmModules, local };
 }

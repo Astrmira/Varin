@@ -109,10 +109,8 @@ impl Catalog {
                         }
                         cache[&configuration_id] = json!({"configuration":configuration,
                             "agentVersion":version,"generation":generation,"capabilities":capabilities,"cachedAt":threads::now_ms()?});
-                    } else if agent_version.is_some() && cache[&configuration_id]["agentVersion"].as_str() == agent_version.as_deref()
-                        && cache[&configuration_id]["capabilities"].is_object() {
-                        // A transient metadata-query failure does not invalidate a known catalog
-                        // from this exact program version. It remains explicitly cached, not ready.
+                    } else if cache[&configuration_id]["capabilities"].is_object() {
+                        // Keep the last successful catalogue until the replacement supplies its own.
                         cache[&configuration_id]["generation"] = json!(generation);
                     } else {
                         cache[&configuration_id] = json!({"configuration":configuration,
@@ -148,8 +146,7 @@ impl Catalog {
                     agent["enabled"] = json!(availability != "disabled");
                     agent["availability"] = json!(availability);
                 }
-                // Clients configure defaults, never metadata. Retain only cache belonging to
-                // unchanged launch identities; defaults/name/enabled edits are independent.
+                // Keep the last catalogue for the same product while its executable changes.
                 value.as_object_mut().unwrap().remove("capabilityCache");
                 if value.get("idleMinutes").is_none() {
                     if let Some(minutes) = old.get("idleMinutes") {
@@ -157,8 +154,18 @@ impl Catalog {
                     }
                 }
                 let mut cache = capability_cache(&tx)?;
-                cache.as_object_mut().unwrap().retain(|id, entry| value["agents"].as_array().unwrap().iter()
-                    .any(|agent| agent["id"] == *id && capability_configuration(agent) == entry["configuration"]));
+                cache.as_object_mut().unwrap().retain(|id, entry| {
+                    let Some(agent) = value["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == *id) else { return false; };
+                    let next = capability_configuration(agent);
+                    if next["harness"] != entry["configuration"]["harness"] || next["profileId"] != entry["configuration"]["profileId"] {
+                        return false;
+                    }
+                    if next != entry["configuration"] {
+                        entry["configuration"] = next;
+                        entry.as_object_mut().unwrap().remove("generation");
+                    }
+                    true
+                });
                 save_capability_metadata(&tx, "capabilities", &cache)?;
                 value["revision"] = json!(expected_revision + 1);
                 put(&tx, "harness_settings", "settings", &value)?;

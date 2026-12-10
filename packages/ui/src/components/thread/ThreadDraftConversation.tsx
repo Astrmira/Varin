@@ -328,6 +328,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
           connectionStatus={draft.harnessId ? <ExternalConnectionStatus snapshot={preparation.snapshot} name={external?.name} cwd={sourcePath}
             busy={preparation.busy} cancelling={preparation.cancelling} error={preparationFailure} reconnectDisabled={!external?.enabled || externalSourceUnsupported || externalBusy || preparationHasWork || Boolean(draft.externalInput)}
             onReconnect={() => { void prepare(true).catch(() => {}); }} onCancel={() => { void preparation.cancel(); }}
+            onCancelUpdate={preparation.cancelUpdate}
             onAuthenticate={methodId => { setExternalFailure(undefined); void preparation.authenticate(methodId).catch(() => {}); }} /> : undefined}
           backendCommands={capabilities?.commands}
           executorSelector={draft.harnessId ? <HarnessSelector {...harnessSelector} value={draft.harnessId} compact={mobileComposer} disabled={locked} onChange={changeHarness} /> : undefined}

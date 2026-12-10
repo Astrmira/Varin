@@ -22,6 +22,7 @@ The Rust Catalog stores harness bindings on Threads. Inputs, history, receipts, 
 Access to a conversation follows the authenticated principal. The execution Host owns its process,
 source files and native Agent authentication. The coordinator keeps conversation state in Catalog.
 Executable detection and launch use the same resolver on the execution Host.
+[Installation](installations.ts) uses the program's owning installer. The execution device persists release checks, delays startup probing and refreshes stale results on settings open. Before an in-place update, resumable idle connections sleep and active sessions finish their work. Connection status identifies the operation holding the program and can cancel that operation with the execution device's management permission. Archive generations remain available while a tracked process is using them. The last successful capability catalogue remains available while a replacement connects.
 
 Users can scan saved native sessions, join or copy them, and continue supported sessions in chat
 or a terminal. Native session history and images are written into the Thread for the shared conversation UI.

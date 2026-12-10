@@ -51,6 +51,15 @@ export function useBoundHarnessConnection(identity: ThreadIdentity, host: number
   }, [scope, status, connect]);
   return { info: current?.info, unavailable, busy: pending === scope,
     reconnect: () => connect(false), authenticate: (methodId: string) => connect(false, methodId),
+    rollback: () => {
+      const program = current?.info?.program;
+      return program ? api.installations({ action: 'rollback', id: program.configurationId }, undefined, program.resourceOwner) : Promise.resolve();
+    },
+    cancelUpdate: () => {
+      const waiting = current?.info?.state.waitingForUpdate;
+      return waiting ? api.installations({ action: 'cancel', id: waiting.configurationId, operationId: waiting.operationId },
+        undefined, current?.info?.program?.resourceOwner ?? { kind: 'local' }) : Promise.resolve();
+    },
     wake: () => {
       if (status === undefined && canConnect && !unavailable) wakeOnFirstState.current = scope;
       else connect(true);

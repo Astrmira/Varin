@@ -2,8 +2,8 @@ import {resourceThreadSource} from '../kernel/thread-context.js';
 import { createHash } from 'node:crypto';
 import type { ExternalAttachmentOwner } from './attachments.js';
 import { isDeepStrictEqual } from 'node:util';
-import type { ExternalAgentConfiguration, ExternalConversation } from '@varin/application-client';
-import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ExternalAgentConfiguration, ExternalConversation, ExternalProgramUpdateWait } from '@varin/application-client';
+import { ManagedResponseError, type ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
 import type { ManagedExternalControlReceipt } from '../resource-nodes/managed-remote-types.js';
 import { createManagedProcessClient } from '../kernel/managed-process-client.js';
 import { KernelManagedProcess } from '../kernel/process-service.js';
@@ -24,12 +24,36 @@ export interface ManagedExternalOwner {
 export async function openManagedExternalTransport(owner: ManagedExternalOwner, conversation: ExternalConversation,
   command: <T>(input: Record<string,unknown>)=>Promise<T>, reportError:(error:Error)=>void, signal:AbortSignal,
   expectedLaunch?: { command: string; args: string[]; configurationIdentity?: string },
-  admitConfiguration?: (configuration: ExternalAgentConfiguration) => void) {
+  admitConfiguration?: (configuration: ExternalAgentConfiguration) => void,
+  onUpdateWait?: (waiting: ExternalProgramUpdateWait | undefined) => void) {
   const source = conversation.executionSource;
   if (!source || source.resource_owner.kind !== 'managed_host') throw new Error('External source owner is not managed');
   const resourceOwner = source.resource_owner;
-  const start = async () => openManagedProcess(owner.coordinatorHostId, await owner.source(resourceOwner, signal),
-    conversation, source, command, reportError, signal, expectedLaunch, admitConfiguration);
+  const start = async () => {
+    const client = await owner.source(resourceOwner, signal);
+    while (true) {
+      signal.throwIfAborted();
+      try {
+        return await openManagedProcess(owner.coordinatorHostId, client, conversation, source, command, reportError, signal, expectedLaunch, admitConfiguration);
+      } catch (error) {
+        if (!(error instanceof ManagedResponseError) || error.code !== 'program_update_in_progress' || error.admission !== 'not_started') throw error;
+        const waiting = (error.details as { waiting?: ExternalProgramUpdateWait } | undefined)?.waiting;
+        if (!waiting?.operationId) throw error;
+        const installation = { coordinatorHostId: owner.coordinatorHostId };
+        onUpdateWait?.({ ...waiting, canCancel: false });
+        try {
+          let state = await client.externalInstallations({ ...installation, input: { action: 'state' } }, signal);
+          while (true) {
+            const job = state.operations.find(row => row.operationId === waiting.operationId && row.configurationId === waiting.configurationId);
+            if (!job || job.status !== 'running' && job.status !== 'cancelling') break;
+            onUpdateWait?.({ ...waiting,
+              canCancel: state.writable !== false && job.status === 'running' && job.stage !== 'activating' && job.stage !== 'removing' });
+            state = await client.externalInstallations({ ...installation, input: { action: 'watch', after: state.revision } }, signal);
+          }
+        } finally { onUpdateWait?.(undefined); }
+      }
+    }
+  };
   return owner.withSourceUse ? owner.withSourceUse(resourceOwner, start, signal) : start();
 }
 

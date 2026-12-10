@@ -7,6 +7,7 @@ import { EXTERNAL_IDLE_MINUTES, ExternalAgentError, type ExternalAgentConfigurat
 import type { createPlatformEnvironmentRuntime } from '../platform/environment-runtime.js';
 import type { createKernelProcessService } from '../kernel/process-service.js';
 import { connectHermesGateway } from './hermes-gateway.js';
+import { programOrigin, replacementIdentity } from './program-origin.js';
 import { findInstalledExternalExecutable } from './installed-executable.js';
 import { assertProfilePlatform, profileVersionArguments } from './profile-launch.js';
 import { ACP_DEFAULTS, getExternalAgentProfile } from './profiles.js';
@@ -265,10 +266,13 @@ export function createExternalPrograms(options: {
       if (child.exitConfirmed) await child.release();
     }
   }
-  async function managedLaunch(config: ExternalAgentConfiguration, harness: ExternalAgentConfiguration['harness'], sessionId?: string, signal?: AbortSignal) {
+  async function managedLaunch(config: ExternalAgentConfiguration, harness: ExternalAgentConfiguration['harness'], sessionId?: string, signal?: AbortSignal, admit?: (key: string) => void) {
     if (!config.enabled || config.harness !== harness) throw new ExternalAgentError('agent_disabled', 'The target Host configuration is disabled or changed');
     const launch = await executable(config);
-    const version = await probeVersion(launch, signal, getExternalAgentProfile(config.profileId ?? config.id)).catch(error => {
+    const profile = getExternalAgentProfile(config.profileId ?? config.id);
+    const programKey = replacementIdentity(await programOrigin(launch.executable, launch.env, profile), launch.executable);
+    admit?.(programKey);
+    const version = await probeVersion(launch, signal, profile).catch(error => {
       if (signal?.aborted || config.harness === 'pi' || error instanceof AggregateError) throw error;
       return undefined;
     });
@@ -277,7 +281,8 @@ export function createExternalPrograms(options: {
       : [...launch.args, ...(harness === 'codex' ? ['app-server'] : harness === 'pi' ? ['--mode','rpc',...(sessionId ? ['--session',sessionId] : [])] : [])];
     const env = {...launch.env,...(harness === 'claude' ? {ELECTRON_RUN_AS_NODE:'1'} : {})};
     const configurationIdentity = createHash('sha256').update(JSON.stringify([config,command,args,env,version])).digest('hex');
-    const binding = {configurationIdentity,configuration:config,command:launch.command,args:launch.args,...(version ? {version} : {})};
+    const binding = {configurationIdentity,configuration:config,command:launch.command,args:launch.args,
+      programKey, ...(version ? {version} : {})};
     return { binding, command, args, env };
   }
   async function terminalLaunch(config: ExternalAgentConfiguration, session: import('./native-sessions.js').NativeTerminalSession, hostId: string) {

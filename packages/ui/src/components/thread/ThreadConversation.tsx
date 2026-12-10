@@ -1030,6 +1030,8 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           busy={harnessConnection.busy} running={active && !reviewRun} unavailable={harnessConnection.unavailable}
           reconnectDisabled={Boolean(harness?.terminalOpen)}
           onReconnect={readOnly ? undefined : harnessConnection.reconnect}
+          onRollback={readOnly ? undefined : harnessConnection.rollback}
+          onCancelUpdate={readOnly ? undefined : harnessConnection.cancelUpdate}
           onAuthenticate={readOnly ? undefined : harnessConnection.authenticate} /> : undefined}
         previewingSubmission={submissionPreview.editorText === text && Boolean(submissionPreview.message || previewEntryId)
           && (submissionPreview.status === 'preparing' || submissionPreview.status === 'dispatching')}

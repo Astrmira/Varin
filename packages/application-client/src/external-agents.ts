@@ -102,28 +102,58 @@ export interface ExternalAgentDetection {
   message?: string;
   code?: string;
   managed?: { version: string; directory: string };
+  origin?: ExternalProgramOrigin;
+}
+
+export type ExternalProgramOrigin =
+  | { kind: 'npm'; packageName: string; prefix: string; onPath: boolean }
+  | { kind: 'brew'; token: string; cask: boolean; prefix: string }
+  | { kind: 'claude-native' }
+  | { kind: 'bundled'; application: 'codex-desktop' | 'claude-acp' }
+  | { kind: 'archive' | 'legacy-npm' | 'existing' };
+
+export interface ExternalAgentUpdate {
+  checkedAt: number;
+  installedVersion?: string | undefined;
+  version?: string | undefined;
+  incompatible?: string | undefined;
+  independentVersion?: string | undefined;
+  rollback?: string | undefined;
+  error?: string;
 }
 
 export interface ExternalAgentInstallation {
   configurationId: string;
-  operation: 'install' | 'check' | 'uninstall';
+  operationId?: string;
+  operation: 'install' | 'check' | 'update' | 'rollback' | 'uninstall';
   status: 'running' | 'cancelling' | 'succeeded' | 'failed' | 'cancelled';
-  stage: 'resolving' | 'downloading' | 'installing' | 'checking' | 'activating' | 'removing';
+  stage: 'resolving' | 'downloading' | 'installing' | 'checking' | 'waiting' | 'activating' | 'removing';
   version?: string;
   downloadedBytes?: number;
   totalBytes?: number;
   error?: string;
   code?: string;
+  terminalCommand?: string;
+  userPrefix?: string;
+  userPrefixOnPath?: boolean;
+  programKey?: string;
 }
 export interface ExternalAgentInstallations {
   revision: string;
   operations: ExternalAgentInstallation[];
+  updates?: Record<string, ExternalAgentUpdate>;
+  detections?: Record<string, ExternalAgentDetection>;
+  writable?: false;
 }
 export type ExternalAgentInstallationRequest =
   | { action: 'state' }
   | { action: 'watch'; after: string }
-  | { action: 'install'; id: string; version?: string }
-  | { action: 'check' | 'cancel' | 'uninstall'; id: string };
+  | { action: 'check-all'; force?: boolean }
+  | { action: 'update-all' }
+  | { action: 'install'; id: string; version?: string; location?: 'global' | 'user' }
+  | { action: 'update'; id: string; location?: 'user'; operationId?: string }
+  | { action: 'cancel'; id: string; operationId?: string }
+  | { action: 'check' | 'check-independent' | 'rollback' | 'uninstall'; id: string };
 /** Installation, configuration intent and negotiated session facts are independent. */
 export interface ExternalExecutorInspection {
   configurationId: string;
@@ -448,6 +478,14 @@ export interface ExternalConnectionState {
   exitCode?: number | null;
   stderr?: string;
   authentication?: ExternalAuthentication;
+  waitingForUpdate?: ExternalProgramUpdateWait;
+}
+export interface ExternalProgramUpdateWait {
+  configurationId: string;
+  operationId: string;
+  programName: string;
+  version?: string;
+  canCancel: boolean;
 }
 export interface ExternalConnectionInfo {
   state: ExternalConnectionState;
@@ -456,6 +494,7 @@ export interface ExternalConnectionInfo {
   sessionId?: string;
   canResume?: boolean;
   capabilities?: ExternalAgentCapabilities;
+  program?: { version?: string; installedVersion?: string; rollback?: string; configurationId: string; resourceOwner?: import('@varin/protocol').SourceResourceOwner };
 }
 export interface ExternalConversationSnapshot {
   observationEpoch: string;

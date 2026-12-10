@@ -2703,6 +2703,7 @@ async function startHost(
     externalConfigure: (value, revision, key) => externalAgents.configure(value, revision, key),
     externalInstallations: (input, signal) => externalAgents.installations(input, signal),
     externalInstallationLog: (id, signal) => externalAgents.installationLog(id, signal),
+    externalProgramUse: externalAgents.programProcesses(),
     externalGateway: (config, launch, signal) => externalAgents.connectProgramGateway(config, launch, signal),
     externalDetect: (id,signal)=>externalAgents.detect(id,signal),
     externalInspect: (id,refresh,signal)=>externalAgents.inspectExecutor(id,refresh,signal),

@@ -3,22 +3,28 @@ import { ExternalAgentError, type ExternalConnectionInfo, type ExternalConversat
 import { useI18n } from '@/lib/i18n';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
+import { toast } from '@/components/ui';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ExternalAuthentication } from './ExternalAuthentication';
 import { useUIStore } from '@/stores/useUIStore';
 
-export function ExternalConnectionStatus({ snapshot, info, name, cwd, busy, running, unavailable, cancelling, error, reconnectDisabled, onReconnect, onCancel, onAuthenticate }: {
+export function ExternalConnectionStatus({ snapshot, info, name, cwd, busy, running, unavailable, cancelling, error, reconnectDisabled, onReconnect, onCancel, onAuthenticate, onRollback, onCancelUpdate }: {
   info?: ExternalConnectionInfo; running?: boolean; unavailable?: boolean;
   snapshot?: ExternalConversationSnapshot; name?: string; cwd?: string; busy?: boolean; cancelling?: boolean; error?: unknown;
   reconnectDisabled?: boolean; onReconnect?(): void; onCancel?(): void; onAuthenticate?(methodId: string): void;
+  onRollback?(): Promise<unknown>;
+  onCancelUpdate?(): Promise<unknown>;
 }) {
   const { t } = useI18n();
   const state = info?.state ?? snapshot?.connection;
+  const program = info?.program;
   const authentication = (error instanceof ExternalAgentError ? error.details?.authentication : undefined) ?? state?.authentication;
   const status = unavailable ? 'disconnected' : busy ? 'connecting' : error ? 'failed'
     : state?.status ?? (snapshot?.connected ? 'connected' : info ? 'sleeping' : 'disconnected');
+  const waiting = status === 'connecting' ? state?.waitingForUpdate : undefined;
   const display = status === 'connected' && running ? 'running' : status;
-  const label = t(`external.connection.${display}`);
+  const label = waiting ? t('external.connection.waitingForUpdate', { program: [waiting.programName, waiting.version].filter(Boolean).join(' ') })
+    : t(`external.connection.${display}`);
   const cannotResume = status === 'connected' && (info?.canResume ?? snapshot?.capabilities?.resume) === false;
   const reason = state?.reason ?? (authentication ? 'authentication_required' : undefined);
   const detail = unavailable ? t('external.connection.hostLost') : error ? (error instanceof Error ? error.message : String(error))
@@ -44,6 +50,9 @@ export function ExternalConnectionStatus({ snapshot, info, name, cwd, busy, runn
           <dd className="break-all text-muted-foreground">{info?.sessionId ?? snapshot?.conversation.sessionId}</dd></div>}
       </dl>
       {status === 'sleeping' && <p className="mt-2 typography-meta text-muted-foreground">{t('external.connection.sleepingHint')}</p>}
+      {waiting && <p className="mt-2 typography-meta text-muted-foreground">{t('external.connection.waitingForUpdateHint')}</p>}
+      {status === 'connected' && program?.version && program.installedVersion && program.version !== program.installedVersion &&
+        <p className="mt-2 typography-meta text-muted-foreground">{t('external.connection.oldProgram', { current: program.version, version: program.installedVersion })}</p>}
       {detail && <p role="alert" className="mt-2 whitespace-pre-wrap break-words typography-meta text-destructive">{detail}</p>}
       {state?.exitCode != null && <p className="mt-2 typography-meta text-muted-foreground">{t('external.connection.exitCode', { code: state.exitCode })}</p>}
       {state?.stderr && <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 typography-micro">{state.stderr}</pre>}
@@ -52,7 +61,14 @@ export function ExternalConnectionStatus({ snapshot, info, name, cwd, busy, runn
       {running && status === 'connected' && onReconnect && !cannotResume && <p className="mt-2 typography-meta text-muted-foreground">{t('external.connection.interrupt')}</p>}
       <div className="mt-2 flex gap-2">
         {(reason === 'program_missing' || reason === 'configuration_changed' || reason === 'authentication_required' && !authentication) && <Button type="button" size="sm" variant="outline" onClick={settings}>{t('external.connection.settings')}</Button>}
-        {onReconnect && <Button type="button" size="sm" variant="outline" disabled={status === 'connecting' || reconnectDisabled || cannotResume || unavailable} onClick={onReconnect}>{t('external.reconnect')}</Button>}
+        {!waiting && onReconnect && <Button type="button" size="sm" variant="outline" disabled={status === 'connecting' || reconnectDisabled || cannotResume || unavailable} onClick={onReconnect}>{t('external.reconnect')}</Button>}
+        {waiting?.canCancel && onCancelUpdate && <Button type="button" size="sm" variant="outline" onClick={() => {
+          void onCancelUpdate().catch(error => toast.error(error instanceof Error ? error.message : String(error)));
+        }}>{t('external.connection.cancelUpdate')}</Button>}
+        {status === 'failed' && program?.rollback && onRollback && <Button type="button" size="sm" variant="outline" onClick={() => {
+          void onRollback().then(() => toast.info(t('external.manage.stage.resolving')))
+            .catch(error => toast.error(error instanceof Error ? error.message : String(error)));
+        }}>{t('external.manage.rollback', { version: program.rollback })}</Button>}
         {busy && onCancel && <Button type="button" size="sm" variant="ghost" disabled={cancelling} onClick={onCancel}>{t('external.cancelConnection')}</Button>}
       </div>
     </DropdownMenuContent>

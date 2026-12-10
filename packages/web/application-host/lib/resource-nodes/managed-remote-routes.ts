@@ -2,6 +2,7 @@ import {sendResourceAsset} from '../workspace/asset-response.js';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
+import { ExternalAgentError } from '@varin/application-client';
 import { EventEmitter, once } from 'node:events';
 import {writeTerminalFrame} from '../terminal/stream-backpressure.js';
 import { writeJsonLine } from '../platform/json-stream.js';
@@ -74,6 +75,10 @@ function kernelFailureStatus(code: string): number {
 
 const sendError = (response: Response, error: unknown): void => {
   const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof ExternalAgentError && error.code === 'program_update_in_progress' && error.admission === 'not_started') {
+    response.status(error.status).json({ error: message, code: error.code, admission: error.admission, details: error.details });
+    return;
+  }
   if (error instanceof InvalidManagedRequest) {
     response.status(400).json({ error: message, code: 'invalid-managed-request' });
     return;

@@ -34,7 +34,12 @@ export function useExternalDraftPreparation({ draftKey, host, configurationId, c
       const valid = () => !controller.signal.aborted && request === sequence && initialActivity === activity.current && currentScope.current === scope && host === getRuntimeEndpointGeneration();
       try {
         const snapshot = await api.read(id, undefined, controller.signal);
-        if (valid()) setState(old => old.scope === scope && (old.busy || old.cancelling) ? old : { ...(old.scope === scope ? old : {}), scope, snapshot });
+        if (valid()) setState(old => {
+          if (old.scope !== scope) return { scope, snapshot };
+          if (!old.busy && !old.cancelling) return { ...old, snapshot };
+          if (!snapshot.connection?.waitingForUpdate && !old.snapshot?.connection?.waitingForUpdate) return old;
+          return { ...old, snapshot: { ...(old.snapshot ?? snapshot), connection: snapshot.connection } };
+        });
       } catch (error) {
         if (valid()) setState(old => old.scope === scope && (old.busy || old.cancelling || old.error) ? old : { ...(old.scope === scope ? old : {}), scope, error });
       }
@@ -116,6 +121,12 @@ export function useExternalDraftPreparation({ draftKey, host, configurationId, c
     error: state.scope === scope ? state.error : undefined,
     busy: state.scope === scope && Boolean(state.busy || state.cancelling),
     cancelling: state.scope === scope && Boolean(state.cancelling), prepare, cancel,
+    cancelUpdate: () => {
+      const snapshot = state.scope === scope ? state.snapshot : undefined;
+      const waiting = snapshot?.connection?.waitingForUpdate;
+      return waiting ? api.installations({ action: 'cancel', id: waiting.configurationId, operationId: waiting.operationId },
+        undefined, snapshot?.conversation.executionSource?.resource_owner ?? { kind: 'local' }) : Promise.resolve();
+    },
     authenticate: (methodId: string) => run(async () => {
       const conversationId = await ensureConversation(); if (!conversationId || !current()) return;
       await api.authenticate(conversationId, methodId); if (current()) return api.read(conversationId);

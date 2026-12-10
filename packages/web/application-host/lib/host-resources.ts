@@ -190,6 +190,7 @@ export const createResourceNodeResources = () => createHostResourceScope([
   'language.supervisor.dispose',
   'language.servers.dispose',
   'language.tools.dispose',
+  'external.installer.close',
   'external.programs.close',
   'external.processes.dispose',
   'documents.processes.dispose',

@@ -56,6 +56,7 @@ export interface ManagedSourceServiceOptions {
   externalConfigure?: (value: import('@varin/application-client').ExternalAgentSettingsInput, revision: number, key: string) => Promise<import('@varin/application-client').ExternalAgentSettings>;
   externalInstallations?: (input: import('@varin/application-client').ExternalAgentInstallationRequest, signal?: AbortSignal) => Promise<import('@varin/application-client').ExternalAgentInstallations>;
   externalInstallationLog?: (id: string, signal?: AbortSignal) => Promise<string>;
+  externalProgramUse?: Pick<import('../external-agents/installations.js').ExternalAgentInstaller, 'spawnOnBehalf' | 'processStopped'>;
   externalGateway?: (config: import('@varin/application-client').ExternalAgentConfiguration, launch: { command: string; args: string[]; env: NodeJS.ProcessEnv }, signal?: AbortSignal) => Promise<{ env: NodeJS.ProcessEnv; release(): Promise<void> }>;
   externalLaunch?: (configurationId: string, harness: import('@varin/application-client').ExternalHarness, sessionId?: string, signal?: AbortSignal) => Promise<{binding:import('./managed-remote-types.js').ManagedExternalLaunchBinding;command:string;args:string[];env:NodeJS.ProcessEnv;programDirectory?:string}>;
   workspaceFiles?: import('../workspace/resource-files.js').ResourceFilesOwner;
@@ -428,8 +429,18 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
       return options.externalConfigure(input.value, input.expectedRevision, input.key);
     },
     async externalInstallations(principal, input, signal) {
-      requireExternalManagement(principal, input.coordinatorHostId);
       if (!options.externalInstallations) throw new SourceAdmissionError('source_unavailable');
+      try {
+        requireExternalManagement(principal, input.coordinatorHostId);
+      } catch (error) {
+        if (input.input.action !== 'state' && input.input.action !== 'watch') throw error;
+        requireReadPrincipal(principal, input.coordinatorHostId);
+        if (!['terminal:use','process:control'].every(capability => principal.capabilities.includes(capability))) throw error;
+        const state = await options.externalInstallations(input.input, signal);
+        return { revision: state.revision, writable: false, operations: state.operations.map(({ configurationId, operationId, programKey, operation, status, stage }) =>
+          ({ configurationId, ...(operationId ? { operationId } : {}), ...(programKey ? { programKey } : {}), operation, status, stage })),
+          updates: Object.fromEntries(Object.entries(state.updates ?? {}).map(([id, update]) => [id, { checkedAt: update.checkedAt, installedVersion: update.installedVersion }])) };
+      }
       return options.externalInstallations(input.input, signal);
     },
     async externalInstallationLog(principal, input, signal) {
@@ -548,16 +559,23 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
       const environment = gateway ? (await gateway).env : launch.env;
       const script = process.platform === 'win32' && /\.(cmd|bat)$/i.test(launch.command);
       // Once dispatched, retain its exact receipt even if the HTTP waiter disconnects.
-      return kernel.scoped(kernel.sourceAuthorityGrant(authority)).processSpawn({processId:input.processId,workspaceId:authority.source.workspace_id,
-        rootId:authority.physicalRoot.rootId,cwd:'',command:script ? environment.ComSpec ?? 'cmd.exe' : launch.command,args:script ? [] : launch.args,
+      const owner = kernel.scoped(kernel.sourceAuthorityGrant(authority));
+      const address = { processId: input.processId, workspaceId: authority.source.workspace_id };
+      const rootId = authority.physicalRoot.rootId;
+      const spawn = () => owner.processSpawn({...address,
+        rootId,cwd:'',command:script ? environment.ComSpec ?? 'cmd.exe' : launch.command,args:script ? [] : launch.args,
         ...(script ? {windowsRawArguments:windowsCommandScript(launch.command, launch.args)} : {}),mode:'pipe',...(launch.programDirectory ? {programDirectory:launch.programDirectory} : {}),
         env:Object.entries(environment).flatMap(([name,value]) => value === undefined || name === 'NODE_CHANNEL_FD' ? [] : [{name,value}])});
+      return options.externalProgramUse && launch.binding.programKey
+        ? options.externalProgramUse.spawnOnBehalf(launch.binding.programKey, input.processId, launch.binding.configuration.id,
+          () => owner.processInspect(address).then(process => process.writerActive), spawn, signal) : spawn();
     },
     async externalControl(principal,input,signal) {
       requirePrincipal(principal,input.coordinatorHostId); await kernel.start();
       const {releaseCaptures,release,...control}=input;
       let receipt = await kernel.sourceRequest<import('./managed-remote-types.js').ManagedExternalControlReceipt>('source.external.control',{...control,principalId:principal.principalId},signal);
       if (receipt.executorStopped) {
+        options.externalProgramUse?.processStopped(input.processId);
         await (await externalGateways.get(input.processId))?.release();
         externalGateways.delete(input.processId);
       }

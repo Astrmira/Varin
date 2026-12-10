@@ -13,7 +13,7 @@ import {
   type ExternalAgentDetection,
   type ExternalAgentInstallations,
   type ExternalAgentInstallationRequest,
-  type ExternalExecutorInspection,
+  type ExternalAgentUpdate,
   type ExternalIdleMinutes,
   type ThreadSourceTargets,
 } from "@varin/application-client";
@@ -46,7 +46,6 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import { HarnessIcon } from "@/components/thread/HarnessIcon";
-import { ExternalAuthentication } from "@/components/thread/ExternalAuthentication";
 import { Icon } from "@/components/icon/Icon";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/url";
@@ -66,6 +65,12 @@ const disabled = (agent: ExternalAgentConfiguration) =>
   !agent.enabled || agent.availability === "disabled";
 const active = (status?: string) =>
   status === "running" || status === "cancelling";
+function programLabel(detection: ExternalAgentDetection | undefined, t: ReturnType<typeof useI18n>['t']) {
+  const origin = detection?.origin;
+  if (origin?.kind === 'bundled') return t(`external.manage.origin.${origin.application}`);
+  if (origin?.kind === 'npm') return t(origin.onPath ? 'external.manage.origin.npm' : 'external.manage.origin.npmOffPath');
+  return t(`external.manage.origin.${origin?.kind ?? 'existing'}`);
+}
 const mark = (
   agent: {
     harness: ExternalAgentConfiguration["harness"];
@@ -186,7 +191,7 @@ function AgentManager({
   const [adding, setAdding] = React.useState(false);
   const [nativeScan, setNativeScan] = React.useState<boolean | null>(null);
   const [saving, setSaving] = React.useState(false);
-  const [scanning, setScanning] = React.useState(false);
+  const scanning = operations?.operations.some(operation => operation.operation === 'check' && active(operation.status));
   const [error, setError] = React.useState("");
   const lifetime = React.useRef(new AbortController());
   React.useEffect(() => {
@@ -198,61 +203,48 @@ function AgentManager({
     if (!lifetime.current.signal.aborted)
       setError(error instanceof Error ? error.message : String(error));
   }, []);
+  const showDetections = React.useCallback((results: ExternalAgentDetection[]) => {
+    setDetections(previous => {
+      const next = { ...previous };
+      for (const result of results) {
+        if (result.checkedAt === undefined || result.checkedAt >= (next[result.id]?.checkedAt ?? 0)) next[result.id] = result;
+      }
+      return next;
+    });
+  }, []);
   const detect = React.useCallback(
     async (id: string) => {
       const signal = lifetime.current.signal;
       try {
         const result = await api.detect(id, signal, owner);
-        if (!signal.aborted)
-          setDetections((previous) => ({ ...previous, [id]: result }));
+        if (!signal.aborted) showDetections([result]);
       } catch (error) {
         if (!signal.aborted) throw error;
       }
     },
-    [api, owner],
+    [api, owner, showDetections],
   );
   const refresh = React.useCallback(
-    async (scan = false, force = false) => {
+    async () => {
       const signal = lifetime.current.signal;
       try {
         const next = await api.settings(signal, owner);
         if (signal.aborted) return;
         setSettings(next);
-        if (next.detections)
-          setDetections((previous) => ({
-            ...previous,
-            ...Object.fromEntries(
-              next.detections!.map((detection) => [detection.id, detection]),
-            ),
-          }));
-        if (scan) {
-          setScanning(true);
-          try {
-            await Promise.all(
-              next.agents
-                .filter(
-                  (agent) =>
-                    !disabled(agent) &&
-                    (force ||
-                      !next.detections?.some(
-                        (detection) => detection.id === agent.id,
-                      )),
-                )
-                .map((agent) => detect(agent.id)),
-            );
-          } finally {
-            if (!signal.aborted) setScanning(false);
-          }
-        }
+        if (next.detections) showDetections(next.detections);
       } catch (error) {
         if (!signal.aborted) throw error;
       }
     },
-    [api, owner, detect],
+    [api, owner, showDetections],
   );
   React.useEffect(() => {
-    void refresh(true).catch(report);
+    void refresh().catch(report);
   }, [refresh, report]); // Device/Host changes remount the owner.
+  React.useEffect(() => {
+    const signal = lifetime.current.signal;
+    void api.installations({ action: 'check-all' }, signal, owner).catch(() => {});
+  }, [api, owner]);
   React.useEffect(() => {
     const controller = new AbortController();
     let previous: ExternalAgentInstallations | undefined;
@@ -261,9 +253,10 @@ function AgentManager({
         async (snapshot) => {
           setObservationError(false);
           setOperations(snapshot);
+          if (snapshot.detections) showDetections(Object.values(snapshot.detections));
           const finished = snapshot.operations.filter(
             (operation) =>
-              !active(operation.status) &&
+              operation.operation !== 'check' && !active(operation.status) &&
               JSON.stringify(
                 previous?.operations.find(
                   (old) => old.configurationId === operation.configurationId,
@@ -272,17 +265,14 @@ function AgentManager({
           );
           const restarted = previous?.operations.some(
             (old) =>
-              active(old.status) &&
+              old.operation !== 'check' && active(old.status) &&
               !snapshot.operations.some(
                 (operation) =>
                   operation.configurationId === old.configurationId,
               ),
           );
           if (finished.length || restarted) {
-            await refresh(Boolean(restarted));
-            await Promise.all(
-              finished.map((operation) => detect(operation.configurationId)),
-            );
+            await refresh();
             if (!owner) void useExternalAgentStore.getState().refresh();
           }
           previous = snapshot;
@@ -295,7 +285,7 @@ function AgentManager({
         if (!controller.signal.aborted) report(error);
       });
     return () => controller.abort();
-  }, [api, owner, detect, refresh, report]);
+  }, [api, owner, refresh, report, showDetections]);
   const save = async (agent: ExternalAgentConfiguration, remove = false) => {
     if (!settings) return;
     setSaving(true);
@@ -358,6 +348,7 @@ function AgentManager({
     ) ?? [];
   const row = (agent: ExternalAgentConfiguration) => {
     const detection = detections[agent.id];
+    const update = operations?.updates?.[agent.id];
     const operation = operations?.operations.find(
       (operation) => operation.configurationId === agent.id,
     );
@@ -381,11 +372,15 @@ function AgentManager({
                         : t("external.detecting")}
               {detection?.status === "available" && <>
                 <span> · </span>
-                {t(detection.managed ? "external.manage.managed" : "external.manage.existing")}
+                {programLabel(detection, t)}
               </>}
             </small>
           </span>
         </button>
+        {update?.version && !disabled(agent) && !active(operation?.status) && operations?.writable !== false &&
+          <Button variant="outline" size="sm" onClick={() => void request({ action: 'update', id: agent.id }).catch(report)}>
+            {t('external.manage.updateVersion', { version: update.version })}
+          </Button>}
         {disabled(agent) && (
           <Button
             variant="ghost"
@@ -410,6 +405,8 @@ function AgentManager({
       </div>
     );
   };
+  const updateCount = rows.filter(agent => !disabled(agent) && operations?.updates?.[agent.id]?.version &&
+    !active(operations?.operations.find(value => value.configurationId === agent.id)?.status)).length;
   return (
     <div className="external-agent-manager h-full min-h-0">
       <AnimatePresence mode="wait" initial={false}>
@@ -428,6 +425,8 @@ function AgentManager({
               profile={profileFor(settings, configuration)}
               cache={settings.capabilityCache?.[configuration.id]}
               detection={detections[configuration.id]}
+              update={operations?.updates?.[configuration.id]}
+              installWritable={operations?.writable !== false}
               operation={operations?.operations.find(
                 (operation) => operation.configurationId === configuration.id,
               )}
@@ -452,12 +451,14 @@ function AgentManager({
             <SettingsPageLayout
               title={t("external.title")}
               description={t("external.manage.description")}
-              headerEnd={
+              headerEnd={<>
+                {updateCount > 0 && operations?.writable !== false && <Button variant="outline" size="sm"
+                  onClick={() => void request({ action: 'update-all' }).catch(report)}>{t('external.manage.updateAll', { count: updateCount })}</Button>}
                 <Button
                   variant="ghost"
                   size="sm"
                   disabled={scanning || !settings}
-                  onClick={() => void refresh(true, true).catch(report)}
+                  onClick={() => { void refresh().catch(report); void request({ action: 'check-all', force: true }).catch(report); }}
                 >
                   <Icon
                     name="refresh"
@@ -465,7 +466,7 @@ function AgentManager({
                   />
                   {t("external.refreshDevice")}
                 </Button>
-              }
+              </>}
             >
               <div className="ea-device-bar">
                 {picker}
@@ -568,6 +569,8 @@ function AgentDetail({
   profile,
   cache,
   detection,
+  update,
+  installWritable,
   operation,
   saving,
   deviceLabel,
@@ -584,6 +587,8 @@ function AgentDetail({
   profile?: ExternalAgentProfile;
   cache?: ExternalAgentCapabilityCache;
   detection?: ExternalAgentDetection;
+  update?: ExternalAgentUpdate;
+  installWritable: boolean;
   operation?: ExternalAgentInstallations["operations"][number];
   saving: boolean;
   deviceLabel: string;
@@ -600,17 +605,9 @@ function AgentDetail({
   const [draft, setDraft] = React.useState(agent);
   const [output, setOutput] = React.useState<string>();
   const [uninstall, setUninstall] = React.useState(false);
+  const [independent, setIndependent] = React.useState(false);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [historyMounted, setHistoryMounted] = React.useState(false);
-  const [authentication, setAuthentication] = React.useState<ExternalExecutorInspection>();
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const api = createExternalAgentsHttpAPI();
-    if (api.inspectExecutor) void api.inspectExecutor(agent.id, controller.signal, owner).then(value => {
-      if (!controller.signal.aborted) setAuthentication(value);
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [agent.id, owner, detection?.checkedAt, cache?.cachedAt]);
   const historySelection = React.useMemo(() => ({
     configurationId: agent.id, ...(owner ? { resourceOwner: owner } : {}),
   }), [agent.id, owner]);
@@ -618,9 +615,12 @@ function AgentDetail({
   React.useEffect(() => setDraft(JSON.parse(agentKey)), [agentKey]);
   const working = active(operation?.status);
   const managed = detection?.managed;
-  const canInstall =
-    profile?.installation?.kind && profile.installation.kind !== "external";
-  const act = (action: "install" | "check" | "cancel" | "uninstall") =>
+  const origin = detection?.origin;
+  const canInstall = installWritable && detection?.status === 'missing' && profile?.installation?.kind && profile.installation.kind !== 'external';
+  const canUninstall = installWritable && (origin?.kind === 'npm' || origin?.kind === 'archive' || origin?.kind === 'legacy-npm');
+  const canCheck = installWritable && detection?.status === 'available' && origin && !['bundled', 'existing'].includes(origin.kind);
+  const canInstallIndependent = installWritable && origin?.kind === 'bundled' && origin.application === 'codex-desktop';
+  const act = (action: "install" | "check" | "update" | "rollback" | "cancel" | "uninstall") =>
     void request({ action, id: agent.id }).catch(report);
   return (
     <div className="ea-detail-frame h-full min-h-0 flex flex-col">
@@ -689,7 +689,7 @@ function AgentDetail({
                     {t("external.installGuide")}
                   </DropdownMenuItem>
                 )}
-                {managed ? (
+                {canUninstall ? (
                   <DropdownMenuItem
                     disabled={working}
                     onSelect={() => setUninstall(true)}
@@ -713,12 +713,6 @@ function AgentDetail({
           </div>
         }
       >
-        <SettingsSection title={t("external.authenticationSettings")}>
-          <p className="typography-meta text-muted-foreground">{t(authentication?.authentication === 'required' ? 'external.connection.authentication_required'
-            : authentication?.authentication === 'connected' ? 'external.connection.connected' : 'external.authenticationUnknown')}</p>
-          <ExternalAuthentication embedded authentication={authentication?.authenticationInstructions ?? cache?.capabilities.authentication ??
-            { methods: [], guidance: profile?.authentication ?? t('external.terminalAuthentication') }} />
-        </SettingsSection>
         <SettingsSection title={t("external.manage.program")}>
           <div className="ea-program">
             <div>
@@ -734,8 +728,10 @@ function AgentDetail({
                       : t("external.manage.notDetected")}
               </strong>
               {detection?.status === "available" && <span className="ea-source">
-                {t(managed ? "external.manage.managed" : "external.manage.existing")}
+                {programLabel(detection, t)}
               </span>}
+              {update?.version && <p className="typography-meta text-muted-foreground">{t('external.manage.availableVersion', { version: update.version })}</p>}
+              {update?.incompatible && <p className="typography-meta text-muted-foreground">{t('external.manage.incompatibleVersion', { version: update.incompatible })}</p>}
             </div>
             <div className="ea-actions">
               <Button
@@ -746,7 +742,7 @@ function AgentDetail({
               >
                 {t("external.detect")}
               </Button>
-              {managed ? (
+              {canCheck && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -755,25 +751,15 @@ function AgentDetail({
                 >
                   {t("external.manage.checkUpdates")}
                 </Button>
-              ) : (
-                canInstall && (
-                  <Button
-                    variant={
-                      detection?.status === "available" ? "outline" : "default"
-                    }
-                    size="sm"
-                    disabled={working}
-                    onClick={() => act("install")}
-                  >
-                    {t(
-                      detection?.status === "available"
-                        ? "external.manage.installManagedVersion"
-                        : "external.manage.install",
-                    )}
-                  </Button>
-                )
               )}
-              {!canInstall && profile?.installUrl && (
+              {update?.version && canCheck && <Button size="sm" disabled={working} onClick={() => act('update')}>{t('external.manage.update')}</Button>}
+              {update?.rollback && canCheck && <Button variant="outline" size="sm" disabled={working} onClick={() => act('rollback')}>{t('external.manage.rollback', { version: update.rollback })}</Button>}
+              {canInstall && <Button size="sm" disabled={working} onClick={() => act('install')}>{t('external.manage.install')}</Button>}
+              {canInstallIndependent && <Button variant="outline" size="sm" disabled={working} onClick={() => {
+                setIndependent(true);
+                if (!update?.independentVersion) void request({ action: 'check-independent', id: agent.id }).catch(report);
+              }}>{t('external.manage.installIndependent')}</Button>}
+              {!canInstall && !canCheck && profile?.installUrl && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -796,14 +782,7 @@ function AgentDetail({
               <span>
                 {working
                   ? t(`external.manage.stage.${operation.stage}`)
-                  : operation.status === "succeeded" &&
-                      operation.operation === "check"
-                    ? t("external.manage.availableVersion", {
-                        version: operation.version ?? "",
-                      })
-                    : t(
-                        `external.manage.result.${operation.status}` as I18nKey,
-                      )}
+                  : t(`external.manage.result.${operation.status}` as I18nKey)}
               </span>
               {working &&
                 !["activating", "removing"].includes(operation.stage) && (
@@ -820,25 +799,22 @@ function AgentDetail({
                     )}
                   </Button>
                 )}
-              {operation.status === "succeeded" &&
-                operation.operation === "check" &&
-                operation.version !== managed?.version && (
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      void request({
-                        action: "install",
-                        id: agent.id,
-                        version: operation.version,
-                      }).catch(report)
-                    }
-                  >
-                    {t("external.manage.update")}
-                  </Button>
-                )}
-              {working && <div className="ea-progress" />}
+              {working && operation.stage !== 'waiting' && (operation.totalBytes && operation.stage === 'downloading'
+                ? <progress className="col-span-full w-full" max={operation.totalBytes} value={operation.downloadedBytes ?? 0}
+                  aria-label={t('external.manage.stage.downloading')} /> : <div className="ea-progress" />)}
             </div>
           )}
+          {operation?.status === 'failed' && operation.terminalCommand && <div className="space-y-2 typography-meta">
+            <code className="block break-all">{operation.terminalCommand}</code>
+            {operation.userPrefix && (operation.operation === 'install' || operation.operation === 'update') && <>
+              <p className="text-muted-foreground">{t(operation.userPrefixOnPath ? 'external.manage.userPathAvailable' : 'external.manage.userPathMissing', { path: operation.userPrefix })}</p>
+              <Button size="sm" variant="outline" onClick={() => void request(operation.operation === 'update'
+                ? { action: 'update', id: agent.id, location: 'user', operationId: operation.operationId }
+                : { action: 'install', id: agent.id, location: 'user', version: operation.version }).catch(report)}>
+                {t('external.manage.installForUser')}
+              </Button>
+            </>}
+          </div>}
           {operation?.status === "failed" && (
             <p role="alert" className="ea-error">
               {operation.error}
@@ -920,12 +896,30 @@ function AgentDetail({
             {t("external.save")}
           </Button>
         </details>
+        <Dialog open={independent} onOpenChange={setIndependent}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t('external.manage.installIndependent')}</DialogTitle>
+              <DialogDescription>{update?.independentVersion
+                ? t('external.manage.installIndependentHint', { current: detection?.version ?? '', version: update.independentVersion })
+                : t('external.manage.checkIndependent')}</DialogDescription>
+            </DialogHeader>
+            {operation?.status === 'failed' && <p role="alert" className="ea-error">{operation.error}</p>}
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setIndependent(false)}>{t('external.manage.cancel')}</Button>
+              <Button disabled={working || !update?.independentVersion} onClick={() => {
+                setIndependent(false);
+                void request({ action: 'install', id: agent.id, version: update?.independentVersion }).catch(report);
+              }}>{t('external.manage.install')}</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
         <Dialog open={uninstall} onOpenChange={setUninstall}>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>{t("external.manage.uninstall")}</DialogTitle>
               <DialogDescription>
-                {t("external.manage.uninstallHint")}
+                {t(origin?.kind === 'npm' ? 'external.manage.uninstallGlobalHint' : 'external.manage.uninstallHint')}
               </DialogDescription>
             </DialogHeader>
             <div className="flex justify-end gap-2">
@@ -1035,7 +1029,7 @@ function AgentCatalog({
     setCommand(profile.launch.command);
     setArgs(profile.launch.args);
     setName(profile.name);
-    setSource("install");
+    setSource(detections[profile.id]?.status === 'available' ? 'existing' : 'install');
     setVersion("");
   };
   const supported = (profile: ExternalAgentProfile) =>
@@ -1141,6 +1135,7 @@ function AgentCatalog({
                   <button
                     key={value}
                     className="ea-install-choice"
+                    disabled={value === 'install' && detections[profile?.id ?? '']?.status === 'available'}
                     aria-pressed={source === value}
                     onClick={() => setSource(value)}
                   >

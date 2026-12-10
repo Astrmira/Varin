@@ -102,10 +102,14 @@ export function registerExternalAgentRoutes(
               await resourceOwner(),
             );
             break;
-          case 'installations':
-            result = await service.installations(object(body.input) as unknown as import('@varin/application-client').ExternalAgentInstallationRequest, controller.signal,
-              await resourceOwner());
+          case 'installations': {
+            const input = object(body.input) as unknown as import('@varin/application-client').ExternalAgentInstallationRequest;
+            if (resolveAuthContext && ['install', 'uninstall', 'update', 'update-all', 'rollback', 'cancel'].includes(input.action) &&
+                !hasHostConnectionAccess(auth, 'configuration'))
+              throw new ExternalAgentError('forbidden', 'Changing installed programs requires Host configuration access', 403);
+            result = await service.installations(input, controller.signal, await resourceOwner());
             break;
+          }
           case 'installation-log':
             result = await service.installationLog(string(body.id), controller.signal,
               await resourceOwner());

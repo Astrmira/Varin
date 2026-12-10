@@ -123,7 +123,8 @@ export interface ManagedRemoteTargetRegistryOptions {
 }
 
 export class ManagedResponseError extends Error {
-  constructor(message: string, readonly code: unknown, readonly status?: number, readonly details?: unknown, readonly retryable?: boolean) { super(message); }
+  constructor(message: string, readonly code: unknown, readonly status?: number, readonly details?: unknown, readonly retryable?: boolean,
+    readonly admission?: 'not_started') { super(message); }
 }
 
 export class ManagedTargetClient {
@@ -171,11 +172,12 @@ export class ManagedTargetClient {
       throw new Error(`Managed target identity changed for ${this.target.machineId}`);
     }
     if (!response.ok && !preserveErrorResponse) {
-      const responseBody = await response.json().catch(() => null) as { error?: unknown; code?: unknown; reason?: unknown; details?: unknown; retryable?: unknown } | null;
+      const responseBody = await response.json().catch(() => null) as { error?: unknown; code?: unknown; reason?: unknown; details?: unknown; retryable?: unknown; admission?: unknown } | null;
       const message = responseBody && typeof responseBody === "object" && "error" in responseBody && typeof responseBody.error === "string"
         ? responseBody.error : `Managed target request failed (${response.status})`;
       throw new ManagedResponseError(message, responseBody?.code ?? responseBody?.reason, response.status, responseBody?.details,
-        typeof responseBody?.retryable === 'boolean' ? responseBody.retryable : undefined);
+        typeof responseBody?.retryable === 'boolean' ? responseBody.retryable : undefined,
+        responseBody?.admission === 'not_started' ? responseBody.admission : undefined);
     }
     return response;
   }

@@ -191,6 +191,8 @@ export async function startResourceNode(options: NodeOptions) {
     resources.own('external.processes.dispose', () => externalProcesses.dispose());
     const externalPrograms = createExternalPrograms({ directory: externalDirectory, environment, spawn: externalProcesses.spawn });
     resources.own('external.programs.close', externalPrograms.close);
+    const { close: closeExternalInstaller, ...externalOwner } = createResourceExternalOwner(dataDir, externalPrograms, externalProcesses);
+    resources.own('external.installer.close', closeExternalInstaller);
     const terminal = createTerminalRuntime({ fs: fsSync, path, documents,
       buildAugmentedPath: environment.buildAugmentedPath, searchPathFor: environment.searchPathFor, isExecutable: environment.isExecutable,
       loadPtyProvider: async () => execution.kernelProcesses.ptyProvider });
@@ -235,7 +237,7 @@ export async function startResourceNode(options: NodeOptions) {
     const projects = createManagedProjectManagementOwner({ kernel, documents, gitDispatch: registerGitRoutes(undefined, { documents }) });
     let activeProjectOperations = 0;
     target.attachSources({ documents, deviceFileAccess: false, validateLiveSource: liveSources.validate,
-      ...createResourceExternalOwner(dataDir, externalPrograms), prepareExternalLiveSource: liveSources.prepare,
+      ...externalOwner, prepareExternalLiveSource: liveSources.prepare,
       async projectManagement(principal, request, signal) {
         if (!liveProjectOperations.has(request.command?.action)) throw new SourceAdmissionError('source_unavailable');
         activeProjectOperations++;
