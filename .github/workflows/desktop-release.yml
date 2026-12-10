@@ -302,7 +302,19 @@ jobs:
           VARIN_ANDROID_KEY_ALIAS: ${{ secrets.VARIN_ANDROID_KEY_ALIAS }}
           VARIN_ANDROID_KEY_PASSWORD: ${{ secrets.VARIN_ANDROID_KEY_PASSWORD }}
           NODE_OPTIONS: --max-old-space-size=4096
-        run: bun run mobile:build:android:release
+        shell: bash
+        run: |
+          set -o pipefail
+          build_log="$RUNNER_TEMP/varin-android-release.log"
+          if bun run mobile:build:android:release 2>&1 | tee "$build_log"; then
+            exit 0
+          fi
+          if ! grep -q 'repo\.maven\.apache\.org/maven2/.*Received status code 429' "$build_log"; then
+            exit 1
+          fi
+          echo 'Maven Central rate-limited Gradle. Retrying the Android build in 45 seconds.'
+          sleep 45
+          bun run mobile:build:android:release
 
       - name: Record verified Android provenance
         run: node scripts/release-artifacts.mjs record --directory packages/mobile/release-assets --kind android --platform android --arch universal
