@@ -20,5 +20,8 @@ User images appear as thumbnails above the message bubble. Open a thumbnail to s
 use its context menu to quote, download or save it to the project. When sticky user messages are
 enabled, the top of the timeline shows a single line of text in the same user bubble style.
 
+The reply footer shows the model recorded for the answer alongside turn usage. Narrow conversation
+columns open these details in a popover and keep generation speed visible on the footer.
+
 [WorkProcessParts.tsx](WorkProcessParts.tsx) supplies shared work presentation; tool renderers provide
 their details. The timeline retains scroll position when history or expanded content changes.

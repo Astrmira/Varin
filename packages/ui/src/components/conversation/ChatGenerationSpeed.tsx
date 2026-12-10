@@ -30,7 +30,7 @@ export function ChatGenerationSpeed({ usages, live, active }: { usages: readonly
   const number = (value: number) => value.toLocaleString(getCurrentIntlLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   return <Tooltip open={details} onOpenChange={setDetails}>
     <TooltipTrigger asChild><button type="button" aria-label={t('chat.speed.title')} onClick={() => setDetails(true)}
-      className="inline-flex min-w-[12ch] shrink-0 items-baseline justify-end gap-1 rounded-sm typography-micro tabular-nums text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+      className="work-turn-generation-speed inline-flex min-w-[12ch] shrink-0 items-baseline justify-end gap-1 rounded-sm typography-micro tabular-nums text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
       <span aria-hidden="true"><CountUp value={rate} animate={Boolean(current)} format={number} /></span><span>tok/s</span>
     </button></TooltipTrigger>
     <TooltipContent className="max-w-72 space-y-1.5">

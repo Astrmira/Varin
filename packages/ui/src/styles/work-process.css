@@ -193,6 +193,14 @@
 .work-quote-chip:hover { background: var(--interactive-hover); color: var(--foreground); }
 .work-turn-footer { opacity: 0; transition: opacity .15s; }
 .work-turn-footer[data-latest], .work-turn-footer:is(:hover,:focus-within), [data-turn-highlight] .work-turn-footer { opacity: 1; }
+.work-turn-usage-trigger { display: none; }
+@container reply-footer (max-width: 44rem) {
+  .work-turn-footer { flex-wrap: nowrap; column-gap: 8px; }
+  .work-turn-footer-stats { flex-wrap: nowrap; column-gap: 4px; }
+  .work-turn-generation-speed { min-width: 0; }
+  .work-turn-usage-inline { display: none; }
+  .work-turn-usage-trigger { display: inline-flex; }
+}
 @media (hover: none), (pointer: coarse) {
   .work-hover-actions, .work-turn-footer { opacity: 1; pointer-events: auto; }
   .work-hover-actions .work-action { width: 30px; height: 34px; }
