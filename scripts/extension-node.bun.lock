@@ -41,7 +41,7 @@
     },
     "packages/web": {
       "name": "@varin/web",
-      "version": "0.9.63",
+      "version": "0.9.64",
       "dependencies": {
         "@varin/extension-contract": "workspace:*",
         "@varin/extension-host": "workspace:*",
