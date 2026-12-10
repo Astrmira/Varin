@@ -298,6 +298,7 @@ export interface ThreadContextInspection {
   latestRequest: import('@varin/protocol').ModelPresentation | null;
   /** Cleared by a compaction until the next model request reports its footprint. */
   contextRequest: import('@varin/protocol').ModelPresentation | null;
+  harnessContextUsage?: import('./external-agents.js').ExternalContextUsage;
   checkpointId?: string | null;
 }
 /** Durable context records projected by the Host; original conversation history stays intact. */

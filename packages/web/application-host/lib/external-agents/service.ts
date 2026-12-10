@@ -271,6 +271,8 @@ export class ExternalAgentsService {
     const installedVersion = update?.installedVersion ?? (resourceOwner?.kind !== 'managed_host'
       ? releaseVersion(detection?.version) ?? detection?.managed?.version : undefined);
     const runningVersion = releaseVersion(live?.agentVersion) ?? live?.agentVersion;
+    const connected = live && !live.closing && !live.failure && !live.peer.disconnected;
+    const contextUsage = connected ? live.connection.contextUsage : undefined;
     return { state: !state || (state.status === 'connected' && !live)
       ? { status: binding.session ? 'sleeping' : 'disconnected' } : state,
       name: live?.configuration.name ?? getExternalAgentProfile(binding.profileId)?.name ?? binding.configurationId,
@@ -280,8 +282,8 @@ export class ExternalAgentsService {
       program: { configurationId: binding.configurationId, ...(resourceOwner?.kind === 'managed_host' ? { resourceOwner } : {}),
         ...(runningVersion ? { version: runningVersion } : {}), ...(installedVersion ? { installedVersion } : {}),
         ...(update?.rollback ? { rollback: update.rollback } : {}) },
-      ...(live && !live.closing && !live.failure && !live.peer.disconnected
-        ? { capabilities: live.connection.capabilities } : {}) };
+      ...(connected ? { capabilities: live.connection.capabilities } : {}),
+      ...(contextUsage ? { contextUsage } : {}) };
   }
   async subscribeBoundConnection(id: string, listener: (event: ExternalObservation) => boolean) {
     const initial = await this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId: id });
@@ -1435,7 +1437,10 @@ export class ExternalAgentsService {
         this.notifyConnection(id);
       }));
       if (connection.onContextUsage) live.dispose.push(connection.onContextUsage(() => {
-        if (this.connections.get(id) === live) this.notify(id);
+        if (this.connections.get(id) === live) {
+          this.notify(id);
+          this.notifyConnection(id);
+        }
       }));
       if (connection.onActivity) {
         let previous = connection.nativeActivity;
@@ -2152,11 +2157,12 @@ export class ExternalAgentsService {
       append(true);
       await publication;
       if (dispatched) {
+        const context = live.connection.contextUsage;
         const completeInputTokens = turnUsage?.input === undefined ? null
           : turnUsage.input + (turnUsage.inputIncludesCache === false ? (turnUsage.cachedInput ?? 0) + (turnUsage.cacheCreated ?? 0) : 0);
         await progress<void>('append', { entries: [], metrics: {
           startedAtMs, elapsedMs: Date.now() - startedAtMs,
-          contextTokens: live.connection.contextUsage?.used ?? null, completeInputTokens,
+          contextTokens: context?.used ?? null, contextWindowTokens: context?.size ?? null, completeInputTokens,
           usage: { measurement: turnUsage ? 'actual' : 'missing', inputTokens: turnUsage?.input ?? null,
             outputTokens: turnUsage?.output ?? null, cachedInputTokens: turnUsage?.cachedInput ?? null,
             cacheWriteTokens: turnUsage?.cacheCreated ?? null },

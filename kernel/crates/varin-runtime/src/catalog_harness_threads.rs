@@ -173,6 +173,7 @@ pub struct HarnessTurnMetrics {
     started_at_ms: u64,
     elapsed_ms: u64,
     context_tokens: Option<u64>,
+    context_window_tokens: Option<u64>,
     complete_input_tokens: Option<u64>,
     usage: inference::InferenceUsage,
 }
@@ -1447,6 +1448,32 @@ pub(super) fn binding(db: &Connection, thread_id: &str) -> Result<Option<Harness
         .optional()?;
     body.map(|body| serde_json::from_str(&body).map_err(Into::into))
         .transpose()
+}
+
+pub(super) fn recorded_context(db: &Connection, branch_id: &str, head_id: &str) -> Result<Option<Value>> {
+    // Start at the selected history cut so edits cannot show a discarded turn's measurement.
+    db.query_row(
+        "WITH RECURSIVE lineage(id,parent,run_id) AS (
+            SELECT id,parent,run_id FROM history WHERE id=?2 AND EXISTS (
+                SELECT 1 FROM thread_harness_bindings b JOIN harness_run_sessions s ON s.thread_id=b.thread_id
+                WHERE b.branch_id=?1 AND json_type(s.metrics,'$.contextTokens')='integer'
+            )
+            UNION ALL SELECT h.id,h.parent,h.run_id FROM lineage l JOIN history h ON h.id=l.parent
+        )
+        SELECT json_extract(s.metrics,'$.contextTokens'), json_extract(s.metrics,'$.contextWindowTokens')
+        FROM lineage l CROSS JOIN harness_run_sessions s ON s.run_id=l.run_id
+        WHERE json_type(s.metrics,'$.contextTokens')='integer' LIMIT 1",
+        params![branch_id, head_id],
+        |row| {
+            let used = row.get::<_, i64>(0)?;
+            Ok(match row.get::<_, Option<i64>>(1)? {
+                Some(size) => json!({"used":used,"size":size}),
+                None => json!({"used":used}),
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
 }
 
 pub(super) fn insert_binding(

@@ -469,7 +469,7 @@ export interface ExternalInteraction {
 /** Protocol-reported context occupancy, independent from billable token usage. */
 export interface ExternalContextUsage {
   used: number;
-  size: number;
+  size?: number;
 }
 export interface ExternalConnectionState {
   status: 'connecting' | 'connected' | 'sleeping' | 'disconnected' | 'failed';
@@ -494,6 +494,7 @@ export interface ExternalConnectionInfo {
   sessionId?: string;
   canResume?: boolean;
   capabilities?: ExternalAgentCapabilities;
+  contextUsage?: ExternalContextUsage;
   program?: { version?: string; installedVersion?: string; rollback?: string; configurationId: string; resourceOwner?: import('@varin/protocol').SourceResourceOwner };
 }
 export interface ExternalConversationSnapshot {

@@ -52,12 +52,12 @@ impl Catalog {
                 |row| row.get(0),
             )
             .optional()?;
-        if head_id.is_none() {
+        let Some(head_id) = head_id else {
             return Ok(
                 json!({"head":null,"counts":{"total":0,"user":0,"assistant":0,"tool":0},
                 "latestRequest":null,"contextRequest":null,"checkpointId":checkpoint_id}),
             );
-        }
+        };
         let previous = self.context_inspections.0.take().filter(|entry| entry.branch == branch_id)
             .unwrap_or_default();
         let mut summary = Summary::default();
@@ -128,7 +128,7 @@ impl Catalog {
                 .cloned(),
         );
         self.context_inspections.0.replace(Some(BranchCache {
-            branch: branch_id.into(), head: head_id.map(str::to_owned), summary: summary.clone(), composition,
+            branch: branch_id.into(), head: Some(head_id.into()), summary: summary.clone(), composition,
         }));
         let mut context = (summary.context == summary.latest)
             .then(|| presentation.clone())
@@ -142,9 +142,11 @@ impl Catalog {
                 context = None;
             }
         }
-        Ok(
-            json!({"head":head_id,"counts":{"total":summary.counts[0],"user":summary.counts[1],"assistant":summary.counts[2],"tool":summary.counts[3]},
-            "latestRequest":presentation,"contextRequest":context,"checkpointId":checkpoint_id}),
-        )
+        let mut inspection = json!({"head":head_id,"counts":{"total":summary.counts[0],"user":summary.counts[1],"assistant":summary.counts[2],"tool":summary.counts[3]},
+            "latestRequest":presentation,"contextRequest":context,"checkpointId":checkpoint_id});
+        if let Some(usage) = harness_threads::recorded_context(&self.db, branch_id, head_id)? {
+            inspection["harnessContextUsage"] = usage;
+        }
+        Ok(inspection)
     }
 }

@@ -240,7 +240,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
     {firstMessage.message ? <div data-conversation-draft-viewport className="min-h-0 flex-1 overflow-y-auto py-5"><div className="chat-input-column" data-turn-id={`turn:live-user:${firstMessage.message.timestamp}`}>
       <ChatTurnUserMessage cwd={sourcePath ?? ''} message={firstMessage.message} status={firstMessage.status} />
     </div></div> : <div className="min-h-6 flex-1" />}
-    <div className="shrink-0 space-y-5 pb-4">
+    <div className={mobileComposer ? 'shrink-0 space-y-5 pb-4' : 'shrink-0 space-y-5'}>
       {/* On send the title rises away and the starters sink, while the composer docks. */}
       <Departure present={!firstMessage.message} exit="rise" startupPart="hero" className="chat-input-column flex flex-col items-center gap-5 pb-1 text-center">
         <>{conversationBot.bot ? <BotFigure bot={conversationBot.bot} state="idle" size={48} /> : <VarinLogo width={24} height={24} decorative className="text-muted-foreground" />}</>
@@ -338,7 +338,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
           sendDisabled={sendDisabled} pending={sending} active={false} retrying={locked} hasInput={hasInput}
           onFiles={files => void addFiles(files)} onAttachImages={() => fileInput.current?.click()} onAttachPdfs={() => pdfInput.current?.click()}
           onGoal={() => { if (!locked) patch({ goalArmed: !draft.goalArmed }); }} goalArmed={draft.goalArmed}
-          onWorkspace={draft.botId ? undefined : () => { setWorkspaceOpen(true); openMobileDetail?.(t('harness.overview.workspace')); }} workspaceLabel={draft.sourceSelection?.locationLabel ?? (!sourcePath && (draft.sourceDisabled || draft.harnessId) ? t('thread.composer.chatOnly') : workspaceLabel)}
+          onWorkspace={draft.botId ? undefined : () => { setWorkspaceOpen(true); openMobileDetail?.(t('harness.overview.workspace')); }} workspaceLabel={draft.botId ? undefined : draft.sourceSelection?.locationLabel ?? (!sourcePath && (draft.sourceDisabled || draft.harnessId) ? t('thread.composer.chatOnly') : workspaceLabel)}
           workspacePath={!draft.sourceSelection || draft.sourceSelection.resourceOwner.kind === 'local' ? sourcePath : undefined}
           imageReferences={draftImageReferences(draft)} attachmentNames={draft.files?.map(item => item.filename) ?? []} skills={[]}>
           <div className="space-y-2 px-3 empty:hidden">

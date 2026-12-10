@@ -192,6 +192,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const snapshotOwner = React.useRef<string | undefined>(undefined);
   const historyWindow = React.useMemo(() => threadHistoryWindow(api, sceneOwner, { runtime: identity.runtime, threadId: identity.threadId, branchId: identity.branchId }), [api, sceneOwner, identity.runtime, identity.threadId, identity.branchId]);
   const history = React.useSyncExternalStore(historyWindow.subscribe, historyWindow.getSnapshot, historyWindow.getSnapshot);
+  const isMobile = useUIStore(state => state.isMobile);
   const navigationEnabled = useUIStore(state => state.promptNavigatorEnabled && !state.isMobile);
   React.useEffect(() => { historyWindow.enableNavigation(navigationEnabled); }, [historyWindow, navigationEnabled]);
   const scrollMode = useTimelineViewStore(state => state.views[draftKey]?.scrollMode ?? 'following-end');
@@ -394,6 +395,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const policyUpdate = policy?.desired && policy.desired.run_id === run?.id ? policy.desired : null;
   const policyUpdatePending = policyUpdate?.status === 'preparing' || policyUpdate?.status === 'ready';
   const policyIncompatible = policyUpdate?.status === 'failed' && policyUpdate.failure === 'policy_state_incompatible';
+  const retryPreparation = run && run.state !== 'failed' && launch?.startable && launch.requires_rebind && launch.preparation_failure && !pause;
   const acceptsImages = harness ? harnessCapabilities?.images
     : active || delegated ? (run?.configuration as { acceptsImages?: boolean } | undefined)?.acceptsImages
     : models.find(model => model.providerId === providerId && model.modelId === modelId)?.acceptsImages;
@@ -674,11 +676,14 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const located = !botSurface && !botSession && !draft.sourceDisabled && (active ? confirmedWorkspaceSource : preparedSource?.source ?? confirmedWorkspaceSource);
   const preparedPath = !active ? preparedSource?.path : undefined;
   const locationPath = located ? preparedPath ?? ('resource_owner' in located ? located.live_root?.canonicalRoot : located.liveRoot?.canonicalRoot) ?? workspacePath : undefined;
-  const workLocation = useWorkLocationLabel(api.sources, host, located && locationPath ? {
+  const workLocation = useWorkLocationLabel(api.sources, host, harness ? {
+    owner: harness.resourceOwner ?? { kind: 'local' },
+    path: harness.cwd,
+  } : located && locationPath ? {
     owner: 'resource_owner' in located ? located.resource_owner : located.resourceOwner,
     path: locationPath,
     workspaceId: 'workspace_id' in located ? located.workspace_id : located.workspaceId,
-  } : undefined, !branchDefault && !draft.projectId && !draft.sourceSelection && !preparedSource, Boolean(launch?.selection.source));
+  } : undefined, !harness && !branchDefault && !draft.projectId && !draft.sourceSelection && !preparedSource, Boolean(launch?.selection.source));
   const nextPrepared = !active && !draft.sourceDisabled ? preparedSource : null;
   const emptyWorkspacePath = !active && draft.sourceDisabled ? undefined
     : nextPrepared?.path ?? effectiveWorkspace?.live_root?.canonicalRoot ?? (effectiveWorkspace === undefined ? workspacePath : undefined);
@@ -814,7 +819,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     {readOnly && error && <p role="alert" className="px-4 text-sm text-destructive">{error}</p>}
     </div>
     {empty && <div className="min-h-6 flex-1" />}
-    {!readOnly && <div className="thread-composer-stack shrink-0 space-y-5 pb-4">
+    {!readOnly && <div className={cn('thread-composer-stack shrink-0 space-y-5', isMobile && 'pb-4')}>
     {/* A send moves the title and starters out while the composer docks; loading history removes them at once. */}
     <Departure present={empty} animated={sendDeparts} exit="rise" className="chat-input-column flex flex-col items-center gap-5 pb-1 text-center">{emptyHero?.visual ?? <VarinLogo width={24} height={24} decorative className="text-muted-foreground" />}<h1 className="text-2xl font-medium tracking-tight text-foreground md:text-3xl">{emptyHero?.title ?? (emptyWorkspacePath ? t('chat.emptyState.draftTitleWithProject', { project: formatDirectoryName(emptyWorkspacePath) }) : t('chat.emptyState.draftTitle'))}</h1></Departure>
     {!botSurface && snapshot && <ThreadWorkStrips key={`${host}:${identity.threadId}:${identity.branchId}`} api={api} identity={identity} goals={snapshot.goals} followups={snapshot.followups} pending={pending} act={act} onGoal={() => showOverview('goals')} onFollowups={() => showOverview('followups')} />}
@@ -1061,7 +1066,9 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         imageReferences={draftImageReferences(draft)} attachmentNames={[...images.map(() => ''), ...materials.map(material => material.filename), ...(draft.files ?? []).map(file => file.filename)]}
         hasInput={hasComposerInput}
         prepareSendMode={botSession || harness ? mode => { submitMode.current = mode; } : undefined}
-        onWorkspace={harness || botSurface || botSession ? undefined : () => showOverview('sources')} workspaceLabel={harness?.cwd ?? (draft.sourceDisabled || confirmedWorkspaceSource === null && !preparedSource ? t('thread.composer.chatOnly') : workLocation.label)}
+        onWorkspace={harness || botSurface || botSession ? undefined : () => showOverview('sources')}
+        workspaceLabel={harness ? workLocation.label : botSurface || botSession ? undefined
+          : draft.sourceDisabled || confirmedWorkspaceSource === null && !preparedSource ? t('thread.composer.chatOnly') : workLocation.label}
         workspacePath={localWorkspacePath}
         skills={harness ? [] : snapshot?.context.checkpoint?.resources?.snapshot.skills.map(skill => skill.name) ?? []}>
         <div className="space-y-2 px-3 empty:hidden">{!messageEdit && <>
@@ -1082,11 +1089,11 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           }} />} />
         </div>
       </ThreadComposer>
-      {!messageEdit && <div className="chat-input-column flex gap-2">
+      {!messageEdit && run && (pause || active && policyUpdate && (policyIncompatible || policyUpdatePending) || retryPreparation) && <div className="chat-input-column flex gap-2">
         {run && pause && <Button type="button" variant="outline" disabled={pending || run.cancel_requested} onClick={() => void act(() => api.resume(run.id, pause.wait_id))}>{t('chat.run.resume')}</Button>}
         {active && run && policyUpdate && policyIncompatible && <Button type="button" variant="outline" disabled={pending || run.cancel_requested} onClick={() => void act(() => api.restartPolicy(identity, run.id, policyUpdate.selection_id))}>Restart strategy state</Button>}
         {active && run && policyUpdate && policyUpdatePending && <Button type="button" variant="ghost" disabled={pending || run.cancel_requested} onClick={() => void act(() => api.cancelPolicyUpdate(identity, run.id, policyUpdate.selection_id))}>Cancel strategy update</Button>}
-        {run && run.state !== 'failed' && launch?.startable && launch.requires_rebind && launch.preparation_failure && !pause && <Button type="button" variant="ghost" disabled={pending} onClick={() => void act(() => api.retryPreparation(run.id))}>{t('chat.run.retryPreparation')}</Button>}
+        {retryPreparation && <Button type="button" variant="ghost" disabled={pending} onClick={() => void act(() => api.retryPreparation(run.id))}>{t('chat.run.retryPreparation')}</Button>}
       </div>}
     </form>}
     </InlineMessageEditor>

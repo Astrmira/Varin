@@ -2,9 +2,8 @@ import type { ExternalContextUsage } from '@varin/application-client';
 
 /** Protocol values only. Over-window occupancy is valid; missing/invalid is unknown. */
 export function contextUsage(used: unknown, size: unknown): ExternalContextUsage | undefined {
-  return typeof used === 'number' && Number.isSafeInteger(used) && used >= 0 &&
-    typeof size === 'number' && Number.isSafeInteger(size) && size > 0
-    ? { used, size } : undefined;
+  if (typeof used !== 'number' || !Number.isSafeInteger(used) || used < 0) return undefined;
+  return typeof size === 'number' && Number.isSafeInteger(size) && size > 0 ? { used, size } : { used };
 }
 
 export class ContextUsage {

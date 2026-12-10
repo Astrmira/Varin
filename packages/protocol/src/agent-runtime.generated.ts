@@ -1875,7 +1875,7 @@ export interface ThreadReadPositionParams { threadId: string; key: string; throu
 export type ThreadKind = 'conversation' | 'bot_session' | 'bot_group' | 'child' | 'code_retrieval' | 'summary' | 'memory' | 'calendar' | 'unknown';
 
 export interface ThreadSummary {
-  harness?: { configurationId: string; harness: 'codex' | 'claude' | 'pi' | 'acp'; profileId: string; cwd: string; capabilities: unknown; hasSession?: boolean; terminalOpen?: boolean };
+  harness?: { configurationId: string; harness: 'codex' | 'claude' | 'pi' | 'acp'; profileId: string; cwd: string; resourceOwner?: SourceResourceOwner | null; capabilities: unknown; hasSession?: boolean; terminalOpen?: boolean };
   model_preference?: ThreadModelPreference;
   kind: ThreadKind;
   principal_id?: string | null;

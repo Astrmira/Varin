@@ -1,4 +1,3 @@
-import React from 'react';
 import { Popover } from '@base-ui/react/popover';
 import type { ExternalTurn } from '@varin/application-client';
 import { useI18n } from '@/lib/i18n';
@@ -21,19 +20,24 @@ function Usage({ usage, label }: { usage: NonNullable<ExternalTurn['usage']>; la
   </section>;
 }
 
-export function ExternalContextUsage({ conversationId }: { conversationId?: string }) {
-  const { id, snapshot } = useExternalContextSnapshot(conversationId);
+export function ExternalContextUsage() {
+  const { key, snapshot } = useExternalContextSnapshot();
   const { t } = useI18n();
   if (!snapshot) return null;
   const { contextUsage: usage, contextUsageSource } = snapshot;
   const title = t(contextUsageSource === 'recorded' ? 'external.lastRecordedContext' : 'external.contextUsage');
-  return <Popover.Root key={id}>
+  const recorded = contextUsageSource === 'recorded';
+  return <Popover.Root key={key}>
     <Popover.Trigger aria-label={contextUsageSource === 'recorded' ? title : t('contextUsage.aria.label')}
       className="app-region-no-drag shrink-0 rounded-md px-2 py-1.5 hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-      <ContextUsageDisplay totalTokens={usage.used} contextLimit={usage.size}
-        percentage={usage.used / usage.size * 100} tooltipTitle={title} size="compact" hideIcon showPercentIcon
-        className={contextUsageSource === 'recorded' ? 'opacity-65' : undefined}
-        valueClassName="typography-ui-label font-medium leading-none text-foreground" percentIconClassName="h-4.5 w-4.5" />
+      {usage.size === undefined
+        ? <span className={`typography-ui-label font-medium tabular-nums text-foreground${recorded ? ' opacity-65' : ''}`}>
+          {t('chat.goal.usage.tokens', { used: usage.used.toLocaleString() })}
+        </span>
+        : <ContextUsageDisplay totalTokens={usage.used} contextLimit={usage.size}
+          percentage={usage.used / usage.size * 100} tooltipTitle={title} size="compact" hideIcon showPercentIcon
+          className={recorded ? 'opacity-65' : undefined}
+          valueClassName="typography-ui-label font-medium leading-none text-foreground" percentIconClassName="h-4.5 w-4.5" />}
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Positioner side="bottom" align="end" sideOffset={8} className="z-50">
@@ -48,13 +52,14 @@ export function ExternalContextUsage({ conversationId }: { conversationId?: stri
 export function ExternalContextDetails({ snapshot }: { snapshot: MeasuredExternalContext }) {
   const { t } = useI18n();
   const { contextUsage: usage, contextUsageSource, turns } = snapshot;
-  const summary = React.useMemo(() => externalUsageSummary(turns), [turns]);
+  const summary = turns ? externalUsageSummary(turns) : undefined;
   return <>
     <h3 className="mb-2 font-medium">{t(contextUsageSource === 'recorded' ? 'external.lastRecordedContext' : 'external.contextUsage')}</h3>
     <p className="tabular-nums text-muted-foreground">
-      {usage.used.toLocaleString()} / {usage.size.toLocaleString()} · {(usage.used / usage.size * 100).toFixed(1)}%
+      {usage.size === undefined ? t('contextUsage.tooltip.usedTokens', { tokens: usage.used.toLocaleString() })
+        : `${usage.used.toLocaleString()} / ${usage.size.toLocaleString()} · ${(usage.used / usage.size * 100).toFixed(1)}%`}
     </p>
-    {summary.total && <Usage usage={summary.total} label={t(summary.complete ? 'external.conversationUsage' : 'external.recordedUsage')} />}
-    {summary.lastRequest && <Usage usage={summary.lastRequest} label={t('external.lastRequest')} />}
+    {summary?.total && <Usage usage={summary.total} label={t(summary.complete ? 'external.conversationUsage' : 'external.recordedUsage')} />}
+    {summary?.lastRequest && <Usage usage={summary.lastRequest} label={t('external.lastRequest')} />}
   </>;
 }

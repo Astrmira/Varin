@@ -563,6 +563,7 @@ fn inspect_selected<P: rusqlite::Params>(db: &Connection, filter: &str, paramete
         (SELECT json_object('configurationId',json_extract(body,'$.configurationId'),
             'harness',json_extract(body,'$.harness'),'profileId',json_extract(body,'$.profileId'),
             'cwd',json_extract(body,'$.cwd'),'capabilities',json_extract(body,'$.capabilities'),
+            'resourceOwner',json_extract(body,'$.source.resource_owner'),
             'hasSession',json(CASE json_type(body,'$.session') WHEN 'object' THEN 'true' ELSE 'false' END),
             'terminalOpen',json(CASE WHEN json_extract(body,'$.terminalSessionId') IS NOT NULL THEN 'true' ELSE 'false' END))
             FROM thread_harness_bindings WHERE thread_id=t.id)

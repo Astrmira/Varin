@@ -23,6 +23,7 @@ export function threadContextModel(snapshot: ThreadSnapshot): Partial<ModelSessi
 
 /** Last observed request, not cumulative billing or a tokenization of the next prompt. */
 export function threadContextUsage(snapshot: ThreadSnapshot, inspection?: ThreadContextInspection): ThreadContextUsage | null {
+  if (snapshot.thread.harness) return null;
   const model = threadContextModel(snapshot);
   const limit = model?.contextWindowTokens;
   if (!model || !limit || !Number.isFinite(limit) || limit <= 0) return null;
