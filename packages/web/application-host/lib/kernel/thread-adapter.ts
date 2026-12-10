@@ -27,7 +27,7 @@ import { materialInputText, parseThreadMaterials, type ThreadInputMaterials } fr
 import { createThreadObjectInputPreparer, parseThreadObjectReferences } from './thread-object-input.js';
 import type { ThreadObjectReference, ThreadDraftSkillOptions, ThreadSkillSelection, ThreadSkillCatalog, ThreadMaterialAttachment } from '@varin/application-client';
 import { createHash } from 'node:crypto';
-import type { ThreadIdentity, ThreadModel, ThreadModelInfo, ThreadSubmit, ThreadEnqueue, ThreadSource, ThreadSnapshot, ThreadHistoryPage, ThreadCompact, ThreadContextState, ThreadPrepareSource, ThreadPreparedSource, ThreadResourceRefresh, ThreadChildContinuation, ThreadSourcesAPI } from '@varin/application-client';
+import type { ThreadIdentity, ThreadModel, ThreadModelInfo, ThreadSubmit, ThreadEnqueue, ThreadSource, ThreadSnapshot, ThreadHistoryPage, ThreadCompact, ContextCheckpoint, ThreadContextState, ThreadPrepareSource, ThreadPreparedSource, ThreadResourceRefresh, ThreadChildContinuation, ThreadSourcesAPI } from '@varin/application-client';
 import type { InitialContext, InputSubmitParams, InputEnqueueParams, InputResourcePreparation, ContextResources, PreparedExplicitSkill, ModelSessionConfiguration, CredentialScope, PolicyResumeReceipt } from './protocol.generated.js';
 import type { ExistingHostCredentialOwner } from './credential-owner.js';
 import { isAbortError, waitWithSignal } from '../cancellation.js';
@@ -560,7 +560,7 @@ export class ThreadAdapter {
     })) };
   }
 
-  private readonly contextRefreshes = new Map<string, Promise<void>>();
+  private readonly contextRefreshes = new Map<string, Promise<ContextCheckpoint | null>>();
   private readonly admittedLaunches = new Map<string, {
     pending: Map<AbortSignal | undefined, { signal: AbortSignal | undefined; prepare: () => Promise<void>; release: () => void }>;
     work: Promise<void>;
@@ -620,25 +620,29 @@ export class ThreadAdapter {
     return waitWithSignal(flight.work, signal);
   }
   /** Serialize refresh reads per branch; an edit arriving during a read gets another fresh read. */
-  private async refreshContext(identity: ThreadIdentity, signal?: AbortSignal): Promise<void> {
-    if (!this.prepareContext?.refresh) return;
-    const previous = this.contextRefreshes.get(identity.branchId) ?? Promise.resolve();
+  async refreshContext(identity: ThreadIdentity, signal?: AbortSignal, expectedRevision?: number): Promise<ContextCheckpoint | null | undefined> {
+    const prepare = this.prepareContext;
+    if (!prepare?.refresh && expectedRevision === undefined) return;
+    const previous = this.contextRefreshes.get(identity.branchId) ?? Promise.resolve(null);
     const work = waitWithSignal(previous.catch(() => undefined), signal).then(async () => {
       for (;;) {
         signal?.throwIfAborted();
         const checkpoint = await this.runtime.context(identity.branchId, signal);
-        if (!checkpoint) return;
-        const context = await waitWithSignal(this.prepareContext!.refresh!(checkpoint, signal), signal);
+        if (expectedRevision !== undefined && (checkpoint?.revision ?? 0) !== expectedRevision) {
+          throw Object.assign(new Error('Context checkpoint changed'), { code: 'thread-conflict' });
+        }
+        if (!checkpoint || !prepare?.refresh) return checkpoint;
+        const context = await waitWithSignal(prepare.refresh(checkpoint, signal), signal);
         signal?.throwIfAborted();
         if (context.effectiveSystemPrompt === checkpoint.proposal.effective_system_prompt
-          && JSON.stringify(context.instructionSources) === JSON.stringify(checkpoint.proposal.instruction_sources)
+          && isDeepStrictEqual(context.instructionSources, checkpoint.proposal.instruction_sources)
           && context.memoryCheckpoint === checkpoint.proposal.memory_checkpoint
-          && JSON.stringify(context.personalization) === JSON.stringify(checkpoint.personalization)) return;
+          && isDeepStrictEqual(context.personalization, checkpoint.personalization)) return checkpoint;
         try {
-          await this.runtime.refreshContext({ branchId: identity.branchId, expectedRevision: checkpoint.revision, context }, signal);
-          return;
+          return await this.runtime.refreshContext({ branchId: identity.branchId, expectedRevision: checkpoint.revision, context }, signal);
         } catch (error) {
           signal?.throwIfAborted();
+          if (expectedRevision !== undefined) throw error;
           const latest = await this.runtime.context(identity.branchId, signal);
           // Only a real concurrent context commit warrants re-reading/retrying. Other failures
           // remain visible, and later input admission retries from the durable authority.
@@ -647,23 +651,9 @@ export class ThreadAdapter {
       }
     });
     this.contextRefreshes.set(identity.branchId, work);
-    try { await work; }
+    try { return await work; }
     finally { if (this.contextRefreshes.get(identity.branchId) === work) this.contextRefreshes.delete(identity.branchId); }
   }
-  async refreshPersonalization(identities?: readonly ThreadIdentity[]): Promise<void> {
-    if (!this.prepareContext?.refresh) return;
-    const selected = identities ?? (await this.runtime.threads()).filter(thread => thread.kind !== 'summary' && thread.kind !== 'memory')
-      .flatMap(thread => thread.branches.map(branch => ({ runtime: 'agent' as const, threadId: thread.thread_id, branchId: branch.branch_id })));
-    // Each refresh holds the branch checkpoint while the Host prepares its extension context.
-    // Release it before visiting another branch during a settings change.
-    let failed = false;
-    for (const identity of selected) {
-      try { await this.refreshContext(identity); }
-      catch { failed = true; }
-    }
-    if (failed) throw new Error('Personalization refresh requires attention');
-  }
-
   async openProcessTerminal(input: ThreadIdentity & { operationId: string }) {
     await this.requireIdentity(input);
     if (!this.processTerminals) throw new Error('Process terminals are unavailable');
@@ -1129,12 +1119,12 @@ export class ThreadAdapter {
     const jobs = await this.runtime.contextJobs(input.branchId, signal);
     const previous = jobs.find(job => job.request.key === key);
     if (previous) {
-      // Recalling an original key does not depend on today's algorithm package,
-      // personalization configuration or credential availability.
+      // The accepted job uses the revision returned by its own prompt refresh.
+      // A retry identifies that same job by the key, history cut and requested model.
       const run = await this.runtime.run(previous.receipt.run_id, signal);
       const configuration = run.configuration as ModelSessionConfiguration;
       if (previous.request.branch_id !== input.branchId || previous.request.through_id !== input.throughId
-        || previous.request.expected_revision !== input.expectedRevision || previous.request.owner_run_id
+        || previous.request.owner_run_id
         || (previous.request.summary_recipe.requestedModel !== undefined
           ? !isDeepStrictEqual(previous.request.summary_recipe.requestedModel, input.model)
           : configuration.providerId !== input.model.providerId || (configuration.catalogModelId ?? configuration.model) !== input.model.modelId
@@ -1145,8 +1135,7 @@ export class ThreadAdapter {
       void this.continueLaunch(previous.receipt.run_id).catch(() => undefined);
       return previous;
     }
-    await this.refreshContext(input, signal);
-    const checkpoint = await this.runtime.context(input.branchId, signal);
+    const checkpoint = await this.refreshContext(input, signal, input.expectedRevision);
     const candidate = checkpoint && this.prepareContext?.compact ? await this.prepareContext.compact(checkpoint, signal) : undefined;
     const recipe = candidate ? { effective_system_prompt: candidate.effectiveSystemPrompt,
       instruction_sources: candidate.instructionSources, memory_checkpoint: candidate.memoryCheckpoint } : checkpoint?.proposal;
@@ -1161,7 +1150,7 @@ export class ThreadAdapter {
         scope,
         { summaryRecipe: { strategy: { kind: 'builtin', name: 'manual', version: '1' }, mode: 'manual', configurationIdentity: null, additionalInstructions: null,
             requestedModel: input.model, ...(agent?.instructions !== undefined ? { agentInstructions: agent.instructions } : {}) },
-          key, branchId: input.branchId, throughId: input.throughId, expectedRevision: input.expectedRevision,
+          key, branchId: input.branchId, throughId: input.throughId, expectedRevision: checkpoint?.revision ?? 0,
           effectiveSystemPrompt: recipe?.effective_system_prompt ?? '', instructionSources: recipe?.instruction_sources ?? [],
           memoryCheckpoint: recipe?.memory_checkpoint ?? null, ...(personalization ? { personalization } : {}),
           configuration: description }, signal, agent?.bind ?? (async () => {

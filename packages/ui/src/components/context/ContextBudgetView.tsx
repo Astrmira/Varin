@@ -1,9 +1,9 @@
 import React from 'react';
-import type { ThreadSnapshot, ThreadContextInspection } from '@varin/application-client';
+import type { ThreadContextState } from '@varin/application-client';
 import { Icon } from '@/components/icon/Icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n, type I18nKey } from '@/lib/i18n';
-import { threadContextModel, type ThreadContextUsage } from '@/stores/useThreadContextUsageStore';
+import type { ThreadContextMeasurement } from '@/stores/useThreadContextUsageStore';
 import './context-manager.css';
 
 const categories = ['system', 'user', 'assistant', 'tools', 'mcp', 'summary', 'other'] as const;
@@ -14,24 +14,20 @@ const labels: Record<Category, I18nKey> = {
 };
 const parts: Record<string, I18nKey> = { definitions: 'contextManager.part.definitions', calls: 'contextManager.part.calls', results: 'contextManager.part.results', messages: 'contextManager.part.messages', envelope: 'contextManager.part.envelope' };
 const number = (n: number) => n.toLocaleString();
-export function ContextBudgetView({ snapshot, inspection, usage }: { snapshot: ThreadSnapshot; inspection?: ThreadContextInspection; usage?: ThreadContextUsage | null }) {
+export function ContextBudgetView({ policy, measurement }: { policy?: ThreadContextState['policy']; measurement?: ThreadContextMeasurement }) {
   const { t } = useI18n();
   const [selected, setSelected] = React.useState<Category | null>(null), [hovered, setHovered] = React.useState<Category | null>(null);
   const [detail, setDetail] = React.useState<Category | null>(null);
   const select = (key: Category) => { setDetail(key); setSelected(selected === key ? null : key); };
-  const model = threadContextModel(snapshot), policy = snapshot.context.policy;
-  const capacity = model?.contextWindowTokens ?? policy?.capacityTokens;
-  const request = inspection?.contextRequest ?? inspection?.latestRequest;
-  const composition = request && request.modelId === model?.model && request.providerFamily === model?.providerFamily ? request.context : undefined;
-  const pending = Boolean(inspection?.latestRequest && !inspection.contextRequest);
-  const total = composition?.totalTokens ?? usage?.totalTokens;
-  const percentage = total !== undefined && capacity ? total / capacity * 100 : undefined;
+  const { composition, totalTokens: total, percentage } = measurement ?? {};
+  const capacity = measurement?.contextLimit ?? policy?.capacityTokens;
+  const pending = measurement?.replaced ?? false;
   const replace = policy && capacity ? Math.max(0, 1 - policy.reserveTokens / capacity) * 100 : undefined;
   const prepare = replace !== undefined && policy?.backgroundPreparation ? replace * policy.preparationWaterline : undefined;
   const detailId = React.useId(), highlight = hovered ?? selected;
   const visible = categories.filter(key => (composition?.categories[key] ?? 0) > 0 || key === 'other' && !!(composition?.unmeasuredMedia || composition?.unmeasuredProviderItems));
   return <section className="context-budget-view" aria-label={t('contextSidebar.section.context')} data-pending={pending} data-highlight={highlight ?? ''}>
-    <div className="context-budget-caption"><span>{t(pending ? 'contextManager.previousContext' : 'contextManager.currentContext')}</span><small>{t(composition ? 'contextManager.classifiedEstimate' : 'contextManager.lastMeasurement')}</small></div>
+    <div className="context-budget-caption"><span>{t(pending ? 'contextManager.previousContext' : 'contextManager.currentContext')}</span>{measurement && <small>{t(measurement.estimated ? 'contextManager.classifiedEstimate' : 'contextManager.lastMeasurement')}</small>}</div>
     <div className="context-budget-total"><strong>{pending ? t('contextManager.awaitMeasurement') : percentage === undefined ? '—' : <>{percentage.toFixed(1)}<small>%</small></>}</strong>
       <span>{total === undefined ? '—' : number(total)} / {capacity ? number(capacity) : '—'}</span></div>
     <div className="context-budget-scale" aria-hidden="true">{[0, 25, 50, 75, 100].map(n => <span key={n}>{n}%</span>)}</div>

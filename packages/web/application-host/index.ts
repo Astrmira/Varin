@@ -1663,7 +1663,12 @@ async function startHost(
       applyProfile: async bot => {
         if (bot.entry.runtime !== 'agent') return;
         const scope = await agentRuntime.botScope(bot.id);
-        await threads.refreshPersonalization(scope.threads.flatMap(thread => thread.branches.map(branch => ({ runtime: 'agent', threadId: thread.thread_id, branchId: branch.branch_id }))));
+        for (const thread of scope.threads) {
+          if (thread.harness) continue;
+          for (const branch of thread.branches) {
+            if (branch.active_run_id) await threads.refreshContext({ runtime: 'agent', threadId: thread.thread_id, branchId: branch.branch_id });
+          }
+        }
         const sessionIds = new Set(scope.sessions);
         const sessions = scope.threads.filter(thread => sessionIds.has(thread.thread_id) && !thread.model_preference
           && thread.branches.some(branch => branch.active_run_id));
@@ -1802,7 +1807,6 @@ async function startHost(
   let personalizationRuntime: AgentRuntimeClient | undefined = undefined;
   const agentPersonalization = createAgentPersonalization({ client: kernelClient, context: createPersonalizationContextResolver({ runtime: () => personalizationRuntime }), onChanged: () => {
     publishNotificationEvent({ type: 'varin:agent-personalization-changed', properties: {} });
-    void threads.refreshPersonalization().catch(() => console.error('[Thread] Personalization refresh requires attention'));
   } });
   const inspectSourceInventory = createSourceGitInventory({ spawn: kernelProcesses.spawn, gitBinary: platformEnvironmentRuntime.resolveGitBinaryForSpawn(), env: { ...process.env, PATH: platformEnvironmentRuntime.buildAugmentedPath() } });
   const harnessWorkingStates = createKernelWorkspaceWorkingStateAccess(kernelStorageAdapter, foundationalRecoveryEngine, kernelRecoveryStore, scopeDocumentWorkspace);

@@ -1,5 +1,6 @@
 //! Immutable ancestry summaries are cached by branch head; mutable usage receipts are not.
 use super::*;
+use crate::context_composition::ModelContextComposition;
 use std::cell::RefCell;
 
 #[derive(Clone, Default)]
@@ -13,7 +14,7 @@ struct BranchCache {
     branch: String,
     head: Option<String>,
     summary: Summary,
-    composition: Option<(String, Value)>,
+    composition: Option<(String, ModelContextComposition)>,
 }
 /// Each WAL reader reuses its last inspection. Visiting historical conversations
 /// cannot accumulate a permanent copy of every branch's latest composition.
@@ -44,14 +45,16 @@ impl Catalog {
                         })?;
             }
         }
-        let checkpoint_id: Option<String> = self
+        let checkpoint: Option<(String, Option<String>)> = self
             .db
             .query_row(
-                "SELECT checkpoint_id FROM active_contexts WHERE branch_id=?1",
+                "SELECT c.id,c.through_id FROM active_contexts a
+                    JOIN context_checkpoints c ON c.id=a.checkpoint_id WHERE a.branch_id=?1",
                 [branch_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        let checkpoint_id = checkpoint.as_ref().map(|(id, _)| id.as_str());
         let Some(head_id) = head_id else {
             return Ok(
                 json!({"head":null,"counts":{"total":0,"user":0,"assistant":0,"tool":0},
@@ -115,38 +118,61 @@ impl Catalog {
                     .map(|views| views.into_iter().next())
             })
             .transpose()?
-            .flatten()
-            .map(serde_json::to_value)
-            .transpose()?;
-        if let (Some(value), Some((_, context))) = (&mut presentation, &known_composition) {
-            value["context"] = context.clone();
+            .flatten();
+        if let (Some(request), Some((_, context))) = (&mut presentation, &known_composition) {
+            request.context = Some(context.clone());
         }
         let composition = request_id.zip(
             presentation
                 .as_ref()
-                .and_then(|value| value.get("context"))
-                .cloned(),
+                .and_then(|request| request.context.clone()),
         );
         self.context_inspections.0.replace(Some(BranchCache {
             branch: branch_id.into(), head: Some(head_id.into()), summary: summary.clone(), composition,
         }));
-        let mut context = (summary.context == summary.latest)
-            .then(|| presentation.clone())
-            .flatten();
-        if let Some(request_checkpoint) = context
-            .as_ref()
-            .and_then(|value| value.get("context"))
-            .and_then(|value| value.get("checkpointId"))
-        {
-            if request_checkpoint != &json!(checkpoint_id) {
-                context = None;
-            }
-        }
+        let context = match presentation.as_ref() {
+            Some(request) if summary.context == summary.latest
+                && self.same_request_history(checkpoint.as_ref(), request.context.as_ref())? => Some(request),
+            _ => None,
+        };
         let mut inspection = json!({"head":head_id,"counts":{"total":summary.counts[0],"user":summary.counts[1],"assistant":summary.counts[2],"tool":summary.counts[3]},
             "latestRequest":presentation,"contextRequest":context,"checkpointId":checkpoint_id});
         if let Some(usage) = harness_threads::recorded_context(&self.db, branch_id, head_id)? {
             inspection["harnessContextUsage"] = usage;
         }
         Ok(inspection)
+    }
+
+    fn same_request_history(
+        &self,
+        active: Option<&(String, Option<String>)>,
+        request: Option<&ModelContextComposition>,
+    ) -> Result<bool> {
+        let current_id = active.map(|(id, _)| id.as_str());
+        let request_id = request.and_then(|value| value.summary_id.as_deref().or(value.checkpoint_id.as_deref()));
+        if request_id == current_id {
+            return Ok(true);
+        }
+        let request_cut = request_id.map(|id| {
+            self.db.query_row("SELECT through_id FROM context_checkpoints WHERE id=?1", [id],
+                |row| row.get::<_, Option<String>>(0)).optional().map(Option::flatten)
+        }).transpose()?.flatten();
+        let current_cut = active.and_then(|(_, cut)| cut.as_deref());
+        if request_cut.as_deref() != current_cut {
+            return Ok(false);
+        }
+        let (Some(previous), Some(current), Some(_)) = (request_id, current_id, current_cut) else {
+            return Ok(true);
+        };
+        // Personalization and resource refreshes preserve the compacted prefix. A new
+        // compaction can replace that prefix at the same cut with different retained content.
+        let read = |id| {
+            self.capture_checkpoint("SELECT id,revision,body,scope FROM context_checkpoints WHERE id=?1", id)?
+                .ok_or_else(|| RuntimeError::NotFound(id.into()))?.load()
+        };
+        let previous = read(previous)?;
+        let current = read(current)?;
+        Ok(previous.proposal.summary == current.proposal.summary
+            && previous.retained.as_ref().map(|value| &value.items) == current.retained.as_ref().map(|value| &value.items))
     }
 }

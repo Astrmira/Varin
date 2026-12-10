@@ -10,7 +10,6 @@ export interface ContextCompositionPreparer {
   (scope: { threadId: string; projectId?: string; workspaceId?: string; configurationDirectory?: string }, signal?: AbortSignal): Promise<ContextComposition | undefined>;
 }
 interface Declaration {
-  providerKey: string;
   composition: VarinHostServiceComposition;
   transform: ContextTransform;
 }
@@ -47,7 +46,7 @@ export function createContextComposition(runtime: ApplicationExtensionRuntime): 
         if (!(error instanceof HostCompositionPreparationRequiredError)) throw error;
       }
       if (resolved && resolved.services.length === cached.declarations.length
-        && resolved.services.every((service, index) => service.providerKey === cached.declarations[index]!.providerKey
+        && resolved.services.every((service, index) => service.providerKey === cached.declarations[index]!.transform.providerId
           && service.composition.root === cached.declarations[index]!.composition.root)) {
         signal?.throwIfAborted();
         return structuredClone(cached.value);
@@ -68,7 +67,7 @@ export function createContextComposition(runtime: ApplicationExtensionRuntime): 
       const declarations = await Promise.all(collection.bindings.map(async (binding): Promise<Declaration> => {
         const composition = binding.composition;
         if (!composition) throw new Error('Context contribution composition identity is unavailable');
-        const previous = cached?.declarations.find(declaration => declaration.providerKey === binding.providerKey
+        const previous = cached?.declarations.find(declaration => declaration.transform.providerId === binding.providerKey
           && declaration.composition.root === composition.root);
         binding.assertAvailable();
         if (previous) return previous;
@@ -78,14 +77,14 @@ export function createContextComposition(runtime: ApplicationExtensionRuntime): 
           // The registry retains the real callback even when caller cancellation ends this wait.
           const fragments = parseVarinContextFragments(await waitWithSignal(pin.invoke(VARIN_CONTEXT_FRAGMENTS_METHOD, [], callSignal), callSignal));
           pin.assertAvailable();
-          return { providerKey: binding.providerKey, composition, transform: { providerId: binding.providerId,
+          return { composition, transform: { providerId: binding.providerKey,
             contentVersion: createHash('sha256').update(JSON.stringify({ provider: binding.providerKey, fragments })).digest('hex'),
             sections: fragments.sections } };
         } finally { pin.release(); }
       }));
       const current = await runtime.resolveServiceCompositions(request, { ...options, collection: true });
       if (current.services.length !== declarations.length || current.services.some((service, index) =>
-        service.providerKey !== declarations[index]!.providerKey || service.composition.root !== declarations[index]!.composition.root)) {
+        service.providerKey !== declarations[index]!.transform.providerId || service.composition.root !== declarations[index]!.composition.root)) {
         throw new Error('Context contribution selection changed during preparation');
       }
       for (const binding of collection.bindings) binding.assertAvailable();

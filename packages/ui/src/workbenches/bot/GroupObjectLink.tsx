@@ -5,7 +5,7 @@ import { MaterialLinkContext } from '@/components/materials/MaterialLinkContext'
 import { ThreadMaterials } from '@/components/thread/ThreadMaterials';
 import { resolveNativeObject } from '@/lib/interactive-ui/native-objects';
 import { useThreadStore } from '@/stores/useThreadStore';
-import { threadContextUsage } from '@/stores/useThreadContextUsageStore';
+import { projectThreadContextUsage } from '@/stores/useThreadContextUsageStore';
 import { useI18n } from '@/lib/i18n';
 import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import type { ResourceFilesViewLocation } from '@/components/views/ResourceFilesView';
@@ -81,8 +81,9 @@ export function GroupObjectLink({ api, source, label, objectRef, onOpenWork }: P
       }
       const snapshot = await api.snapshot(identity, controller.signal);
       const plan = objectRef.startsWith('plan:') ? await api.plan?.read(identity) : undefined;
+      const inspection = objectRef.startsWith('usage:') ? await api.contextInspection(identity, { headId: snapshot.historyPage.head }, controller.signal) : undefined;
       if (!current()) return;
-      const object = resolveNativeObject(objectRef, { threads, snapshot, plan, usage: threadContextUsage(snapshot) });
+      const object = resolveNativeObject(objectRef, { threads, snapshot, plan, usage: projectThreadContextUsage(snapshot, inspection).usage });
       if (object.kind === 'thread') onOpenWork({ identity: { runtime: 'agent', threadId: object.threadId, branchId: object.branchId }, title: object.title });
       else if (object.kind === 'section' && (object.section === 'plan' || object.section === 'context')) setDetail({ kind: object.section });
       else throw new Error(object.kind === 'unavailable' ? object.title : t('ui.native.ownerUnavailable'));

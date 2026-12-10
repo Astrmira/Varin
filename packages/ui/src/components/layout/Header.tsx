@@ -674,8 +674,9 @@ export const Header: React.FC<HeaderProps> = ({
 
         <div className="flex shrink-0 self-stretch items-center gap-1">
           {activeMainTab === 'chat' && <ExternalContextUsage />}
-          {activeMainTab === 'chat' && contextUsage && contextUsage.totalTokens > 0 && <ContextUsageDisplay
+          {activeMainTab === 'chat' && contextUsage && <ContextUsageDisplay
             {...contextUsage}
+            tooltipTitle={contextUsage.estimated ? t('contextManager.classifiedEstimate') : undefined}
             size="compact" hideIcon showPercentIcon
             pressed={activeContextMode === 'context'}
             onClick={() => {

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { createStore, useStore } from 'zustand';
 import { getActiveHostSession, getHostSessionResource, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import type { ThreadContextInspection, ThreadIdentity, ThreadSnapshot } from '@varin/application-client';
-import type { ModelPresentation, ModelSessionConfiguration } from '@varin/protocol';
+import type { ModelContextComposition, ModelSessionConfiguration } from '@varin/protocol';
 import { contextJobPhase, latestContextJob, type ContextPhase } from '@/lib/contextPresentation';
 
 export interface ThreadContextUsage {
@@ -10,6 +10,16 @@ export interface ThreadContextUsage {
   percentage: number;
   contextLimit: number;
   outputLimit?: number;
+  estimated: boolean;
+}
+
+export interface ThreadContextMeasurement {
+  totalTokens: number;
+  percentage?: number;
+  contextLimit?: number;
+  composition?: ModelContextComposition;
+  estimated: boolean;
+  replaced: boolean;
 }
 
 export const contextUsageKey = (identity: ThreadIdentity) => JSON.stringify([identity.threadId, identity.branchId]);
@@ -21,34 +31,32 @@ export function threadContextModel(snapshot: ThreadSnapshot): Partial<ModelSessi
   return configuration && typeof configuration === 'object' ? configuration as Partial<ModelSessionConfiguration> : undefined;
 }
 
-/** Last observed request, not cumulative billing or a tokenization of the next prompt. */
-export function threadContextUsage(snapshot: ThreadSnapshot, inspection?: ThreadContextInspection): ThreadContextUsage | null {
-  if (snapshot.thread.harness) return null;
+/** Project the Catalog's latest request for both the header and the context panel. */
+export function projectThreadContextUsage(snapshot: ThreadSnapshot, inspection?: ThreadContextInspection): {
+  measurement?: ThreadContextMeasurement;
+  usage: ThreadContextUsage | null;
+} {
+  const request = inspection?.contextRequest ?? inspection?.latestRequest;
+  if (snapshot.thread.harness || !request) return { usage: null };
   const model = threadContextModel(snapshot);
-  const limit = model?.contextWindowTokens;
-  if (!model || !limit || !Number.isFinite(limit) || limit <= 0) return null;
-  const present = (request: ModelPresentation | null | undefined): ThreadContextUsage | null => {
-    if (!request || request.modelId !== model.model || request.providerFamily !== model.providerFamily
-      || request.contextTokens == null || !Number.isFinite(request.contextTokens) || request.contextTokens < 0) return null;
-    return { totalTokens: request.contextTokens, percentage: request.contextTokens / limit * 100,
-      contextLimit: limit, outputLimit: model.maxOutputTokens ?? undefined };
+  if (!model || request.modelId !== model.model || request.providerFamily !== model.providerFamily) return { usage: null };
+  const composition = request.context;
+  const totalTokens = request.contextTokens ?? composition?.totalTokens;
+  if (totalTokens === undefined || !Number.isFinite(totalTokens) || totalTokens < 0) return { usage: null };
+  const capacity = model.contextWindowTokens ?? snapshot.context.policy?.capacityTokens;
+  const contextLimit = capacity != null && Number.isFinite(capacity) && capacity > 0 ? capacity : undefined;
+  const percentage = contextLimit === undefined ? undefined : totalTokens / contextLimit * 100;
+  const estimated = request.contextTokens == null;
+  const replaced = !inspection?.contextRequest;
+  return {
+    measurement: { totalTokens, percentage, contextLimit, composition, estimated, replaced },
+    usage: !replaced && contextLimit !== undefined && percentage !== undefined
+      ? { totalTokens, percentage, contextLimit, estimated, outputLimit: model.maxOutputTokens ?? undefined } : null,
   };
-  if (inspection) return present(inspection.contextRequest);
-  // Publishing a checkpoint does not append a history item. Until inspection
-  // identifies the request's checkpoint, the previous measurement is stale.
-  if (snapshot.context.checkpoint) return null;
-  for (let index = snapshot.history.length - 1; index >= 0; index -= 1) {
-    const item = snapshot.history[index]!;
-    // A new summary changes the prompt; the pre-compaction measurement no longer describes it.
-    if (item.source === 'compaction') return null;
-    if (item.source !== 'assistant') continue;
-    return present(item.modelRequest);
-  }
-  return null;
 }
 
 interface ContextUsageState {
-  views: Record<string, { cursor: number; head: string | null; usage: ThreadContextUsage | null; inspection?: ThreadContextInspection; error?: string; phase?: ContextPhase; jobRunId?: string }>;
+  views: Record<string, { cursor: number; head: string | null; usage: ThreadContextUsage | null; measurement?: ThreadContextMeasurement; inspection?: ThreadContextInspection; error?: string; phase?: ContextPhase; jobRunId?: string }>;
   observe: (snapshot: ThreadSnapshot, inspection?: ThreadContextInspection, error?: string) => void;
 }
 
@@ -62,11 +70,11 @@ const createContextUsageStore = () => createStore<ContextUsageState>()(set => ({
     if (inspection?.checkpointId !== undefined && inspection.checkpointId !== (snapshot.context.checkpoint?.id ?? null)) return state;
     if (!inspection && error && previous?.head === snapshot.historyPage.head
       && previous.inspection?.checkpointId === (snapshot.context.checkpoint?.id ?? null)) inspection = previous.inspection;
-    const usage = threadContextUsage(snapshot, inspection);
+    const { usage, measurement } = projectThreadContextUsage(snapshot, inspection);
     const unchanged = JSON.stringify(previous?.usage) === JSON.stringify(usage);
     const latest = latestContextJob(snapshot);
     return { views: { ...state.views, [key]: { cursor: snapshot.eventCursor, head: snapshot.historyPage.head,
-      usage: unchanged ? previous!.usage : usage, inspection, error, phase: latest ? contextJobPhase(latest, snapshot) : undefined, jobRunId: latest?.run.id } } };
+      usage: unchanged ? previous!.usage : usage, measurement, inspection, error, phase: latest ? contextJobPhase(latest, snapshot) : undefined, jobRunId: latest?.run.id } } };
   }),
 }));
 

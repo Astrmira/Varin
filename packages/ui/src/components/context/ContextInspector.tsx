@@ -137,7 +137,7 @@ export function ContextInspector({ api, identity, snapshot, active, jobRunId, er
       {selected && <button className="context-text-button" type="button" onClick={() => setSelected(null)}><Icon name="arrow-left" className="size-3" />{t('contextManager.backCurrent')}</button>}
       <h2>{snapshot.thread.title || t('contextSidebar.session.untitled')}</h2><p>{channel?.name ? `${channel.name} / ${modelName}` : modelName}</p>
     </header>
-    {!historical && <ContextBudgetView snapshot={snapshot} inspection={inspection} usage={view?.usage} />}
+    {!historical && <ContextBudgetView policy={snapshot.context.policy} measurement={view?.measurement} />}
     <section className="context-state" data-phase={phase}>
       <div className="context-section-caption"><span>{t('contextManager.compaction')}</span><span>{row?.job.request.summary_recipe.mode === 'manual' ? t('contextManager.manual') : t('contextManager.automatic')}</span></div>
       <h3>{phase ? t(contextPhaseLabels[phase]) : t(selected ? 'contextManager.recordPending' : 'contextManager.notTriggered')}{(phase === 'preparing' || phase === 'waiting') && <Icon name="loader-4" className="size-3.5 animate-spin" />}</h3>
