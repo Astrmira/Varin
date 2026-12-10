@@ -100,8 +100,8 @@ writer before chat can reconnect and read newly recorded history.
   - **ACP**: Capability-negotiated (`promptCapabilities.image`, `sessionCapabilities.resume` / `loadSession`, standard options).
 - **Durability & recovery**. Inputs are admitted before delivery. The queue lets you edit or withdraw them before dispatch. Startup recovers admitted Runs that have yet to reach their harness. A dispatched Run uses the original session review described above.
 - **Stop vs Force Stop**: Normal stop revokes pending prompts, sends protocol cancel, and waits for confirmation. **Force Stop** terminates the Rust-tracked process tree and marks the turn interrupted/unconfirmed without claiming rollback.
-- **Observation**: Authenticated SSE over the shared observation mux; snapshots on connect/resync, deltas in-memory, persisted at item/turn/disconnect boundaries.
-- **Idle reclamation**: With zero active observers, idle prepared sessions reclaim after ~5 min and started sessions after ~15 min (blocked by active turns, pending interactions, queues, or reported background subtasks; skipped if backend lacks native resume). Reclamation stops only the process, preserving bindings and history.
+- **Connection status**: The status below the composer shows whether the Agent is connected, sleeping, disconnected, connecting, or failed to connect. Open it for the working directory, native session ID and reconnect action. An Agent exit and an execution device disconnect have different reasons. Reconnecting during a turn interrupts that turn.
+- **Idle sleep**: The execution Host controls the idle duration in External Agents settings. The default is 30 minutes. Active turns, pending questions and permissions, reported background work and sessions the Agent cannot resume stay connected. Viewing a conversation leaves its idle timer alone. Sleep releases process memory and retains the original session. Focusing the composer or sending a message resumes it. After a failed connection, use Reconnect or send the next message to try again. Choose Never for an Agent that works between turns without reporting its activity.
 
 ## Delegation, Cross-Session Messaging & Steering
 
@@ -124,7 +124,3 @@ writer before chat can reconnect and read newly recorded history.
 - **External output**: Codex patches and ACP before/after file changes use the same file preview as native conversations. Structured plans use the shared checklist. Codex commands display their native exit code, and ACP resources keep their media type and recorded file location. Conversation file links open against the session's recorded work location.
 - **Native activity**: The work overview shows Codex child-agent relationships and Claude Code task activity reported by the current connection, including activity that continues after a reply. Codex history also shows child-agent results attached to its recorded tool calls. Entries retain their native identities.
 - **Brand identity**: `HarnessIcon` resolves by Catalog `configurationId` + `harness` (never title/avatar guessing). Assets in [harness-logos](../packages/ui/src/assets/harness-logos/README.md).
-
-Explicit live capability refresh and continuation acknowledgement hold the existing native connection until the operation returns. The idle sweep cannot retire a connection during one of those uses;
-after settlement the normal warm window starts again. This does not make
-cached history or settings reads acquire an external adapter.

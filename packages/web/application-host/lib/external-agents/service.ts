@@ -6,11 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import {
   encodeManagedTerminalRef,
+  EXTERNAL_IDLE_DEFAULT_MINUTES,
   ExternalAgentError,
   harnessHistoryEntry,
   harnessReplyText,
   type ExternalAgentConfiguration,
   type ExternalAgentSettings,
+  type ExternalAgentSettingsInput,
+  type ExternalConnectionInfo,
+  type ExternalConnectionState,
   type ExternalConversation,
   type ExternalConversationSnapshot,
   type ExternalItem,
@@ -30,6 +34,7 @@ import { releaseExternalCaptures } from './attachment-capture.js';
 import type { KernelClient } from '../kernel/kernel-client.js';
 import type { createKernelProcessService } from '../kernel/process-service.js';
 import { createPlatformEnvironmentRuntime } from '../platform/environment-runtime.js';
+import { ManagedResponseError } from '../resource-nodes/managed-remote-client.js';
 import { HarnessProtocolError, HarnessTransport, record, text } from './transport.js';
 import type { HarnessConnection } from './adapter.js';
 import { createHarnessSessionEvents, HarnessSteeringRejected, observeHarnessInput } from './adapter.js';
@@ -81,6 +86,7 @@ function boundConversation(id: string, binding: HarnessThreadBinding): ExternalC
 }
 interface ThreadConnection {
   conversation: ExternalConversation;
+  signal?: AbortSignal;
   optionsOnly?: true;
   promptSuggestions?: boolean;
   bind(sessionId: string, namespace: string, capabilities: import('@varin/application-client').ExternalAgentCapabilities, cwd: string): Promise<void>;
@@ -95,7 +101,8 @@ interface Live {
   configuration: ExternalAgentConfiguration;
   agentVersion?: string;
   capabilityGeneration: number | null;
-  idleSince?: number | undefined;
+  lastActivity: number;
+  resourceOwner?: SourceResourceOwner;
   closing?: boolean;
   failure?: Error;
   dispose: Array<() => void>;
@@ -104,6 +111,11 @@ interface Live {
   events: ReturnType<typeof createHarnessSessionEvents>;
   peer: HarnessTransport;
 
+}
+class AgentStartupExit extends Error {
+  constructor(readonly exitCode: number | null, readonly stderr: string, cause: unknown) {
+    super('The external Agent exited before connecting', { cause });
+  }
 }
 const launchKey = (launch: (Pick<ExternalAgentConfiguration, 'command' | 'args'> & {configurationIdentity?:string})) =>
   JSON.stringify([launch.command, launch.args]);
@@ -140,6 +152,7 @@ export class ExternalAgentsService {
   private readonly messageEdits = new Set<string>();
   private readonly threadSteering = new Map<string, (input: QueuedInput, signal?: AbortSignal) => Promise<void>>();
   private readonly connecting = new Map<string, Promise<Live>>();
+  private readonly executing = new Map<string, Promise<DriverRunOutcome>>();
   private readonly terminalObservers = new Map<string, AbortController>();
   private readonly connectionControllers = new Map<string, AbortController>();
   private readonly observers = new Map<string, Set<(event: ExternalObservation) => boolean>>();
@@ -148,7 +161,9 @@ export class ExternalAgentsService {
   private readonly detectionGenerations = new Map<string, number>();
   private readonly detections = new Map<string, { configuration: string; result: import('@varin/application-client').ExternalAgentDetection }>();
   private stopping = false;
-  private readonly connectionStates = new Map<string, NonNullable<ExternalConversationSnapshot['connection']>>();
+  private readonly connectionStates = new Map<string, ExternalConnectionState>();
+  private readonly connectionObservers = new Map<string, Set<(binding?: HarnessThreadBinding) => boolean>>();
+  private readonly reconnecting = new Map<string, Promise<Live>>();
   private readonly authenticationRequired = new Map<string, import('@varin/application-client').ExternalAuthentication>();
   private readonly cacheWrites = new Set<Promise<void>>();
   private readonly idleTimer: ReturnType<typeof setInterval>;
@@ -178,7 +193,7 @@ export class ExternalAgentsService {
       prepareDraftLiveRoot?(workspaceId: string, threadId: string, signal?: AbortSignal): Promise<import('@varin/protocol').LiveRoot>;
       onError?(operationId: string, error: unknown): void;
       /** Host policy defaults, injectable without changing the durable input contract. */
-      idle?: { preparedMs?: number; conversationMs?: number; sweepMs?: number };
+      idle?: { conversationMs?: number; sweepMs?: number };
     },
   ) {
     this.programs = createExternalPrograms({ directory: deps.directory, spawn: deps.spawn,
@@ -207,7 +222,6 @@ export class ExternalAgentsService {
     for (const listener of this.observers.get(id) ?? [])
       if (!listener({ ...change, epoch: this.observationEpoch, revision }))
         this.removeObserver(id, listener);
-    this.touchActivity(id);
     if (catalog && id !== '*')
       for (const listener of this.observers.get('*') ?? [])
         if (!listener({ kind: 'refresh', epoch: this.observationEpoch, revision: this.revisions.get('*')! }))
@@ -216,23 +230,82 @@ export class ExternalAgentsService {
   private removeObserver(id: string, listener: (event: ExternalObservation) => boolean) {
     const listeners = this.observers.get(id);
     if (!listeners?.delete(listener)) return;
-    if (!listeners.size) {
-      this.observers.delete(id);
-      this.touchActivity(id);
-    }
+    if (!listeners.size) this.observers.delete(id);
   }
   private touchActivity(id: string) {
     const live = this.connections.get(id);
-    if (live) live.idleSince = this.observers.get(id)?.size ? undefined : Date.now();
+    if (live) live.lastActivity = performance.now();
   }
   subscribe(id: string, listener: (event: ExternalObservation) => boolean): () => void {
     const listeners = this.observers.get(id) ?? new Set();
     this.observers.set(id, listeners);
     listeners.add(listener);
-    this.touchActivity(id);
     if (!listener({ kind: 'refresh', epoch: this.observationEpoch, revision: this.revisions.get(id) ?? 0 }))
       this.removeObserver(id, listener);
     return () => this.removeObserver(id, listener);
+  }
+  private connectionInfo(id: string, binding: HarnessThreadBinding): ExternalConnectionInfo {
+    const live = this.connections.get(id);
+    const state = this.connectionStates.get(id);
+    const canResume = (live?.connection.capabilities ?? binding.capabilities)?.resume;
+    return { state: !state || (state.status === 'connected' && !live)
+      ? { status: binding.session ? 'sleeping' : 'disconnected' } : state,
+      name: live?.configuration.name ?? getExternalAgentProfile(binding.profileId)?.name ?? binding.configurationId,
+      cwd: live?.cwd ?? binding.cwd,
+      ...(binding.session ? { sessionId: live?.connection.sessionId ?? binding.session.sessionId } : {}),
+      ...(canResume !== undefined ? { canResume } : {}),
+      ...(live && !live.closing && !live.failure && !live.peer.disconnected
+        ? { capabilities: live.connection.capabilities } : {}) };
+  }
+  async subscribeBoundConnection(id: string, listener: (event: ExternalObservation) => boolean) {
+    const initial = await this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId: id });
+    if (!initial?.session) throw new ExternalAgentError('harness-session-unavailable', 'The original Agent session is unavailable', 404);
+    let binding = initial;
+    const emit = (updated?: HarnessThreadBinding) => {
+      binding = updated ?? binding;
+      return listener({ kind: 'connection', info: this.connectionInfo(id, binding),
+        epoch: this.observationEpoch, revision: this.revisions.get(id) ?? 0 });
+    };
+    const listeners = this.connectionObservers.get(id) ?? new Set<typeof emit>();
+    const close = () => { listeners.delete(emit); if (!listeners.size) this.connectionObservers.delete(id); };
+    this.connectionObservers.set(id, listeners);
+    listeners.add(emit);
+    if (!emit()) close();
+    return close;
+  }
+  private setConnectionState(id: string, state: ExternalConnectionState) {
+    this.connectionStates.set(id, state);
+    this.notify(id);
+    this.notifyConnection(id);
+  }
+  private notifyConnection(id: string, binding?: HarnessThreadBinding) {
+    const listeners = this.connectionObservers.get(id);
+    if (!listeners) return;
+    for (const send of listeners) if (!send(binding)) listeners.delete(send);
+    if (!listeners.size) this.connectionObservers.delete(id);
+  }
+  private async closeLive(id: string, live: Live) {
+    live.closing = true;
+    await live.connection.close();
+    for (const dispose of live.dispose) dispose();
+    if (this.connections.get(id) === live) this.connections.delete(id);
+  }
+  private connectionFailure(error: unknown): ExternalConnectionState {
+    const cause = error instanceof AggregateError ? error.errors[0] : error;
+    if (cause instanceof AgentStartupExit)
+      return { status: 'failed', reason: 'agent_exit', exitCode: cause.exitCode, stderr: cause.stderr };
+    if (cause instanceof ExternalAgentError || cause instanceof ManagedResponseError) {
+      const authentication = cause instanceof ExternalAgentError ? cause.details?.authentication : undefined;
+      if (cause.code === 'authentication_required')
+        return { status: 'failed', reason: 'authentication_required', ...(authentication ? { authentication } : {}) };
+      if (cause.code === 'program_missing') return { status: 'failed', reason: 'program_missing' };
+      if (cause.code === 'agent_disabled' || cause.code === 'agent_missing' || cause.code === 'backend_changed')
+        return { status: 'failed', reason: 'configuration_changed' };
+      if (cause.code === 'harness-resume-rejected' || cause.code === 'resume_unsupported') return { status: 'failed', reason: 'resume_rejected' };
+    }
+    if (cause instanceof HarnessProtocolError && ['thread/resume', 'session/load', 'session/resume'].includes(cause.method))
+      return { status: 'failed', reason: 'resume_rejected' };
+    return { status: 'failed', reason: 'connection_error' };
   }
   private async claimCapabilities(configuration: ExternalAgentConfiguration) {
     return this.command<number | null>({ action: 'claim_capabilities', configurationId: configuration.id,
@@ -271,35 +344,41 @@ export class ExternalAgentsService {
     // A retained binding cannot be replaced with a new native session. Keep a non-resumable
     // connection alive: automatic reclamation would otherwise destroy the only continuation.
     return Boolean(!live.connection.capabilities.resume || this.stopping || live.closing || live.failure || live.peer.disconnected || live.connection.failure ||
-      this.observers.get(id)?.size || this.lifecycle.inUse(id) || this.connecting.has(id) || this.lifecycle.activeTurns(id) || this.lifecycle.current(id) ||
+      this.lifecycle.inUse(id) || this.connecting.has(id) || this.lifecycle.activeTurns(id) || this.lifecycle.current(id) ||
       live.connection.backgroundTasks);
   }
   /** Reclamation is a process-owner close, never observer cancellation or binding deletion. */
   private sweepIdle(): Promise<void> {
     if (this.sweeping) return this.sweeping;
     const work = (async () => {
+      const durations = new Map<string, Promise<number>>();
       for (const [id, live] of this.connections) {
-        if (this.idleBlocked(id, live)) { live.idleSince = undefined; continue; }
-        live.idleSince ??= Date.now();
-        const idleSince = live.idleSince;
-        const timeout = this.deps.idle?.conversationMs ?? 15 * 60_000;
-        // Any observation, input admission, native activity or generation change during those
-        // reads defeats this candidate. The reservation below seals new Host admissions.
-        if (this.connections.get(id) !== live || this.idleBlocked(id, live) || live.idleSince !== idleSince ||
-          Date.now() - idleSince < timeout) continue;
+        if (live.failure && live.peer.outputEnded && !live.closing) {
+          // The protocol pipe ended. Clean up a process that kept running with its pipe closed.
+          void this.closeLive(id, live).catch(error => this.deps.onError?.(id, error));
+          continue;
+        }
+        if (this.idleBlocked(id, live)) continue;
+        const activity = live.lastActivity;
+        const owner = live.resourceOwner;
+        const key = owner?.kind === 'managed_host' ? owner.connectionId : '';
+        let duration = durations.get(key);
+        if (!duration) {
+          duration = this.settings(undefined, owner).then(({ idleMinutes }) => idleMinutes === 0 ? Infinity
+            : idleMinutes === undefined && this.deps.idle?.conversationMs !== undefined ? this.deps.idle.conversationMs
+              : (idleMinutes ?? EXTERNAL_IDLE_DEFAULT_MINUTES) * 60_000);
+          durations.set(key, duration);
+        }
+        const timeout = await duration.catch(() => Infinity);
+        if (this.connections.get(id) !== live || this.idleBlocked(id, live) || live.lastActivity !== activity ||
+          performance.now() - activity < timeout) continue;
         await this.lifecycle.transition(id, 'reclaim', async () => {
-          // An observer can arrive between reservation and this microtask. Do not close then.
-          if (this.stopping || this.observers.get(id)?.size || this.lifecycle.inUse(id) || live.connection.backgroundTasks || live.idleSince !== idleSince) return;
-          live.closing = true;
-          await live.connection.close();
-          for (const dispose of live.dispose) dispose();
-          if (this.connections.get(id) === live) this.connections.delete(id);
-          this.connectionStates.set(id, { status: 'reclaimed' });
-          this.notify(id);
+          if (this.stopping || this.lifecycle.inUse(id) || live.connection.backgroundTasks || live.lastActivity !== activity || live.failure) return;
+          await this.closeLive(id, live);
+          this.setConnectionState(id, { status: 'sleeping' });
         }).catch(error => {
-          this.connectionStates.set(id, { status: 'failed', error: error instanceof Error ? error.message : String(error) });
-          this.notify(id);
-          throw error;
+          this.setConnectionState(id, { status: 'failed', reason: 'connection_error' });
+          this.deps.onError?.(id, error);
         });
       }
     })().finally(() => { if (this.sweeping === work) this.sweeping = undefined; });
@@ -330,20 +409,19 @@ export class ExternalAgentsService {
       ...(discover ? { discoveredAgentIds: await this.programs.discoverPrograms(agents.filter(agent => !this.executionDenial(agent)), signal) } : {}),
     }, resourceOwner);
   }
-  async configure(value: Pick<ExternalAgentSettings, 'agents' | 'defaultAgent'>, expectedRevision: number, key: string, resourceOwner?: import('@varin/protocol').SourceResourceOwner) {
+  async configure(value: ExternalAgentSettingsInput, expectedRevision: number, key: string, resourceOwner?: SourceResourceOwner) {
+    validateExternalProgramSettings(value);
+    let result: ExternalAgentSettings;
     if (resourceOwner?.kind === 'managed_host') {
       if (!this.deps.managed) throw new Error('Managed external Source transport is unavailable');
       const owner = this.deps.managed();
-      return (await owner.source(resourceOwner)).externalConfigure({ coordinatorHostId: owner.coordinatorHostId, value, expectedRevision, key });
+      result = await (await owner.source(resourceOwner)).externalConfigure({ coordinatorHostId: owner.coordinatorHostId, value, expectedRevision, key });
+    } else {
+      result = await this.command<ExternalAgentSettings>({ action: 'configure', value, expectedRevision, key });
+      this.notify('*');
     }
-    validateExternalProgramSettings(value);
-    const result = await this.command<ExternalAgentSettings>({
-      action: 'configure',
-      value,
-      expectedRevision,
-      key,
-    });
-    this.notify('*');
+    if (value.idleMinutes !== undefined) void Promise.resolve(this.sweeping).then(() => this.sweepIdle())
+      .catch(error => this.deps.onError?.('external-idle', error));
     return result;
   }
   async installations(input: import('@varin/application-client').ExternalAgentInstallationRequest, signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner) {
@@ -956,10 +1034,8 @@ export class ExternalAgentsService {
       await this.lifecycle.transition(id, 'disconnect', async () => {
         const live = this.connections.get(id);
         if (!live) return;
-        live.closing = true;
-        await live.connection.close();
-        for (const dispose of live.dispose) dispose();
-        if (this.connections.get(id) === live) this.connections.delete(id);
+        await this.closeLive(id, live);
+        this.setConnectionState(id, { status: 'sleeping' });
       });
     } catch (error) {
       await release();
@@ -1014,7 +1090,8 @@ export class ExternalAgentsService {
     thread: ThreadConnection,
   ): Promise<Live> {
     const pendingTransition = this.lifecycle.current(id);
-    if (pendingTransition?.kind === 'reclaim') await pendingTransition.done;
+    if (pendingTransition?.kind === 'reclaim' || pendingTransition?.kind === 'reconnect') await pendingTransition.done;
+    thread.signal?.throwIfAborted();
     const transition = this.lifecycle.current(id);
     if (this.stopping || (transition && (transition.kind !== 'authenticate' || authMethodId === undefined)))
       throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
@@ -1031,24 +1108,17 @@ export class ExternalAgentsService {
         if (live && !authMethodId && !live.closing && !live.failure && !live.peer.disconnected && !live.connection.failure
           && (!launch || live.launchKey === launchKey(launch))
           && (thread.promptSuggestions === undefined || live.promptSuggestions === thread.promptSuggestions)) return live;
-        this.connectionStates.set(id, { status: 'preparing' });
-        this.notify(id);
+        this.setConnectionState(id, { status: 'connecting' });
         if (live) {
-          live.closing = true;
-          await live.connection.close();
-          for (const dispose of live.dispose) dispose();
-          if (this.connections.get(id) === live) this.connections.delete(id);
+          await this.closeLive(id, live);
         }
         controller.signal.throwIfAborted();
         return this.open(id, controller.signal, launch, authMethodId, thread);
       })
       .catch(error => {
-        this.connectionStates.set(id, {
-          status: error instanceof ExternalAgentError && error.code === 'authentication_required' ? 'authentication_required'
-            : controller.signal.aborted ? 'disconnected' : 'failed',
-          error: error instanceof Error ? error.message : String(error),
-        });
-        this.notify(id);
+        this.setConnectionState(id, controller.signal.aborted
+          ? { status: thread.conversation.sessionId ? 'sleeping' : 'disconnected' }
+          : this.connectionFailure(error));
         throw error;
       })
       .finally(() => {
@@ -1184,7 +1254,8 @@ export class ExternalAgentsService {
       if (!namespace) throw new Error('The native session store could not be identified');
       await thread.bind(connection.sessionId, namespace, connection.capabilities, executionCwd);
       if (this.stopping) throw new Error('External Agent service stopped during connection');
-      const live: Live = { cwd: executionCwd, namespace, optionsOnly: thread.optionsOnly ?? false,
+      const live: Live = { cwd: executionCwd, namespace, optionsOnly: thread.optionsOnly ?? false, lastActivity: performance.now(),
+        ...(c.executionSource ? { resourceOwner: c.executionSource.resource_owner } : {}),
         ...(config.harness === 'claude' ? { promptSuggestions: thread.promptSuggestions ?? false } : {}),
         ...(prepared.remoteAttachments ? { remoteAttachments: prepared.remoteAttachments } : {}), configuration: config, capabilityGeneration, ...(agentVersion ? { agentVersion } : {}),
         dispose: [], connection, events: createHarnessSessionEvents(connection), peer, launchKey: launchKey(config) };
@@ -1194,25 +1265,37 @@ export class ExternalAgentsService {
       if (connection.failure) throw connection.failure;
       this.connections.set(id, live);
       this.authenticationRequired.delete(JSON.stringify(capabilityConfiguration(config)));
-      this.connectionStates.set(id, { status: 'connected' });
+      this.setConnectionState(id, { status: 'connected' });
       const retire = (error: Error) => {
         if (live.failure || live.closing) return;
-        live.failure = error;
-        this.connectionStates.set(id, { status: 'failed', error: error.message });
-        // A fatal protocol/session failure also owns the process tree until it is joined.
-        void connection.close().then(() => {
-          for (const dispose of live.dispose) dispose();
-          if (this.connections.get(id) === live) this.connections.delete(id);
-          this.notify(id);
-        }).catch((failure) => this.deps.onError?.(id, failure));
-        this.notify(id);
+        const device = live.resourceOwner?.kind === 'managed_host' && child.connectionLost && !child.exitConfirmed;
+        const ended = peer.outputEnded || child.exitConfirmed;
+        const reason = device ? 'device_lost' : ended ? 'agent_exit' : 'agent_connection_lost';
+        const message = device ? 'The execution device disconnected.' : ended ? 'The external Agent exited unexpectedly.' : 'The connection to the external Agent was lost.';
+        live.failure = new Error(message, { cause: error });
+        const exited = () => ({ exitCode: child.exitCode, stderr: peer.recentErrors });
+        const state: ExternalConnectionState = { status: 'disconnected', reason, error: message,
+          ...(!device ? exited() : {}) };
+        this.setConnectionState(id, state);
+        const finish = async () => {
+          await this.closeLive(id, live);
+          if (!device && !child.killed && this.connectionStates.get(id) === state)
+            this.setConnectionState(id, { ...state, ...exited() });
+        };
+        // The ordered stdout EOF can arrive before the process exit receipt. Keep that receipt
+        // instead of replacing the Agent's exit with a forced stop.
+        const retiring = !device && peer.outputEnded ? child.completion.then(finish, finish) : finish();
+        void retiring.catch(failure => this.deps.onError?.(id, failure));
       };
       live.dispose.push(peer.onExit(retire));
+      live.dispose.push(peer.onMessage(() => this.touchActivity(id)));
       if (connection.onFailure) live.dispose.push(connection.onFailure(retire));
       if (connection.onCapabilities) live.dispose.push(connection.onCapabilities(() => {
         if (this.connections.get(id) !== live) return;
+        this.touchActivity(id);
         void this.cacheCapabilities(live);
         this.notify(id);
+        this.notifyConnection(id);
       }));
       if (connection.onContextUsage) live.dispose.push(connection.onContextUsage(() => {
         if (this.connections.get(id) === live) this.notify(id);
@@ -1234,6 +1317,7 @@ export class ExternalAgentsService {
     } catch (error) {
       if (error instanceof ExternalAgentError && error.code === 'authentication_required' && error.details?.authentication)
         this.authenticationRequired.set(JSON.stringify(capabilityConfiguration(config)), error.details.authentication);
+      const exited = child.exitConfirmed && !child.killed;
       try {
         await peer.close();
       } catch (cleanup) {
@@ -1243,13 +1327,18 @@ export class ExternalAgentsService {
         );
       }
       if (signal.aborted) throw signal.reason;
+      if (exited && this.connectionFailure(error).reason === 'connection_error')
+        throw new AgentStartupExit(child.exitCode, peer.recentErrors, error);
       throw error;
     }
   }
 
   executeThreadRun(input: HarnessRunInput, instanceId: string, signal: AbortSignal,
     attachments: Pick<ThreadAttachmentOwner, 'read' | 'path'>): Promise<DriverRunOutcome> {
-    return this.withLiveUse(input.threadId, () => this.runThreadInput(input, instanceId, signal, attachments));
+    const id = input.threadId;
+    const work = this.withLiveUse(id, () => this.runThreadInput(input, instanceId, signal, attachments));
+    this.executing.set(id, work);
+    return work.finally(() => { if (this.executing.get(id) === work) this.executing.delete(id); });
   }
 
   async steerThreadRun(runId: string, input: QueuedInput, signal?: AbortSignal) {
@@ -1324,7 +1413,7 @@ export class ExternalAgentsService {
     return { conversation, items: [], turns: [], interactions: [], connected, capabilities,
       observationEpoch: this.observationEpoch, observationRevision: this.revisions.get(id) ?? 0,
       ...(capabilities ? { capabilitiesSource: connected ? 'live' : 'cached' } : {}),
-      connection: connected ? { status: 'connected' } : this.connectionStates.get(id) ?? { status: 'disconnected' },
+      connection: this.connectionInfo(id, binding).state,
     };
   }
 
@@ -1357,16 +1446,13 @@ export class ExternalAgentsService {
       await this.connecting.get(id)?.catch(() => {});
       const live = this.connections.get(id);
       if (live) {
-        live.closing = true;
-        await live.connection.close();
-        for (const dispose of live.dispose) dispose();
-        if (this.connections.get(id) === live) this.connections.delete(id);
+        await this.closeLive(id, live);
       } else if (this.deps.managed && conversation.transport) {
         await closeManagedExternalTransport(this.deps.managed(), { ...conversation, deleted: discard }, <T>(input: Record<string, unknown>) =>
           input.action === 'inspect' ? Promise.resolve({ ...conversation, deleted: discard } as T)
             : this.command<T>({ ...input, action: `harness_thread_${input.action}` }));
       }
-      this.connectionStates.set(id, { status: 'disconnected' });
+      this.setConnectionState(id, { status: 'disconnected' });
       this.notify(id);
     });
   }
@@ -1440,10 +1526,8 @@ export class ExternalAgentsService {
     const live = this.connections.get(id);
     if (live) {
       await this.lifecycle.transition(id, 'reclaim', async () => {
-        live.closing = true;
-        await live.connection.close();
-        for (const dispose of live.dispose) dispose();
-        if (this.connections.get(id) === live) this.connections.delete(id);
+        await this.closeLive(id, live);
+        this.setConnectionState(id, { status: 'sleeping' });
       });
     } else if (this.deps.managed && binding.transport && binding.source?.resource_owner.kind === 'managed_host') {
       const conversation = { ...boundConversation(id, binding), transport: binding.transport };
@@ -1507,15 +1591,60 @@ export class ExternalAgentsService {
     }, signal);
   }
 
-  private openBoundSession(id: string, binding: HarnessThreadBinding) {
-    return this.connection(id, binding.preparedLaunch ?? binding.delegation?.launch, undefined, {
+  private openBoundSession(id: string, binding: HarnessThreadBinding, methodId?: string, promptSuggestions?: boolean) {
+    return this.connection(id, binding.preparedLaunch ?? binding.delegation?.launch, methodId, {
       conversation: boundConversation(id, binding),
       optionsOnly: true,
+      ...(promptSuggestions !== undefined ? { promptSuggestions } : {}),
       bind: async (sessionId, namespace) => {
         if (binding.session?.sessionId !== sessionId || binding.session.namespace !== namespace)
           throw new ExternalAgentError('native_store_changed', 'The original Agent session changed', 409);
       },
     });
+  }
+
+  async connectBound(identity: import('@varin/application-client').ThreadIdentity, wake: boolean,
+    stopActive: () => Promise<void>, methodId?: string, signal?: AbortSignal) {
+    const id = identity.threadId;
+    if (this.stopping) throw new ExternalAgentError('conversation_busy', 'Application Host is stopping');
+    const binding = await this.command<HarnessThreadBinding | null>({ action: 'harness_thread_binding', threadId: id }, signal);
+    if (!binding?.session) throw new ExternalAgentError('harness-session-unavailable', 'The original Agent session is unavailable', 404);
+    if (binding.terminalSessionId || this.messageEdits.has(id)) return this.connectionInfo(id, binding);
+    const prepare = async (authMethodId?: string) => {
+      const promptSuggestions = binding.harness === 'claude'
+        ? await this.nextSteps?.nativeEnabled(identity).catch(() => false) === true : undefined;
+      return this.withLiveUse(id, () => this.openBoundSession(id, binding, authMethodId, promptSuggestions));
+    };
+    if (wake) {
+      if (['sleeping', 'disconnected'].includes(this.connectionInfo(id, binding).state.status))
+        await prepare();
+    } else {
+      let reconnecting = this.reconnecting.get(id);
+      if (!reconnecting) {
+        reconnecting = (async () => {
+          await this.lifecycle.current(id)?.done;
+          const live = this.connections.get(id);
+          if (live && !live.failure && !live.connection.capabilities.resume)
+            throw new ExternalAgentError('resume_unsupported', 'This Agent cannot resume the original session', 409);
+          await this.lifecycle.transition(id, 'reconnect', async () => {
+            if (this.connectionStates.get(id)?.status !== 'disconnected' && this.executing.has(id))
+              await stopActive();
+            this.connectionControllers.get(id)?.abort(new Error('Reconnecting the original Agent session'));
+            await this.connecting.get(id)?.catch(() => {});
+            const previous = this.connections.get(id);
+            if (previous) await this.closeLive(id, previous);
+            this.setConnectionState(id, { status: 'connecting' });
+          }).catch(error => {
+            this.setConnectionState(id, this.connectionFailure(error));
+            throw error;
+          });
+          return prepare(methodId);
+        })().finally(() => this.reconnecting.delete(id));
+        this.reconnecting.set(id, reconnecting);
+      }
+      await reconnecting;
+    }
+    return this.connectionInfo(id, binding);
   }
 
   async editThreadMessage(input: import('@varin/application-client').ThreadMessageEdit,
@@ -1555,7 +1684,9 @@ export class ExternalAgentsService {
             replacement = await this.copyThreadHistory(binding, edit, principal);
           }
           if (replacement !== undefined) await this.closeDelegatedWorkspace(id, new AbortController().signal);
-          return await this.command<Receipt>({ action: 'harness_thread_edit_finish', ...address, replacement });
+          const receipt = await this.command<Receipt>({ action: 'harness_thread_edit_finish', ...address, replacement });
+          if (replacement !== undefined) this.notifyConnection(id, { ...binding, session: replacement.session });
+          return receipt;
         } catch (error) {
           if (inPlace) {
             if (error instanceof ExternalAgentError) throw error;
@@ -1614,48 +1745,24 @@ export class ExternalAgentsService {
         if (refresh && canResume && existing.connection.capabilities.modelsError) await existing.connection.refreshCapabilities?.();
         return { capabilities: existing.connection.capabilities, source: 'session' };
       }
-      if (!refresh) {
-        if (binding.capabilities) return { capabilities: binding.capabilities, source: 'session' };
-        const resourceOwner = binding.source?.resource_owner ?? undefined;
-        const cached = (await this.settings(signal, resourceOwner)).capabilityCache?.[binding.configurationId]?.capabilities;
-        if (cached) {
-          // The shared catalogue belongs to the launch configuration. Current values belong to a session.
-          const { current: _current, configOptions, models, ...catalogue } = cached;
-          const withoutValues = (options: NonNullable<typeof configOptions>) =>
-            options.map(({ currentValue: _value, ...option }) => option);
-          return { source: 'cache', capabilities: { ...catalogue, ...(configOptions ? { configOptions: withoutValues(configOptions) } : {}),
-            models: models.map(model => model.configOptions ? { ...model, configOptions: withoutValues(model.configOptions) } : model) } };
-        }
-        if (binding.harness === 'codex' && binding.session) {
-          const response = await this.queryNativeSessions({ configurationId: binding.configurationId, ...(resourceOwner ? { resourceOwner } : {}) },
-            { action: 'describe', includeOptions: true, namespace: binding.session.namespace, nativeId: binding.session.sessionId }, signal);
-          if (response.action === 'describe' && response.capabilities)
-            return { source: 'configuration', capabilities: response.capabilities };
-        }
-        return { source: 'disconnected' };
+      if (binding.capabilities) return { capabilities: binding.capabilities, source: 'session' };
+      const resourceOwner = binding.source?.resource_owner ?? undefined;
+      const cached = (await this.settings(signal, resourceOwner)).capabilityCache?.[binding.configurationId]?.capabilities;
+      if (cached) {
+        // The shared catalogue belongs to the launch configuration. Current values belong to a session.
+        const { current: _current, configOptions, models, ...catalogue } = cached;
+        const withoutValues = (options: NonNullable<typeof configOptions>) =>
+          options.map(({ currentValue: _value, ...option }) => option);
+        return { source: 'cache', capabilities: { ...catalogue, ...(configOptions ? { configOptions: withoutValues(configOptions) } : {}),
+          models: models.map(model => model.configOptions ? { ...model, configOptions: withoutValues(model.configOptions) } : model) } };
       }
-      if (binding.terminalSessionId) throw new ExternalAgentError('harness-terminal-active', 'Close the original terminal before reconnecting', 409);
-      if (!canResume) throw new ExternalAgentError('conversation_busy', 'The external Agent session is already in use', 409);
-      signal?.throwIfAborted();
-      if (!binding.session || this.messageEdits.has(id))
-        throw new ExternalAgentError('conversation_busy', 'Agent settings will be available after the conversation reconnects', 409);
-      try {
-        const live = await this.openBoundSession(id, binding);
-        return { capabilities: live.connection.capabilities, source: 'session' };
-      } catch (error) {
-        signal?.throwIfAborted();
-        const cause = error instanceof AggregateError ? error.errors[0] : error;
-        const protocol = cause instanceof HarnessProtocolError ? cause : undefined;
-        console.warn('[External Agents] Reopening a bound session failed', {
-          harness: binding.harness, threadId: id,
-          ...(protocol ? { method: protocol.method, ...(typeof protocol.code === 'number' ? { rpcCode: protocol.code } : {}) }
-            : cause instanceof ExternalAgentError ? { code: cause.code } : {}),
-          ...(error instanceof AggregateError ? { cleanupUnconfirmed: true } : {}),
-        });
-        if (cause instanceof ExternalAgentError && !(error instanceof AggregateError)) throw cause;
-        throw new ExternalAgentError(protocol?.method === 'thread/resume' || protocol?.method === 'session/load'
-          ? 'harness-resume-rejected' : 'harness-connection-failed', 'Could not reconnect to the original Agent session', 409);
+      if (binding.harness === 'codex' && binding.session) {
+        const response = await this.queryNativeSessions({ configurationId: binding.configurationId, ...(resourceOwner ? { resourceOwner } : {}) },
+          { action: 'describe', includeOptions: true, namespace: binding.session.namespace, nativeId: binding.session.sessionId }, signal);
+        if (response.action === 'describe' && response.capabilities)
+          return { source: 'configuration', capabilities: response.capabilities };
       }
+      return { source: 'disconnected' };
     });
   }
 
@@ -1698,7 +1805,12 @@ export class ExternalAgentsService {
     const stop = () => {
       if (live) {
         // Wait for the native stop, or join the process tree when its protocol fails.
-        closing ??= live.connection.stop().catch(() => live!.connection.close());
+        const running = live;
+        closing ??= running.connection.stop().catch(async () => {
+          await this.closeLive(id, running);
+          if (!running.failure && this.connectionStates.get(id)?.status === 'connected')
+            this.setConnectionState(id, { status: 'sleeping' });
+        });
         void closing.catch(() => {});
       } else {
         this.connectionControllers.get(id)?.abort(signal.reason);
@@ -1719,7 +1831,7 @@ export class ExternalAgentsService {
       const nativeSuggestions = (binding.harness === 'codex' || binding.harness === 'claude')
         && await this.nextSteps?.nativeEnabled(identity, signal).catch(() => false) === true;
       live = await this.connection(id, binding.preparedLaunch ?? binding.delegation?.launch, undefined, {
-        conversation,
+        conversation, signal,
         ...(binding.harness === 'claude' ? { promptSuggestions: nativeSuggestions } : {}),
         bind: (sessionId, namespace, capabilities, cwd) => progress<void>('bind', { session: { sessionId, namespace }, capabilities, cwd }),
       });
@@ -1925,11 +2037,11 @@ export class ExternalAgentsService {
       if (signal.aborted || result.status === 'completed') return { kind: 'complete' };
       return { kind: 'fail', error: { code: 'harness_turn_failed', message: result.error ?? 'The harness did not complete the turn' } };
     } catch (error) {
-      if (signal.aborted && (!dispatched || live && !live.failure && !live.peer.disconnected)) {
+      if (signal.aborted && (!dispatched || live && !live.failure && (!live.peer.disconnected || live.closing))) {
         await closing;
         return { kind: 'complete' };
       }
-      const reason = error instanceof Error ? error.message : String(error);
+      const reason = live?.failure?.message ?? (error instanceof Error ? error.message : String(error));
       return dispatched ? { kind: 'pause', reason } : { kind: 'fail', error: { code: 'harness_preparation_failed', message: reason } };
     } finally {
       signal.removeEventListener('abort', stop);
@@ -1945,9 +2057,7 @@ export class ExternalAgentsService {
       controller.abort(new Error('Application Host is stopping'));
     // Start native termination before joining tasks that may themselves be
     // waiting for an unresponsive cancel acknowledgement from those peers.
-    const closing = Promise.allSettled(
-      [...this.connections.values()].map((live) => live.connection.close()),
-    );
+    const closing = Promise.allSettled([...this.connections].map(([id, live]) => this.closeLive(id, live)));
     await Promise.allSettled([...this.connecting.values()]);
     await this.lifecycle.drain();
     if (this.sweeping) await this.sweeping;

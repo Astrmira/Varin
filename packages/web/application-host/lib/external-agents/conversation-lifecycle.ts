@@ -1,4 +1,4 @@
-type TransitionKind = 'authenticate' | 'disconnect' | 'retire' | 'reclaim';
+type TransitionKind = 'authenticate' | 'disconnect' | 'retire' | 'reclaim' | 'reconnect';
 
 interface Transition {
   kind: TransitionKind;

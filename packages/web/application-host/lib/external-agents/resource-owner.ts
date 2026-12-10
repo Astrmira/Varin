@@ -1,18 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { ExternalAgentError, type ExternalAgentSettings, type ExternalAgentDetection, type ExternalExecutorInspection } from '@varin/application-client';
+import { ExternalAgentError, type ExternalAgentSettings, type ExternalAgentSettingsInput, type ExternalAgentDetection, type ExternalExecutorInspection } from '@varin/application-client';
 import { createExternalPrograms, externalProgramConfigurations, validateExternalProgramSettings } from './programs.js';
 import { EXTERNAL_AGENT_PROFILES, getExternalAgentProfile } from './profiles.js';
 import { NATIVE_SESSION_READERS, type NativeHistoryBatchReader, type NativeSessionReader } from './native-sessions.js';
 
-type Config = Pick<ExternalAgentSettings, 'agents' | 'defaultAgent'>;
+type Config = ExternalAgentSettingsInput;
 
 /** The node owns programs and accounts. The coordinating Host owns conversations,
  * queued inputs and capability observations made through those conversations. */
 export function createResourceExternalOwner(dataDir: string, programs: ReturnType<typeof createExternalPrograms>) {
   const detections = new Map<string, ExternalAgentDetection>();
-  let configuration: Promise<Config> | undefined;
-  const read = () => configuration ??= (async () => {
+  const read = async () => {
     const raw = await readFile(path.join(dataDir, 'external-agents.json'), 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return undefined;
       throw error;
@@ -20,7 +19,7 @@ export function createResourceExternalOwner(dataDir: string, programs: ReturnTyp
     const value = raw === undefined ? { agents: [], defaultAgent: null } : JSON.parse(raw) as Config;
     validateExternalProgramSettings(value);
     return { ...value, agents: externalProgramConfigurations(value.agents) };
-  })();
+  };
   const configurationFor = async (id: string) => {
     const value = (await read()).agents.find(agent => agent.id === id);
     if (!value) throw new ExternalAgentError('agent_missing', 'External Agent configuration is unavailable on this Resource Node');
@@ -55,7 +54,7 @@ export function createResourceExternalOwner(dataDir: string, programs: ReturnTyp
     async externalSettings(signal?: AbortSignal, discover = false): Promise<ExternalAgentSettings> {
       const value = await read();
       signal?.throwIfAborted();
-      return { ...value, revision: 0, profiles: [...EXTERNAL_AGENT_PROFILES], nativeSessionReaders: [...NATIVE_SESSION_READERS], host: { platform: process.platform, architecture: process.arch },
+      return { ...value, revision: 0, idleSettingSource: 'file', profiles: [...EXTERNAL_AGENT_PROFILES], nativeSessionReaders: [...NATIVE_SESSION_READERS], host: { platform: process.platform, architecture: process.arch },
         ...(detections.size ? { detections: [...detections.values()] } : {}),
         ...(discover ? { discoveredAgentIds: await programs.discoverPrograms(value.agents, signal) } : {}) };
     },

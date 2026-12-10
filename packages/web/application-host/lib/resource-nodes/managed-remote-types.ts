@@ -225,7 +225,7 @@ export interface ManagedSourceService {
   }, report: import('../external-agents/native-sessions.js').NativeHistoryReporter, signal?: AbortSignal): Promise<void>;
   externalFile(principal: ManagedSourcePrincipal, input: ManagedSourceAddress & { processId: string; input: import('../external-agents/acp-files.js').AcpFileRequest }, signal?: AbortSignal): Promise<{ content?: string }>;
   externalTerminal(principal: ManagedSourcePrincipal, input: ManagedExternalTerminalRequest, signal?: AbortSignal): Promise<ManagedExternalTerminalResult>;
-  externalConfigure(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; value: Pick<import('@varin/application-client').ExternalAgentSettings, 'agents' | 'defaultAgent'>; expectedRevision: number; key: string }, signal?: AbortSignal): Promise<import('@varin/application-client').ExternalAgentSettings>;
+  externalConfigure(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; value: import('@varin/application-client').ExternalAgentSettingsInput; expectedRevision: number; key: string }, signal?: AbortSignal): Promise<import('@varin/application-client').ExternalAgentSettings>;
   externalInstallations(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; input: import('@varin/application-client').ExternalAgentInstallationRequest }, signal?: AbortSignal): Promise<import('@varin/application-client').ExternalAgentInstallations>;
   externalInstallationLog(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; id: string }, signal?: AbortSignal): Promise<string>;
   externalPrepare(principal: ManagedSourcePrincipal, input: {coordinatorHostId:string;conversationId:string;resourceOwner:ManagedHostSourceOwner} &

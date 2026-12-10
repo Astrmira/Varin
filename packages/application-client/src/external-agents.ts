@@ -67,11 +67,17 @@ export interface ExternalAgentConfigOption {
   currentValue?: string | boolean | undefined;
   options: Array<{ value: string; name: string; description?: string; provider?: string }>;
 }
+export const EXTERNAL_IDLE_MINUTES = [15, 30, 60, 120, 240, 480, 1440, 0] as const;
+export const EXTERNAL_IDLE_DEFAULT_MINUTES = 30;
+export type ExternalIdleMinutes = typeof EXTERNAL_IDLE_MINUTES[number];
 export interface ExternalAgentSettings {
   revision: number;
   profiles?: ExternalAgentProfile[];
   defaultAgent: string | null;
   agents: ExternalAgentConfiguration[];
+  idleMinutes?: ExternalIdleMinutes;
+  /** Standalone Resource Nodes take this setting from their local configuration file. */
+  idleSettingSource?: 'file';
   /** Last negotiated catalogue for the same launch configuration and program version. */
   capabilityCache?: Record<string, ExternalAgentCapabilityCache>;
   host?: { platform: string; architecture: string };
@@ -81,6 +87,7 @@ export interface ExternalAgentSettings {
   /** Harness adapters with a native session reader on this Host. */
   nativeSessionReaders?: ExternalHarness[];
 }
+export type ExternalAgentSettingsInput = Pick<ExternalAgentSettings, 'agents' | 'defaultAgent' | 'idleMinutes'>;
 export interface ExternalAgentCapabilityCache {
   capabilities: ExternalAgentCapabilities;
   agentVersion?: string;
@@ -435,8 +442,20 @@ export interface ExternalContextUsage {
   size: number;
 }
 export interface ExternalConnectionState {
-  status: 'preparing' | 'connected' | 'disconnected' | 'reclaimed' | 'authentication_required' | 'failed';
+  status: 'connecting' | 'connected' | 'sleeping' | 'disconnected' | 'failed';
+  reason?: 'agent_exit' | 'agent_connection_lost' | 'device_lost' | 'resume_rejected' | 'authentication_required' | 'program_missing' | 'configuration_changed' | 'connection_error';
   error?: string;
+  exitCode?: number | null;
+  stderr?: string;
+  authentication?: ExternalAuthentication;
+}
+export interface ExternalConnectionInfo {
+  state: ExternalConnectionState;
+  name: string;
+  cwd: string;
+  sessionId?: string;
+  canResume?: boolean;
+  capabilities?: ExternalAgentCapabilities;
 }
 export interface ExternalConversationSnapshot {
   observationEpoch: string;
@@ -457,6 +476,7 @@ export interface ExternalConversationSnapshot {
 }
 export type ExternalObservationChange =
   | { kind: 'refresh' }
+  | { kind: 'connection'; info: ExternalConnectionInfo }
   | { kind: 'item'; item: ExternalItem }
   | { kind: 'text_delta'; id: string; turnId: string; text: string; complete?: boolean | undefined }
   | { kind: 'tool_delta'; id: string; turnId: string; field: 'input' | 'output'; text: string }
@@ -492,7 +512,7 @@ export interface ExternalScheduleInput {
 export interface ExternalAgentsAPI {
   settings(signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner, discover?: boolean): Promise<ExternalAgentSettings>;
   configure(
-    value: Pick<ExternalAgentSettings, 'agents' | 'defaultAgent'>,
+    value: ExternalAgentSettingsInput,
     expectedRevision: number,
     key: string,
     resourceOwner?: import('@varin/protocol').SourceResourceOwner,
@@ -518,10 +538,11 @@ export interface ExternalAgentsAPI {
   }): Promise<ExternalConversation>;
   read(id: string, before?: number, signal?: AbortSignal): Promise<ExternalConversationSnapshot>;
   connect(id: string, signal?: AbortSignal): Promise<ExternalAgentCapabilities>;
+  connectBound(identity: import('./threads.js').ThreadIdentity, wake: boolean, signal?: AbortSignal, methodId?: string): Promise<ExternalConnectionInfo>;
   authenticate(id: string, methodId: string): Promise<ExternalAgentCapabilities>;
   disconnect(id: string): Promise<void>;
   discardDraft(id: string): Promise<void>;
-  observe(id: string, listener: (event: ExternalObservation) => void, signal: AbortSignal): Promise<void>;
+  observe(id: string, listener: (event: ExternalObservation) => void, signal: AbortSignal, branchId?: string): Promise<void>;
 }
 
 export class ExternalAgentError extends Error {
@@ -612,10 +633,12 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
     create: (input) => request('create', input),
     read: (id, before, signal) => request('read', { id, before }, signal),
     connect: (id, signal) => request('connect', { id }, signal),
+    connectBound: (identity, wake, signal, methodId) => request('connect-bound',
+      { id: identity.threadId, branchId: identity.branchId, wake, ...(methodId ? { methodId } : {}) }, signal),
     authenticate: (id, methodId) => request('authenticate', { id, methodId }),
     disconnect: (id) => request('disconnect', { id }),
     discardDraft: (id) => request('discard-draft', { id }),
-    async observe(id, listener, signal) {
+    async observe(id, listener, signal, branchId) {
       const controller = new AbortController(),
         abort = () => controller.abort();
       signal.addEventListener('abort', abort, { once: true });
@@ -626,7 +649,7 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
           let response: Response | undefined;
           try {
             response = await runtimeFetch('/api/external-agents/observe', {
-              query: { id },
+              query: { id, ...(branchId ? { branchId } : {}) },
               signal: controller.signal,
               headers: { Accept: 'text/event-stream' },
             });

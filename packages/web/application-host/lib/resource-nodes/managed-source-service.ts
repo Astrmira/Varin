@@ -53,7 +53,7 @@ export interface ManagedSourceServiceOptions {
   externalTerminalLaunch?: (session: import('../external-agents/native-sessions.js').NativeTerminalSession, hostId: string) =>
     Promise<import('../terminal/session-api.js').TerminalSpawnSpec>;
   privateExternalRoot?: string;
-  externalConfigure?: (value: Pick<import('@varin/application-client').ExternalAgentSettings, 'agents' | 'defaultAgent'>, revision: number, key: string) => Promise<import('@varin/application-client').ExternalAgentSettings>;
+  externalConfigure?: (value: import('@varin/application-client').ExternalAgentSettingsInput, revision: number, key: string) => Promise<import('@varin/application-client').ExternalAgentSettings>;
   externalInstallations?: (input: import('@varin/application-client').ExternalAgentInstallationRequest, signal?: AbortSignal) => Promise<import('@varin/application-client').ExternalAgentInstallations>;
   externalInstallationLog?: (id: string, signal?: AbortSignal) => Promise<string>;
   externalGateway?: (config: import('@varin/application-client').ExternalAgentConfiguration, launch: { command: string; args: string[]; env: NodeJS.ProcessEnv }, signal?: AbortSignal) => Promise<{ env: NodeJS.ProcessEnv; release(): Promise<void> }>;

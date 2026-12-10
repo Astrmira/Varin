@@ -3,7 +3,7 @@ import { mkdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { ExternalAgentError, type ExternalAgentConfiguration, type ExternalAgentProfile, type ExternalAgentSettings } from '@varin/application-client';
+import { EXTERNAL_IDLE_MINUTES, ExternalAgentError, type ExternalAgentConfiguration, type ExternalAgentProfile, type ExternalAgentSettingsInput } from '@varin/application-client';
 import type { createPlatformEnvironmentRuntime } from '../platform/environment-runtime.js';
 import type { createKernelProcessService } from '../kernel/process-service.js';
 import { connectHermesGateway } from './hermes-gateway.js';
@@ -30,9 +30,11 @@ export function externalProgramConfigurations(agents: ExternalAgentConfiguration
     .map(profile => ({ ...profile, availability: 'auto' as const, enabled: true }))];
 }
 
-export function validateExternalProgramSettings(value: Pick<ExternalAgentSettings, 'agents' | 'defaultAgent'>) {
+export function validateExternalProgramSettings(value: ExternalAgentSettingsInput) {
   if (!value || !Array.isArray(value.agents))
     throw new ExternalAgentError('invalid_settings', 'External Agent settings must include a list of agents');
+  if (value.idleMinutes !== undefined && !EXTERNAL_IDLE_MINUTES.includes(value.idleMinutes))
+    throw new ExternalAgentError('invalid_settings', 'Choose an available external Agent idle duration');
   for (const a of value.agents) {
     if (
       !a ||

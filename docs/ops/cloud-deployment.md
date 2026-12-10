@@ -217,6 +217,8 @@ and C/C++ toolchains. They need command-enabled pairing and access to the whole 
 
 External Agent conversations can use a Resource Node's live workspace. Install and authenticate the CLI on the node. Its built-in profiles are discovered from the node's environment. For a custom executable or arguments, edit `external-agents.json` in the node's state directory while the node is stopped. It contains `agents` (the existing external Agent configurations) and `defaultAgent` (a configured ID or `null`). For example, `{"agents":[{"id":"codex","name":"Codex","harness":"codex","command":"codex","args":[],"enabled":true}],"defaultAgent":null}`.
 
+Set `idleMinutes` for idle Agent processes on a standalone node. The accepted durations are 15, 30 (default), 60, 120, 240, 480 and 1440 minutes. Set 0 to keep idle processes running. The Host reads this value on its next idle check.
+
 With `execution.defaultWorkspace`, the Host owner can start an external conversation without a project. The node creates its private directory under `external-workspaces` in the configured workspace and keeps it for resume until the conversation is deleted. Use command- and write-enabled pairing for this flow. Each conversation's selected execution owner is saved in the coordinating Host.
 
 When a Host has an `execution.defaultWorkspace`, it sends Office rendering and spreadsheet recalculation to that workspace's Resource Node using its command-enabled pairing. Install LibreOffice in the node image or on the node machine. The renderer looks for `soffice` or uses the node's `VARIN_LIBREOFFICE_COMMAND` if set. Regular Office structure reads, attachments and exported files still use their existing storage owners.

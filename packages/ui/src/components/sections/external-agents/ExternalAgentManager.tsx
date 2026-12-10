@@ -2,6 +2,8 @@ import React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   createExternalAgentsHttpAPI,
+  EXTERNAL_IDLE_DEFAULT_MINUTES,
+  EXTERNAL_IDLE_MINUTES,
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointChanged,
   type ExternalAgentConfiguration,
@@ -12,13 +14,14 @@ import {
   type ExternalAgentInstallations,
   type ExternalAgentInstallationRequest,
   type ExternalExecutorInspection,
+  type ExternalIdleMinutes,
   type ThreadSourceTargets,
 } from "@varin/application-client";
 import type { SourceResourceOwner } from "@varin/protocol";
 import { useRuntimeAPIs } from "@/hooks/useRuntimeAPIs";
 import { useExternalAgentStore } from "@/stores/useExternalAgentStore";
 import { SettingsPageLayout } from "@/components/sections/shared/SettingsPageLayout";
-import { SettingsSection } from "@/components/sections/shared/SettingsSection";
+import { SettingsFieldRow, SettingsSection } from "@/components/sections/shared/SettingsSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -332,6 +335,15 @@ function AgentManager({
     );
     if (!lifetime.current.signal.aborted) setOperations(snapshot);
   };
+  const setIdleMinutes = async (idleMinutes: ExternalIdleMinutes) => {
+    if (!settings || idleMinutes === (settings.idleMinutes ?? EXTERNAL_IDLE_DEFAULT_MINUTES)) return;
+    setSaving(true);
+    try {
+      await api.configure({ agents: settings.agents, defaultAgent: settings.defaultAgent, idleMinutes },
+        settings.revision, crypto.randomUUID(), owner);
+      await refresh();
+    } finally { if (!lifetime.current.signal.aborted) setSaving(false); }
+  };
   const configuration = settings?.agents.find((agent) => agent.id === selected);
   const rows =
     settings?.agents.filter(
@@ -469,6 +481,21 @@ function AgentManager({
                   {t("external.manage.add")}
                 </Button>
               </div>
+              {settings && <SettingsSection>
+                <SettingsFieldRow label={t("external.idleDuration")} description={t(settings.idleSettingSource === 'file' ? 'external.idleFileHint' : 'external.idleHint')}>
+                  <Select value={String(settings.idleMinutes ?? EXTERNAL_IDLE_DEFAULT_MINUTES)} disabled={saving || settings.idleSettingSource === 'file'}
+                    onValueChange={value => {
+                      const minutes = EXTERNAL_IDLE_MINUTES.find(option => String(option) === value);
+                      if (minutes !== undefined) void setIdleMinutes(minutes).catch(report);
+                    }}>
+                    <SelectTrigger aria-label={t("external.idleDuration")}><SelectValue /></SelectTrigger>
+                    <SelectContent>{EXTERNAL_IDLE_MINUTES.map(minutes => <SelectItem key={minutes} value={String(minutes)}>
+                      {minutes === 0 ? t("external.idleNever") : minutes < 60 ? t("external.idleMinutes", { count: minutes })
+                        : t("external.idleHours", { count: minutes / 60 })}
+                    </SelectItem>)}</SelectContent>
+                  </Select>
+                </SettingsFieldRow>
+              </SettingsSection>}
               {!settings && !error && (
                 <p className="ea-hint">{t("common.loading")}</p>
               )}

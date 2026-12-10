@@ -87,6 +87,8 @@ import { ThreadComposer } from './ThreadComposer';
 import { InlineMessageEditor } from './InlineMessageEditor';
 import { useThreadNextStep } from './useThreadNextStep';
 import { useBoundHarnessOptions } from './useBoundHarnessOptions';
+import { useBoundHarnessConnection } from './useBoundHarnessConnection';
+import { ExternalConnectionStatus } from './ExternalConnectionStatus';
 import { externalAttachmentSupported } from './externalAttachments';
 import { setThreadComposerModel } from '@/lib/agent-runtime/threadComposerModel';
 import { acknowledgeDirectoryImports, prepareDirectoryImports } from '@/lib/agent-runtime/directoryImports';
@@ -274,6 +276,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const terminalRequest = React.useRef<{ scope: string; mode: 'resume' | 'copy'; key: string } | undefined>(undefined);
   const hasHarnessSession = harness?.hasSession === true;
   const reviewRun = snapshot?.harnessReview ? snapshot.activeRun?.id : undefined;
+  const harnessConnection = useBoundHarnessConnection(identity, host, hasHarnessSession, hasHarnessSession && !readOnly && !harness?.terminalOpen);
   const historyImported = openedWithImportedHistory(identity);
   React.useEffect(() => {
     if (!hasHarnessSession || readOnly || !reviewRun && historyImported) return;
@@ -284,7 +287,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     return () => controller.abort();
   }, [api, host, identity.threadId, identity.branchId, hasHarnessSession, historyImported, readOnly, reviewRun]);
   const harnessOptions = useBoundHarnessOptions(api, identity, host, hasHarnessSession && !readOnly && !harness?.terminalOpen && !reviewRun && !snapshot?.activeRun,
-    harness?.configurationId, (harness?.capabilities ?? undefined) as ExternalAgentCapabilities | undefined);
+    harness?.configurationId, harnessConnection.info?.capabilities ?? (harness?.capabilities ?? undefined) as ExternalAgentCapabilities | undefined);
   const harnessCapabilities = harnessOptions.capabilities;
   const harnessChoice = harness ? {
     ...draft.externalOptions?.[harness.configurationId],
@@ -775,6 +778,8 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         <div className="chat-message-column" ref={mountInlineEditor} />}
       {snapshot?.harnessReview && run && <ChatRunFailureCard title={t('external.harnessReviewTitle')} retryLabel={t('external.harnessReviewAction')}
         message={t('external.harnessReviewMessage')}
+        detail={harnessConnection.info?.state.status === 'disconnected' && harnessConnection.info.state.reason
+          ? t(`external.connection.reason.${harnessConnection.info.state.reason}`) : undefined}
         retry={readOnly || pending ? undefined : () => { void act(async () => {
           const receipt = await api.reconcileHarnessRun(run.id);
           if (!receipt.reconciled) throw new Error(t('external.harnessReviewPending'));
@@ -1007,11 +1012,25 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         backendCommands={harnessCapabilities?.commands}
         executor={harness && harnessChoice ? { kind: 'harness', options: { capabilities: harnessCapabilities, source: harnessOptions.source, loadError: harnessOptions.error, choice: harnessChoice, disabled: pending,
           ...(active ? { delivery: { mode: canSteerHarness && inputMode === 'boundary' ? 'steer' as const : 'next_turn' as const, canSteer: canSteerHarness } } : {}),
-          session: harnessOptions.session, onRetryModels: harnessOptions.retry,
-          onChange: ({ model, ...options }) => useThreadDraftStore.getState().patch(draftKey, current => ({
-            externalModels: { ...current.externalModels, [harness.configurationId]: model ?? '' },
-            externalOptions: { ...current.externalOptions, [harness.configurationId]: options },
-          })) } } : { kind: 'native' }}
+          onInteract: kind => {
+            if (kind === 'menu') {
+              if (harnessConnection.info?.state.status === 'connected') harnessOptions.read();
+            } else harnessConnection.wake();
+          },
+          onRetryModels: harnessOptions.retry,
+          onChange: ({ model, ...options }) => {
+            useThreadDraftStore.getState().patch(draftKey, current => ({
+              externalModels: { ...current.externalModels, [harness.configurationId]: model ?? '' },
+              externalOptions: { ...current.externalOptions, [harness.configurationId]: options },
+            }));
+            if (harnessConnection.info?.state.status === 'connected') harnessOptions.read();
+          } } } : { kind: 'native' }}
+        connectionStatus={hasHarnessSession && !messageEdit ? <ExternalConnectionStatus
+          info={harnessConnection.info ?? { state: { status: 'sleeping' }, name: harness?.configurationId ?? '', cwd: harness?.cwd ?? '' }}
+          busy={harnessConnection.busy} running={active && !reviewRun} unavailable={harnessConnection.unavailable}
+          reconnectDisabled={Boolean(harness?.terminalOpen)}
+          onReconnect={readOnly ? undefined : harnessConnection.reconnect}
+          onAuthenticate={readOnly ? undefined : harnessConnection.authenticate} /> : undefined}
         previewingSubmission={submissionPreview.editorText === text && Boolean(submissionPreview.message || previewEntryId)
           && (submissionPreview.status === 'preparing' || submissionPreview.status === 'dispatching')}
         permissionWorkspacePath={localWorkspacePath}

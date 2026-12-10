@@ -1351,7 +1351,6 @@ async function startHost(
   });
   resources.own("externalAgents.close", () => externalAgents.close());
   resources.own("externalAgentProcesses.dispose", disposeExternalAgentProcesses);
-  registerExternalAgentRoutes(app, externalAgents, uiAuthController.requireAuth, (req, res) => uiAuthController!.resolveAuthContext(req, res));
   const { tools: languageToolProcesses, servers: managedLanguageServers, supervisor: languageSupervisor } = createHostLanguage({
     kernel: kernelClient, hostId: extensionRuntime.services.hostId, dataDir: VARIN_DATA_DIR,
     documents: documentsAuthority, isTrusted: workspaceRootGuard, processes: kernelProcesses,
@@ -2903,6 +2902,18 @@ async function startHost(
     },
   });
   registerConversationOrganizationRoutes(app, conversationOrganization, uiAuthController.requireAuth, (req, res) => uiAuthController!.resolveAuthContext(req, res));
+  registerExternalAgentRoutes(app, externalAgents, uiAuthController.requireAuth, (req, res) => uiAuthController!.resolveAuthContext(req, res),
+    (threadId, branchId, principal, write, signal) => withRequestPrincipal(principal, async () => {
+      const identity = { runtime: 'agent' as const, threadId, branchId };
+      const thread = await threads.requireIdentity(identity, signal);
+      if (!thread.harness?.hasSession || (write && principal && thread.principal_id === null && !await hostPrincipals().isOwner(principal)))
+        throw Object.assign(new Error('External Agent session access denied'), { code: 'forbidden' });
+      return async () => {
+        const current = await agentRuntime.thread(threadId);
+        const active = current.branches.flatMap(branch => branch.active_run_id ? [branch.active_run_id] : []);
+        await Promise.all(active.map(runId => agentRuntime.cancelRun(runId)));
+      };
+    }));
   registerThreadRoutes(app, threads, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()), researchRuntime.user, computerExecution.user, webRuntimeOwner.current.user, userIntegrations, pluginEventSources, threadWriteAdmission);
   if (authenticateInboxReplay) {
     app.post(INBOX_RECONCILE_PATH, async (req, res) => {

@@ -11,7 +11,6 @@ import { MenuHighlight } from '@/components/ui/MenuHighlight';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import { ModelLogo } from '@/components/ui/ModelLogo';
 import { Switch } from '@/components/ui/switch';
-import { Button } from '@/components/ui/button';
 import { SwapText } from '@/components/motion/SwapText';
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { THINKING_LEVELS } from '@varin/protocol';
@@ -27,7 +26,6 @@ export interface ExternalComposerOptions {
   disabled?: boolean;
   retryDisabled?: boolean;
   retryDisabledReason?: string;
-  session?: { pending: boolean; error?: string; connect(): void };
   /** Only provided while an existing external turn is active. */
   delivery?: { mode: 'steer' | 'next_turn'; canSteer: boolean };
   onChange(choice: ExternalSessionChoice): void;
@@ -181,10 +179,10 @@ function ModelSection({ options, onComplete }: { options: ExternalComposerOption
     {error && <div role="alert" className="space-y-1 px-2 py-1 text-destructive">
       <p>{options.loadError ?? `${t('external.modelsError')}: ${error}`}</p>
       {options.onRetryModels && <button type="button" disabled={options.disabled || options.retryDisabled || Boolean(options.retryDisabledReason)}
-        className="rounded border px-2 py-1 text-foreground" onClick={options.onRetryModels}>{t(options.session || capabilities?.modelsRefresh ? 'external.retryModels' : 'external.reconnect')}</button>}
+        className="rounded border px-2 py-1 text-foreground" onClick={options.onRetryModels}>{t('external.retryModels')}</button>}
       {options.retryDisabledReason && <p className="text-muted-foreground">{options.retryDisabledReason}</p>}
     </div>}
-    {!capabilities && !error && !options.session && <p className="external-composer-section-label">{t('external.capabilitiesPending')}</p>}
+    {!capabilities && !error && <p className="external-composer-section-label">{t('external.capabilitiesPending')}</p>}
     <div className={cn(rows.length > 8 && 'external-composer-model-list')}>
       <ChoiceRows rows={visible} value={options.choice.model || capabilities?.current?.model} label={label} search={search}
         disabled={options.disabled} models onSelect={chooseModel} />
@@ -313,13 +311,6 @@ function ModelPanel({ options }: { options: ExternalComposerOptions }) {
         data-visible={dirty || undefined} onClick={() => options.onChange({})}>{t('external.composerRestore')}</button>
     </div>
     <ModelSection options={options} />
-    {options.session && <section className="external-composer-section flex flex-wrap items-center justify-between gap-1 px-2">
-      {options.session.error && <p role="alert" className="w-full typography-meta text-destructive">{options.session.error}</p>}
-      <Button type="button" size="sm" variant="outline" disabled={options.disabled || options.session.pending} onClick={options.session.connect}>
-        {options.session.pending && <Icon name="loader-4" className="size-3.5 motion-safe:animate-spin" />}
-        {t(options.session.pending ? 'external.connecting' : options.session.error ? 'external.reconnect' : 'external.connectOriginal')}
-      </Button>
-    </section>}
     <ThinkingSection options={options} />
     {[{ title: t('external.composerModelParameters'), rows: parameters }, { title: t('external.composerOther'), rows: other }].map(({ title, rows }) =>
       rows.length > 0 && <section key={title} className="external-composer-section" aria-label={title}>

@@ -151,6 +151,11 @@ impl Catalog {
                 // Clients configure defaults, never metadata. Retain only cache belonging to
                 // unchanged launch identities; defaults/name/enabled edits are independent.
                 value.as_object_mut().unwrap().remove("capabilityCache");
+                if value.get("idleMinutes").is_none() {
+                    if let Some(minutes) = old.get("idleMinutes") {
+                        value["idleMinutes"] = minutes.clone();
+                    }
+                }
                 let mut cache = capability_cache(&tx)?;
                 cache.as_object_mut().unwrap().retain(|id, entry| value["agents"].as_array().unwrap().iter()
                     .any(|agent| agent["id"] == *id && capability_configuration(agent) == entry["configuration"]));

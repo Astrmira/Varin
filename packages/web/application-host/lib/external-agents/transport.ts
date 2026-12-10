@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { createRequire } from 'node:module';
 import type { KernelManagedProcess } from '../kernel/process-service.js';
 
@@ -27,8 +28,16 @@ export class HarnessTransport {
   private exits = new Set<(error: Error) => void>();
   private requestHandler?: (message: RecordValue) => Promise<unknown>;
   private closing: Promise<void> | undefined;
+  private stderrTail = '';
+  private ended = false;
   get disconnected() {
     return Boolean(this.failed);
+  }
+  get outputEnded() { return this.ended; }
+  get recentErrors() {
+    return this.stderrTail.split(/\r?\n/u).map(line => line.replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, '').trim())
+      .filter(line => line && !/\bbearer\s|\b(?:api[_-]?key|authorization|access[_-]?token|secret|password)\s*[:=]|\bsk-[a-z0-9_-]+/iu.test(line))
+      .slice(-6).join('\n');
   }
   constructor(
     readonly child: KernelManagedProcess,
@@ -36,17 +45,20 @@ export class HarnessTransport {
     private readonly closeOwner?: () => Promise<void>,
   ) {
     child.stdout.on('data', (chunk: Buffer) => this.consume(chunk));
-    child.stderr.resume();
+    const errors = new StringDecoder('utf8');
+    child.stderr.on('data', (chunk: Buffer) => { this.stderrTail = (this.stderrTail + errors.write(chunk)).slice(-4096); });
+    child.stderr.once('end', () => { this.stderrTail = (this.stderrTail + errors.end()).slice(-4096); });
     child.on('error', (error) => this.fail(error));
-    child.stdout.once('end', () =>
+    child.stdout.once('end', () => {
+      this.ended = true;
       this.fail(
         new Error(
           this.bytes
             ? 'External Agent closed with an incomplete protocol message'
             : 'External Agent connection closed',
         ),
-      ),
-    );
+      );
+    });
     void child.completion.then(() => this.closeOwner ? this.closeOwner() : child.release()).catch((error) => this.fail(error));
   }
   onMessage(listener: (message: RecordValue) => void): () => void {

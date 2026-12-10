@@ -108,6 +108,7 @@ export class KernelManagedProcess extends EventEmitter implements ManagedPipedPr
   get signalCode(): NodeJS.Signals | null { return nativeSignal(this.current.signal); }
   get exitConfirmed(): boolean { return this.finishing && !this.current.writerActive; }
   get killed(): boolean { return this.stopRequested; }
+  get connectionLost(): boolean { return this.lost !== undefined; }
   get snapshot(): KernelProcessSnapshot { return { ...this.current }; }
   get replayCursor(): number { return this.replayEnd ?? 0; }
   get nativeTerminalText(): boolean {
