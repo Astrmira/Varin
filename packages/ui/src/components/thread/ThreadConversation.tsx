@@ -1025,8 +1025,8 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
             }));
             if (harnessConnection.info?.state.status === 'connected') harnessOptions.read();
           } } } : { kind: 'native' }}
-        connectionStatus={hasHarnessSession && !messageEdit ? <ExternalConnectionStatus
-          info={harnessConnection.info ?? { state: { status: 'sleeping' }, name: harness?.configurationId ?? '', cwd: harness?.cwd ?? '' }}
+        connectionStatus={hasHarnessSession && !messageEdit && (harnessConnection.info || harnessConnection.unavailable) ? <ExternalConnectionStatus
+          info={harnessConnection.info} name={harness?.configurationId} cwd={harness?.cwd}
           busy={harnessConnection.busy} running={active && !reviewRun} unavailable={harnessConnection.unavailable}
           reconnectDisabled={Boolean(harness?.terminalOpen)}
           onReconnect={readOnly ? undefined : harnessConnection.reconnect}
