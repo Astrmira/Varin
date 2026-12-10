@@ -82,13 +82,16 @@ function authError(error: unknown, auth: ExternalAuthentication): unknown {
     record(error).code === -32000 ||
     (error instanceof Error &&
       /authentication required|not authenticated/i.test(error.message))
-  )
-    return new ExternalAgentError(
+  ) {
+    const failure = new ExternalAgentError(
       'authentication_required',
       'Authenticate with this external Agent before opening the session.',
       401,
       { authentication: auth },
     );
+    failure.cause = error;
+    return failure;
+  }
   return error;
 }
 

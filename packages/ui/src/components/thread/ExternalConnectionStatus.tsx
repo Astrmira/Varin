@@ -27,8 +27,10 @@ export function ExternalConnectionStatus({ snapshot, info, name, cwd, busy, runn
     : t(`external.connection.${display}`);
   const cannotResume = status === 'connected' && (info?.canResume ?? snapshot?.capabilities?.resume) === false;
   const reason = state?.reason ?? (authentication ? 'authentication_required' : undefined);
-  const detail = unavailable ? t('external.connection.hostLost') : error ? (error instanceof Error ? error.message : String(error))
-    : reason ? t(`external.connection.reason.${reason}`) : state?.error;
+  const notice = reason ? t(`external.connection.reason.${reason}`) : undefined;
+  const agentError = status === 'failed' && state?.status === 'failed' && notice ? state.error : undefined;
+  const detail = unavailable ? t('external.connection.hostLost') : agentError ? notice
+    : error ? (error instanceof Error ? error.message : String(error)) : notice ?? state?.error;
   const settings = () => {
     const ui = useUIStore.getState();
     ui.setSettingsPage('external-agents');
@@ -54,6 +56,10 @@ export function ExternalConnectionStatus({ snapshot, info, name, cwd, busy, runn
       {status === 'connected' && program?.version && program.installedVersion && program.version !== program.installedVersion &&
         <p className="mt-2 typography-meta text-muted-foreground">{t('external.connection.oldProgram', { current: program.version, version: program.installedVersion })}</p>}
       {detail && <p role="alert" className="mt-2 whitespace-pre-wrap break-words typography-meta text-destructive">{detail}</p>}
+      {agentError && <div className="mt-2 rounded bg-muted p-2 typography-micro">
+        <p className="text-muted-foreground">{t('external.connection.agentError')}</p>
+        <pre className="mt-1 max-h-36 select-text overflow-auto whitespace-pre-wrap break-all">{agentError}</pre>
+      </div>}
       {state?.exitCode != null && <p className="mt-2 typography-meta text-muted-foreground">{t('external.connection.exitCode', { code: state.exitCode })}</p>}
       {state?.stderr && <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 typography-micro">{state.stderr}</pre>}
       {authentication && onAuthenticate && <ExternalAuthentication authentication={authentication} pending={Boolean(busy)} authenticate={onAuthenticate} />}

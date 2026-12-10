@@ -46,6 +46,7 @@ Opened Threads read model and mode options from their bound session or the execu
 cache. Without cached options, Codex reads its catalog directly from App Server. Connecting to the
 original session fetches its current settings and is a separate action from browsing the catalog.
 [Service](service.ts) owns idle reclamation and publishes connection changes to the authenticated Thread observer.
+When an Agent rejects a recovery request, the connection details show its error message alongside Varin's explanation.
 It checks the current idle policy of the execution device. Native work and option access refresh activity.
 A process or device loss pauses a dispatched Run with the same reason shown by the connection status.
 [Next-step suggestions](../model-text/next-step.ts) share the Thread endpoint and settings. Codex and Claude Code keep their connection through prediction delivery or failure. Suggestions belong to the completed Run and its branch head.

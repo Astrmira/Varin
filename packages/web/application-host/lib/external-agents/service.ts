@@ -398,19 +398,24 @@ export class ExternalAgentsService {
   }
   private connectionFailure(error: unknown): ExternalConnectionState {
     const cause = error instanceof AggregateError ? error.errors[0] : error;
+    const protocolDetail = cause instanceof Error && cause.cause instanceof HarnessProtocolError
+      ? { error: cause.cause.message } : {};
     if (cause instanceof AgentStartupExit)
-      return { status: 'failed', reason: 'agent_exit', exitCode: cause.exitCode, stderr: cause.stderr };
+      return { status: 'failed', reason: 'agent_exit', exitCode: cause.exitCode, stderr: cause.stderr, ...protocolDetail };
     if (cause instanceof ExternalAgentError || cause instanceof ManagedResponseError) {
       const authentication = cause instanceof ExternalAgentError ? cause.details?.authentication : undefined;
       if (cause.code === 'authentication_required')
-        return { status: 'failed', reason: 'authentication_required', ...(authentication ? { authentication } : {}) };
+        return { status: 'failed', reason: 'authentication_required', ...(authentication ? { authentication } : {}), ...protocolDetail };
       if (cause.code === 'program_missing') return { status: 'failed', reason: 'program_missing' };
       if (cause.code === 'agent_disabled' || cause.code === 'agent_missing' || cause.code === 'backend_changed')
         return { status: 'failed', reason: 'configuration_changed' };
-      if (cause.code === 'harness-resume-rejected' || cause.code === 'resume_unsupported') return { status: 'failed', reason: 'resume_rejected' };
+      if (cause.code === 'harness-resume-rejected') return { status: 'failed', reason: 'resume_rejected', error: cause.message };
+      if (cause.code === 'resume_unsupported') return { status: 'failed', reason: 'resume_rejected' };
     }
-    if (cause instanceof HarnessProtocolError && ['thread/resume', 'session/load', 'session/resume'].includes(cause.method))
-      return { status: 'failed', reason: 'resume_rejected' };
+    if (cause instanceof HarnessProtocolError) {
+      const resuming = ['thread/resume', 'session/load', 'session/resume'].includes(cause.method);
+      return { status: 'failed', reason: resuming ? 'resume_rejected' : 'connection_error', error: cause.message };
+    }
     return { status: 'failed', reason: 'connection_error' };
   }
   private async claimCapabilities(configuration: ExternalAgentConfiguration) {
