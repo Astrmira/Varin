@@ -39,6 +39,7 @@ pub struct NavigationRead {
     entry: String,
     reader: super::reads::CatalogReadSource,
     content: crate::content::ContentStore,
+    check_tool_pairing: bool,
     _publication: crate::content::ContentPublication,
 }
 pub struct NavigationPreparation {
@@ -48,6 +49,7 @@ pub struct NavigationPreparation {
     content: crate::content::ContentStore,
     checkpoint: Option<context::CheckpointRead>,
     previous: Option<NavigationReceipt>,
+    check_tool_pairing: bool,
     _publication: crate::content::ContentPublication,
 }
 pub struct PreparedNavigation {
@@ -86,6 +88,17 @@ pub struct HarnessEditReplacement {
     pub turns: std::collections::BTreeMap<String, String>,
 }
 
+pub enum HarnessEditStart {
+    Ready(Value),
+    Check(HarnessEditRead),
+}
+
+pub struct HarnessEditRead {
+    input: MessageEdit,
+    session: super::harness_threads::HarnessSession,
+    reader: super::reads::CatalogReadSource,
+}
+
 fn edit_key(branch: &str) -> String {
     format!("harness-message-edit:{branch}")
 }
@@ -122,6 +135,26 @@ fn lineage_turn(db: &Connection, head: Option<&str>) -> Result<Option<String>> {
         .map(|id| id.ok_or_else(|| RuntimeError::Conflict("Confirm the original Agent turn before editing this message".into())))
         .transpose()
 }
+
+fn harness_edit_entry(db: &Connection, input: &MessageEdit) -> Result<(Option<String>, String)> {
+    let selected: Option<(Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT h.parent,s.native_id FROM history h
+             LEFT JOIN harness_run_sessions s ON s.run_id=h.run_id
+             WHERE h.id=?1 AND h.thread_id=?2 AND json_extract(h.body,'$.source')='user'",
+            params![input.entry_id, input.thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (target, before) = selected.ok_or_else(|| {
+        RuntimeError::Conflict("The conversation changed. Open the message again to edit it".into())
+    })?;
+    let before = before.ok_or_else(|| {
+        RuntimeError::Conflict("This message has no confirmed Agent turn".into())
+    })?;
+    Ok((target, before))
+}
+
 fn command_key(branch: &str, key: &str) -> String {
     format!("navigation:{}:{branch}:{key}", branch.len())
 }
@@ -277,24 +310,27 @@ fn validate_cut(
     pairing.finish().map_err(invalid)
 }
 impl Catalog {
-    pub fn begin_harness_edit(&mut self, edit: MessageEdit) -> Result<Value> {
+    fn resume_harness_edit(&mut self, edit: &MessageEdit) -> Result<Option<Value>> {
         if let Some(receipt) = self.navigation_receipt(&edit.thread_id, &edit.branch_id, &edit.key)? {
-            return Ok(json!({ "receipt": receipt }));
+            return Ok(Some(json!({ "receipt": receipt })));
         }
         if let Some(mut pending) = pending_edit(&self.db, &edit.branch_id)? {
             if pending.entry_id == edit.entry_id && pending.navigation.expected_head_id == edit.expected_head_id {
                 if pending.navigation.key != edit.key {
-                    pending.navigation.key = edit.key;
+                    pending.navigation.key.clone_from(&edit.key);
                     self.db.execute("UPDATE commands SET receipt=?2 WHERE id=?1",
                         params![edit_key(&edit.branch_id), encode(&pending)?])?;
                 }
-                return Ok(json!({ "edit": pending, "resuming": true }));
+                return Ok(Some(json!({ "edit": pending, "resuming": true })));
             }
             return Err(RuntimeError::Conflict("Finish editing the previous message before editing another".into()));
         }
+        Ok(None)
+    }
+
+    fn editable_harness_session(&self, edit: &MessageEdit) -> Result<super::harness_threads::HarnessSession> {
         threads::require_available(&self.db, &edit.thread_id)?;
-        let selection = self.capture_navigation(&edit.thread_id, &edit.branch_id, &edit.entry_id)?.load()?;
-        if selection.editor_entry.is_none() || selection.expected_head_id != edit.expected_head_id {
+        if idle(&self.db, &edit.thread_id, &edit.branch_id)? != edit.expected_head_id {
             return Err(RuntimeError::Conflict("The conversation changed. Open the message again to edit it".into()));
         }
         let binding = self.harness_binding(&edit.thread_id)?.ok_or_else(|| RuntimeError::NotFound(edit.thread_id.clone()))?;
@@ -304,19 +340,29 @@ impl Catalog {
         if binding.terminal_session_id.is_some() || queued {
             return Err(RuntimeError::Conflict("Close the Agent terminal and settle queued messages before editing history".into()));
         }
-        let before_turn_id = lineage_turn(&self.db, Some(&edit.entry_id))?
-            .ok_or_else(|| RuntimeError::Conflict("This message has no confirmed Agent turn".into()))?;
-        let kept_turn_id = lineage_turn(&self.db, selection.target_head_id.as_deref())?;
-        if kept_turn_id.as_deref() == Some(&before_turn_id) {
-            return Err(RuntimeError::Conflict("Edit the first message of this Agent turn".into()));
+        binding.session.ok_or_else(|| RuntimeError::Conflict("The original Agent session is unavailable".into()))
+    }
+
+    pub fn prepare_harness_edit(&mut self, input: MessageEdit) -> Result<HarnessEditStart> {
+        if let Some(ready) = self.resume_harness_edit(&input)? {
+            return Ok(HarnessEditStart::Ready(ready));
         }
-        let latest_turn_id = lineage_turn(&self.db, edit.expected_head_id.as_deref())?
-            .ok_or_else(|| RuntimeError::Conflict("This conversation has no confirmed Agent turn".into()))?;
-        let session = binding.session.ok_or_else(|| RuntimeError::Conflict("The original Agent session is unavailable".into()))?;
-        let edit = HarnessEdit { entry_id: edit.entry_id, navigation: NavigationCommand {
-            key: edit.key, thread_id: edit.thread_id, branch_id: edit.branch_id,
-            expected_head_id: edit.expected_head_id, target_head_id: selection.target_head_id, undo_of: None,
-        }, session, before_turn_id, kept_turn_id, latest_turn_id };
+        let session = self.editable_harness_session(&input)?;
+        Ok(HarnessEditStart::Check(HarnessEditRead { input, session, reader: self.read_source() }))
+    }
+
+    pub fn begin_harness_edit(&mut self, input: MessageEdit, edit: HarnessEdit) -> Result<Value> {
+        if let Some(ready) = self.resume_harness_edit(&input)? {
+            return Ok(ready);
+        }
+        if self.editable_harness_session(&input)? != edit.session {
+            return Err(RuntimeError::Conflict("The original Agent session changed while editing".into()));
+        }
+        // A native history backfill can attach older entries without changing the head.
+        let (target, before) = harness_edit_entry(&self.db, &input)?;
+        if target != edit.navigation.target_head_id || before != edit.before_turn_id {
+            return Err(RuntimeError::Conflict("The selected history boundary changed while editing".into()));
+        }
         self.db.execute("INSERT INTO commands(id,intent,receipt) VALUES(?1,?2,?3)",
             params![edit_key(&edit.navigation.branch_id), encode(&Value::Null)?, encode(&edit)?])?;
         Ok(json!({ "edit": edit }))
@@ -347,6 +393,7 @@ impl Catalog {
             entry: entry.into(),
             reader: self.read_source(),
             content: self.content.clone(),
+            check_tool_pairing: self.harness_binding(thread)?.is_none(),
             _publication: self.content.begin_publication(),
         })
     }
@@ -382,6 +429,14 @@ impl Catalog {
         }))
     }
     pub fn prepare_navigation(&self, command: NavigationCommand) -> Result<NavigationPreparation> {
+        self.prepare_navigation_inner(command, true)
+    }
+
+    pub fn prepare_harness_edit_navigation(&self, edit: &HarnessEdit) -> Result<NavigationPreparation> {
+        self.prepare_navigation_inner(edit.navigation.clone(), false)
+    }
+
+    fn prepare_navigation_inner(&self, command: NavigationCommand, check_tool_pairing: bool) -> Result<NavigationPreparation> {
         if command.key.is_empty() {
             return Err(RuntimeError::Invalid("navigation key is required".into()));
         }
@@ -409,6 +464,7 @@ impl Catalog {
             epoch: self.epoch,
             reader: self.read_source(),
             content: self.content.clone(),
+            check_tool_pairing,
             _publication: self.content.begin_publication(),
         })
     }
@@ -522,6 +578,53 @@ impl Catalog {
         Ok(result)
     }
 }
+impl HarnessEditRead {
+    pub fn load(self) -> Result<(MessageEdit, HarnessEdit)> {
+        let Self { input, session, reader } = self;
+        let edit = reader.snapshot(|db| {
+            let (target, before_turn_id) = harness_edit_entry(db, &input)?;
+            // The reader walks only history links. A confirmed harness turn
+            // supplies the cut without opening native model tool payloads.
+            let visible: bool = db.query_row(
+                "WITH RECURSIVE ancestry(id,parent) AS (
+                     SELECT id,parent FROM history WHERE id=?1 AND thread_id=?3
+                     UNION ALL
+                     SELECT h.id,h.parent FROM ancestry a JOIN history h ON h.id=a.parent
+                     WHERE a.id<>?2 AND h.thread_id=?3
+                 ) SELECT EXISTS(SELECT 1 FROM ancestry WHERE id=?2)",
+                params![input.expected_head_id, input.entry_id, input.thread_id],
+                |row| row.get(0),
+            )?;
+            if !visible {
+                return Err(RuntimeError::Conflict(
+                    "The selected message is no longer on this conversation branch".into(),
+                ));
+            }
+            let kept_turn_id = lineage_turn(db, target.as_deref())?;
+            if kept_turn_id.as_deref() == Some(&before_turn_id) {
+                return Err(RuntimeError::Conflict("Edit the first message of this Agent turn".into()));
+            }
+            let latest_turn_id = lineage_turn(db, input.expected_head_id.as_deref())?
+                .ok_or_else(|| RuntimeError::Conflict("This conversation has no confirmed Agent turn".into()))?;
+            Ok(HarnessEdit {
+                entry_id: input.entry_id.clone(),
+                navigation: NavigationCommand {
+                    key: input.key.clone(),
+                    thread_id: input.thread_id.clone(),
+                    branch_id: input.branch_id.clone(),
+                    expected_head_id: input.expected_head_id.clone(),
+                    target_head_id: target,
+                    undo_of: None,
+                },
+                session,
+                before_turn_id,
+                kept_turn_id,
+                latest_turn_id,
+            })
+        })?;
+        Ok((input, edit))
+    }
+}
 impl NavigationRead {
     pub fn load(self) -> Result<NavigationSelection> {
         let db = self.reader.checkout()?;
@@ -541,7 +644,9 @@ impl NavigationRead {
         if before {
             removed.push(selected.id.clone());
         }
-        validate_cut(&db, &self.content, &self.thread, target.as_deref())?;
+        if self.check_tool_pairing {
+            validate_cut(&db, &self.content, &self.thread, target.as_deref())?;
+        }
         let editor_entry = before
             .then(|| history_views::HistoryReference::try_from(selected))
             .transpose()?;
@@ -563,6 +668,7 @@ impl NavigationPreparation {
             content,
             checkpoint,
             previous,
+            check_tool_pairing,
             _publication,
         } = self;
         if previous.is_some() {
@@ -587,15 +693,19 @@ impl NavigationPreparation {
                 ));
             }
             Vec::new()
-        } else {
+        } else if check_tool_pairing || checkpoint.is_some() {
             removed_entries(
                 &db,
                 &command.thread_id,
                 command.expected_head_id.clone(),
                 command.target_head_id.as_deref(),
             )?
+        } else {
+            Vec::new()
         };
-        validate_cut(&db, &content, &command.thread_id, command.target_head_id.as_deref())?;
+        if check_tool_pairing {
+            validate_cut(&db, &content, &command.thread_id, command.target_head_id.as_deref())?;
+        }
         let checkpoint = checkpoint
             .map(|read| -> Result<_> {
                 let mut value = read.load()?;

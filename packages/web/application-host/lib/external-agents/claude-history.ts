@@ -1,6 +1,6 @@
 import { ExternalAgentError, type ExternalItem, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { ClaudeContent } from './claude-content.js';
-import { selectNativeHistory, nativeListOffset, nativeUserItem, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
+import { nativeEditHistory, selectNativeHistory, nativeListOffset, nativeUserItem, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { record, type HarnessTransport, type RecordValue } from './transport.js';
 
 type Sdk = typeof import('@anthropic-ai/claude-agent-sdk');
@@ -58,7 +58,10 @@ export async function claudeHistoryRequest(sdk: Sdk, method: string, params: Rec
       current.forkCheckpoint = message.uuid;
   }
   if (current) current.items = [...items.values()];
-  return selectNativeHistory(turns.filter(turn => turn.items.length), {
+  const visible = turns.filter(turn => turn.items.length);
+  if (params.editBoundary === true || typeof params.editBoundary === 'string')
+    return nativeEditHistory(visible, params.editBoundary);
+  return selectNativeHistory(visible, {
     ...(params.complete === true ? { complete: true as const } : {}),
     ...(typeof params.through === 'string' ? { through: params.through } : {}),
     ...(typeof params.cursor === 'string' ? { cursor: params.cursor } : {}),
@@ -84,8 +87,8 @@ export async function queryClaudeSessions(peer: HarnessTransport, namespace: str
       throw new Error('Claude did not confirm the copied native session');
     return { action: 'fork', namespace, session: { ...session, nativeId: result.nativeId } };
   }
-  const { cursor, complete, through } = query;
-  const history = await peer.request('history/read', { nativeId: query.nativeId, cwd: session.cwd, cursor, complete, through }, { signal }) as unknown as {
+  const { cursor, complete, through, editBoundary } = query;
+  const history = await peer.request('history/read', { nativeId: query.nativeId, cwd: session.cwd, cursor, complete, through, editBoundary }, { signal }) as unknown as {
     turns: ExternalNativeHistoryTurn[]; nextCursor?: string;
   };
   return { action: 'read', namespace, session, ...history };

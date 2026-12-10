@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ExternalAgentError, type ExternalItem, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { acpContent, acpPlan, acpToolItem, appendAcpContent } from './acp-content.js';
-import { nativePages, selectNativeHistory, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
+import { nativeEditHistory, nativePages, selectNativeHistory, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { clientInfo, HarnessProtocolError, record, text, type HarnessTransport } from './transport.js';
 
 /** ACP load replays a transcript. The replay has no portable turn IDs, so its
@@ -64,7 +64,7 @@ export async function createAcpSessionReader(peer: HarnessTransport, namespace: 
     const forkAtTurn = canFork && history.forkPoints.size > 0;
     if (!forkAtTurn) for (const turn of history.turns) delete turn.forkCheckpoint;
     return { action: 'read', namespace, session: forkAtTurn ? { ...session, forkAtTurn } : session,
-      ...selectNativeHistory(history.turns, query) };
+      ...(query.editBoundary === undefined ? selectNativeHistory(history.turns, query) : nativeEditHistory(history.turns, query.editBoundary)) };
   };
 }
 

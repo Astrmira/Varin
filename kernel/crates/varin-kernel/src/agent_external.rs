@@ -169,12 +169,23 @@ fn execute_harness_thread(
         Command::HarnessThreadBinding { thread_id } => Ok(serde_json::to_value(
             lock()?.harness_binding(&thread_id).map_err(domain)?,
         )?),
-        Command::HarnessThreadEditBegin { input } => lock()?.begin_harness_edit(input).map_err(domain),
+        Command::HarnessThreadEditBegin { input } => {
+            use varin_runtime::catalog::navigation::HarnessEditStart;
+            let preparation = lock()?.prepare_harness_edit(input).map_err(domain)?;
+            match preparation {
+                HarnessEditStart::Ready(reply) => Ok(reply),
+                HarnessEditStart::Check(read) => {
+                    let (input, edit) = read.load().map_err(domain)?;
+                    check()?;
+                    lock()?.begin_harness_edit(input, edit).map_err(domain)
+                }
+            }
+        }
         Command::HarnessThreadEditFinish { thread_id, branch_id, key, replacement } => {
             let (edit, preparation) = {
                 let catalog = lock()?;
                 let edit = catalog.harness_edit(&thread_id, &branch_id, &key).map_err(domain)?;
-                let preparation = catalog.prepare_navigation(edit.navigation.clone()).map_err(domain)?;
+                let preparation = catalog.prepare_harness_edit_navigation(&edit).map_err(domain)?;
                 (edit, preparation)
             };
             let prepared = preparation.load().map_err(domain)?;

@@ -146,7 +146,9 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
     && (query.cwd === undefined || typeof query.cwd === 'string')
     && (query.complete === undefined || query.complete === true)
     && (query.cursor === undefined || !query.complete && typeof query.cursor === 'string')
-    && (query.through === undefined || query.complete === true && typeof query.through === 'string');
+    && (query.through === undefined || query.complete === true && typeof query.through === 'string')
+    && (query.editBoundary === undefined || query.complete === true &&
+      (query.editBoundary === true || typeof query.editBoundary === 'string'));
   const externalLaunch = async (...args: Parameters<NonNullable<ManagedSourceServiceOptions['externalLaunch']>>) => {
     const launch = await options.externalLaunch!(...args);
     const namespace = (await nativeSessionStore(launch.binding.configuration, launch.env, options.hostId))?.namespace;

@@ -756,11 +756,12 @@ export class ExternalAgentsService {
       throw new ExternalAgentError('native_history_incomplete', 'Update the execution device to read the complete session history', 409);
     return result;
   }
-  private readBoundHistory(binding: HarnessThreadBinding, session: NonNullable<HarnessThreadBinding['session']>, through?: string, signal?: AbortSignal) {
+  private readBoundHistory(binding: HarnessThreadBinding, session: NonNullable<HarnessThreadBinding['session']>,
+    options: Pick<NativeHistoryRead, 'through' | 'editBoundary'>, signal?: AbortSignal) {
     const resourceOwner = binding.source?.resource_owner;
     return this.readNativeHistory({ configurationId: binding.configurationId, ...(resourceOwner ? { resourceOwner } : {}) },
       { action: 'read', namespace: session.namespace, nativeId: session.sessionId, cwd: binding.cwd, complete: true,
-        ...(through ? { through } : {}) }, signal);
+        ...options }, signal);
   }
   async nativeHistory(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeHistoryPage> {
     const { projectId: _project, ...selected } = this.resolveNativeReference(input.reference, input.configurationId, principal);
@@ -1718,7 +1719,7 @@ export class ExternalAgentsService {
     ]);
     if (!binding?.session || !target || binding.session.namespace !== target.session.namespace ||
         binding.session.sessionId !== target.session.sessionId) return false;
-    const history = await this.readBoundHistory(binding, binding.session, target.nativeId, signal);
+    const history = await this.readBoundHistory(binding, binding.session, { through: target.nativeId }, signal);
     const matched = history.turns.find(turn => turn.nativeId === target.nativeId);
     if (!matched || matched.status === 'running' || matched.status === 'recorded') return false;
     return this.command<boolean>({
@@ -1841,7 +1842,7 @@ export class ExternalAgentsService {
 
   private async copyThreadHistory(binding: HarnessThreadBinding, edit: HarnessMessageEdit, principal: string | null) {
     const { session, beforeTurnId, latestTurnId, keptTurnId } = edit;
-    const history = await this.readBoundHistory(binding, session);
+    const history = await this.readBoundHistory(binding, session, { editBoundary: keptTurnId ?? beforeTurnId });
     const before = history.turns.findIndex(turn => turn.nativeId === beforeTurnId);
     if (history.session.state === 'active' || history.turns.at(-1)?.status === 'running')
       throw new ExternalAgentError('native_session_busy', 'Wait for the original Agent to finish before editing', 409);
@@ -1851,7 +1852,8 @@ export class ExternalAgentsService {
     if (binding.harness === 'acp' && !history.session.forkAtTurn)
       throw new ExternalAgentError('native_edit_unsupported', 'This ACP Agent does not offer a checkpoint for editing', 409);
     if (!keptTurnId) return { session: null, turns: {} };
-    const checkpoint = history.turns[before - 1]?.forkCheckpoint;
+    const boundary = history.turns[before - 1]!;
+    const checkpoint = boundary.forkCheckpoint;
     if (!checkpoint) throw new ExternalAgentError('native_checkpoint_unavailable', 'The Agent cannot resume at this message', 409);
     const owner = binding.source?.resource_owner;
     const copy = await this.forkNativeSnapshot({
@@ -1860,14 +1862,14 @@ export class ExternalAgentsService {
       reference: this.nativeReference(session.namespace, binding.configurationId, principal, session.sessionId, binding.cwd),
     }, principal);
     const replacement = { namespace: copy.namespace, sessionId: copy.nativeId };
-    const kept = await this.readBoundHistory(binding, replacement);
-    const prefix = history.turns.slice(0, before);
-    const conversation = (turn: typeof prefix[number]) => JSON.stringify(turn.items
+    const kept = await this.readBoundHistory(binding, replacement, { editBoundary: true });
+    const last = kept.turns.at(-1);
+    const conversation = (turn: typeof boundary) => JSON.stringify(turn.items
       .filter(item => item.kind === 'user' || item.kind === 'assistant')
       .map(item => [item.kind, item.text, item.images]));
-    if (kept.turns.length !== prefix.length || prefix.some((turn, index) => conversation(turn) !== conversation(kept.turns[index]!)))
+    if (kept.turns.length !== before || !last || conversation(boundary) !== conversation(last))
       throw new ExternalAgentError('native_checkpoint_unavailable', 'The copied Agent session did not confirm the selected history boundary', 409);
-    return { session: replacement, turns: Object.fromEntries(prefix.flatMap((turn, index) => {
+    return { session: replacement, turns: Object.fromEntries(history.turns.slice(0, before).flatMap((turn, index) => {
       const next = kept.turns[index]!.nativeId;
       return next === turn.nativeId ? [] : [[turn.nativeId, next]];
     })) };

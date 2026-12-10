@@ -17,7 +17,7 @@ export interface NativeTerminalSession {
 export type NativeSessionQuery =
   | { action: 'list'; cwd?: string; search?: string; cursor?: string; scan?: true }
   | { action: 'describe'; nativeId: string; namespace: string; includeOptions?: true }
-  | { action: 'read'; nativeId: string; namespace: string; cursor?: string; cwd?: string; complete?: true; through?: string; stream?: true }
+  | { action: 'read'; nativeId: string; namespace: string; cursor?: string; cwd?: string; complete?: true; through?: string; stream?: true; editBoundary?: string | true }
   | { action: 'fork'; nativeId: string; namespace: string; checkpoint?: string; cwd?: string };
 export type NativeSessionResult = { namespace: string } & (
   | { action: 'list'; sessions: NativeSessionMetadata[]; nextCursor?: string | undefined }
@@ -109,6 +109,12 @@ export function selectNativeHistory<T extends { nativeId: string }>(turns: T[], 
   if (!query.complete) return nativeHistoryPage(turns, query.cursor);
   const anchor = query.through === undefined ? -1 : turns.findIndex(turn => turn.nativeId === query.through);
   return { turns: anchor > 0 ? turns.slice(anchor) : turns };
+}
+
+/** Copy verification needs ordered turn IDs and the contents of one boundary. */
+export function nativeEditHistory(turns: ExternalNativeHistoryTurn[], boundary: string | true) {
+  const selected = boundary === true ? turns.at(-1) : turns.find(turn => turn.nativeId === boundary);
+  return { turns: turns.map(turn => turn === selected ? turn : { ...turn, items: [] }) };
 }
 
 export function nativeListOffset(cursor?: string) {

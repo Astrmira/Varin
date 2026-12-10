@@ -49,4 +49,5 @@ original session fetches its current settings and is a separate action from brow
 When an Agent rejects a recovery request, the connection details show its error message alongside Varin's explanation.
 It checks the current idle policy of the execution device. Native work and option access refresh activity.
 A process or device loss pauses a dispatched Run with the same reason shown by the connection status.
+Message edits use the first user entry of a confirmed native turn. Codex in-place edits check the most recent turn before and after reverting. Native copies are checked against the retained turn count and the final retained turn before the Thread switches sessions.
 [Next-step suggestions](../model-text/next-step.ts) share the Thread endpoint and settings. Codex and Claude Code keep their connection through prediction delivery or failure. Suggestions belong to the completed Run and its branch head.

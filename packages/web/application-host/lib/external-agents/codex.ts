@@ -14,11 +14,10 @@ import { formInteraction } from './interaction-form.js';
 import { fileInputText } from './attachments.js';
 import { dedicatedOptions } from './dedicated-options.js';
 import { HarnessProtocolError, HarnessTransport, record, text, type RecordValue } from './transport.js';
-import { codexChildActivity, codexObservedItem, initializeCodex } from './codex-history.js';
+import { codexChildActivity, codexObservedItem, initializeCodex, readCodexTurnPage } from './codex-history.js';
 import { codexModels, readCodexModels, readCodexModeOptions } from './codex-options.js';
 import { observedPlan } from './plan-content.js';
 import { requestCodexPrediction } from './codex-prediction.js';
-import { nativePages } from './native-sessions.js';
 
 function approvalOption(decision: unknown, index: number) {
   const native = record(decision);
@@ -508,26 +507,16 @@ export async function connectCodex(
       const { thread } = await peer.request('thread/read', { threadId: sessionId, includeTurns: false });
       if (record(record(thread).status).type === 'active' || sink || tasks.size)
         throw new ExternalAgentError('native_session_busy', 'Wait for Codex to finish before editing a message', 409);
-      const readTurns = async (cursor?: string, limit?: number) => {
-        const { data, nextCursor } = await peer.request('thread/turns/list', { threadId: sessionId, cursor, limit,
-          sortDirection: 'desc', itemsView: 'notLoaded' });
-        if (!Array.isArray(data)) throw new Error('Codex did not return its current history');
-        return { ids: data.map(turn => text(record(turn).id)), nextCursor: text(nextCursor) || undefined };
+      const newest = async () => {
+        const { data: [turn] } = await readCodexTurnPage(peer, sessionId, 'notLoaded', 1);
+        return turn ? text(turn.id) : null;
       };
-      const newest = async () => (await readTurns(undefined, 1)).ids[0] ?? null;
       const latest = await newest();
       if (latest === cut.keptTurnId) { committing(); return; }
       if (latest !== cut.latestTurnId)
         throw new ExternalAgentError('native_history_changed', 'The original Codex conversation changed. Refresh it before editing.', 409);
-      let found = false, retained: string | null = null;
-      history: for await (const page of nativePages(undefined, readTurns)) {
-        for (const id of page.ids) {
-          if (found) { retained = id; break history; }
-          found = id === cut.beforeTurnId;
-        }
-      }
-      if (!found || retained !== cut.keptTurnId)
-        throw new ExternalAgentError('native_history_changed', 'The original Codex history no longer matches this message. Refresh it before editing.', 409);
+      // Codex appends turns or discards a suffix. Matching the latest turn
+      // confirms the prefix while the native revert applies the confirmed cut.
       committing();
       try {
         const result = await peer.request('thread/revert', { threadId: sessionId, beforeTurnId: cut.beforeTurnId });

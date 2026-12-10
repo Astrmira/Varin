@@ -355,7 +355,10 @@ export async function connectPi(
       if (fork.cancelled) throw new ExternalAgentError('native_fork_cancelled', 'Pi cancelled the history edit', 409);
       const forkState = await peer.request('get_state');
       const replacement = text(forkState.sessionFile);
-      if (!replacement || replacement === sessionId || (await promptHistory()).prompts.at(-1) !== retained)
+      if (!replacement || replacement === sessionId)
+        throw new Error('Pi did not confirm the copied session');
+      const copied = (await promptHistory()).prompts;
+      if (copied.length !== selected || copied.at(-1) !== retained)
         throw new Error('Pi did not confirm the copied session');
       return replacement;
     },
