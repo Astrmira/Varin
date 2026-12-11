@@ -3,6 +3,22 @@
 All notable changes to Varin are recorded here. The project is pre-1.0; the
 private runtime protocol and product surfaces still move together.
 
+## 0.9.65 - 2026-12-12
+
+### English
+
+- The reply footer shows the recorded model alongside token usage in Varin and external Agent conversations.
+- On phones and in narrow windows, tap the stats icon next to `tok/s` to see the model and token usage. Generation speed stays visible in the footer.
+
+[Changes since 0.9.64](https://github.com/Astrmira/Varin/compare/v0.9.64...v0.9.65)
+
+### 中文
+
+- Varin 原生会话和外部 Agent 会话的回复底栏会在 Token 用量旁显示生成该回复时记录的模型。
+- 在手机或窄窗口中，点 `tok/s` 旁的统计图标即可查看模型和 Token 用量。生成速度仍直接显示在底栏。
+
+[查看 0.9.64 以来的改动](https://github.com/Astrmira/Varin/compare/v0.9.64...v0.9.65)
+
 ## 0.9.64 - 2026-12-10
 
 ### English
