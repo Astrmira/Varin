@@ -69,7 +69,7 @@
     "@mozilla/readability": "0.6.0",
     "@napi-rs/canvas": "1.2.1",
     "@octokit/rest": "^22.0.1",
-    "@simplewebauthn/server": "14.1.0",
+    "@simplewebauthn/server": "14.2.0",
     "@smithy/signature-v4": "^5.7.6",
     "@varin/application-client": "workspace:*",
     "@varin/extension-builtins": "workspace:*",
