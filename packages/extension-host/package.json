@@ -30,7 +30,7 @@
     "@varin/extension-contract": "workspace:*",
     "esbuild": "^0.28.2",
     "jsonc-parser": "^3.3.1",
-    "tar": "^8.1.0",
+    "tar": "^8.1.7",
     "semver": "^7.8.6"
   },
   "engines": {
