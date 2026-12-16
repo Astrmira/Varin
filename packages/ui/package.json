@@ -90,7 +90,7 @@
     "@types/node": "^24.3.1",
     "@types/novnc__novnc": "1.7.0",
     "@types/qrcode": "^1.5.5",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "autoprefixer": "^10.7.1",
