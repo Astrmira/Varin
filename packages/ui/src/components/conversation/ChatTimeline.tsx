@@ -26,6 +26,7 @@ import {
   getChatTimelineEndOffset,
   isChatTimelineAtEnd,
   isChatTimelineEntryCurrent,
+  isChatTimelineTailVisible,
   CHAT_TIMELINE_ANCHOR_OFFSET_PX,
   CHAT_TIMELINE_EDGE_EPSILON_PX,
   CHAT_TIMELINE_SCROLL_INTENT_EVENT,
@@ -123,6 +124,13 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
   }, [stickyUserRow]);
   const turnNavigatorRef = React.useRef<ChatTurnNavigatorHandle>(null);
   const endSpaceRef = React.useRef<HTMLDivElement>(null);
+  const [tailVisible, setTailVisible] = React.useState(true);
+  const syncTailVisibility = React.useCallback(() => {
+    const node = timelineScroller(listRef.current);
+    if (!node) return;
+    const visible = isChatTimelineTailVisible(node);
+    setTailVisible(previous => previous === visible ? previous : visible);
+  }, []);
   const {
     projection, projectionRef, projectionSessionRef, blocks, blocksRef, userRows,
     sortedMessages, dialogueMessages, showThinking, isActivityExpanded, setActivityExpanded, renderItem, extraData,
@@ -678,11 +686,12 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
         if (token > 0) completeTimelineReturn(props.sessionId, token);
       }
     }
+    syncTailVisibility();
     if (modeRef.current === 'free-scrolling' && !readingCorrection.current && !pinnedDisclosure.current && !returnTravel.current?.active) readingAnchor.current?.capture();
     scheduleViewportCapture();
     scheduleHistoryPrefetch();
     if (userRows.length) syncStickyPrompt(firstVisibleIndexRef.current);
-  }, [completeTimelineReturn, endSpaceHeight, props.leafId, props.sessionId, recordHistoryScroll, requestTimelineReturn, scheduleViewportCapture, scheduleHistoryPrefetch, syncStickyPrompt, userRows.length]);
+  }, [completeTimelineReturn, endSpaceHeight, props.leafId, props.sessionId, recordHistoryScroll, requestTimelineReturn, scheduleViewportCapture, scheduleHistoryPrefetch, syncStickyPrompt, syncTailVisibility, userRows.length]);
 
   const handleReturnToLatest = React.useCallback(() => {
     navigationAbort.current?.abort(); navigationRequestRef.current = null;
@@ -1090,22 +1099,24 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
         }}
         onItemSizeChanged={({ itemKey }) => {
           stabilizeReading();
+          syncTailVisibility();
           // The reply is rendered as rows after the anchored turn, so any row
           // growing can carry the turn past the comfortable line.
           if (modeRef.current === 'anchoring-new-turn' || itemKey === timelineView.newTurn?.turnId) correctAnchoredTurn();
           if (modeRef.current === 'following-end' || (scrollMotionRef.current && scrollMotionRef.current.kind !== 'follow')) scheduleFollowEnd();
         }}
-        onLayout={() => { stabilizeReading(); scheduleFollowEnd(); scheduleHistoryPrefetch(); }}
+        onLayout={() => { stabilizeReading(); syncTailVisibility(); scheduleFollowEnd(); scheduleHistoryPrefetch(); }}
         onMetricsChange={() => {
           const height = listRef.current?.getState().scrollLength;
           if (height) setViewportHeight(previous => previous === height ? previous : height);
-          stabilizeReading(); scheduleFollowEnd(); scheduleHistoryPrefetch();
+          stabilizeReading(); syncTailVisibility(); scheduleFollowEnd(); scheduleHistoryPrefetch();
         }}
         onLoad={() => {
           listLoadedRef.current = true;
           setScrollViewport(timelineScroller(listRef.current));
           onScrollContainerChange?.(listRef.current?.getScrollableNode() ?? null);
           applyEntryIntent();
+          syncTailVisibility();
           if (userRows.length) syncStickyPrompt(listRef.current?.getState().start ?? firstVisibleIndexRef.current);
           updateNavigationPosition();
           scheduleHistoryPrefetch();
@@ -1128,7 +1139,7 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
       </div>}
       {props.inlineViews}
       <AnimatePresence initial={false}>
-        {timelineView.scrollMode === 'free-scrolling' ? (
+        {timelineView.scrollMode === 'free-scrolling' && !tailVisible ? (
           <motion.button
             key="return-to-latest"
             type="button"
