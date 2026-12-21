@@ -176,6 +176,9 @@ pub(crate) struct RecoveryPreparation {
     cursor: u64,
     kind: RecoveryKind,
     cancellation_requires_recovery: bool,
+    /// Cancellation recovery closes a frozen exchange and never dispatches tools, so its
+    /// historical binding must not be compared with a launch directory rebound since then.
+    verify_launch_tools: bool,
     goal: Option<goals::FrozenGoal>,
     launch: Option<super::launch_content::LaunchMetadata>,
 }
@@ -236,6 +239,7 @@ impl CancellationRecoveryPreparation {
             cursor: self.identity.cursor,
             kind: RecoveryKind::Model { step: self.step, policy: self.policy },
             cancellation_requires_recovery: true,
+            verify_launch_tools: false,
             goal: self.identity.goal,
             launch: self.identity.launch,
         };
@@ -314,13 +318,15 @@ impl RecoveryPreparation {
         let Some(history) = self.execution.hydrate_history(cancellation)? else {
             return Ok(None);
         };
-        if let Some(launch) = &self.launch {
-            let current: Vec<ToolSchema> = serde_json::from_value(
-                self.execution.content.load(&launch.selection.tools_ref)?)?;
-            if current != self.execution.binding.tools
-                || launch.selection.tool_schema_generation != self.execution.binding.tool_schema_generation
-            {
-                return Err(RuntimeError::Conflict("execution tools differ from the current launch directory".into()));
+        if self.verify_launch_tools {
+            if let Some(launch) = &self.launch {
+                let current: Vec<ToolSchema> = serde_json::from_value(
+                    self.execution.content.load(&launch.selection.tools_ref)?)?;
+                if current != self.execution.binding.tools
+                    || launch.selection.tool_schema_generation != self.execution.binding.tool_schema_generation
+                {
+                    return Err(RuntimeError::Conflict("execution tools differ from the current launch directory".into()));
+                }
             }
         }
         let recovery = match &self.kind {
@@ -1186,6 +1192,7 @@ impl Catalog {
             execution,
             kind,
             cancellation_requires_recovery,
+            verify_launch_tools: true,
             goal: self.goal_binding(run_id)?,
             launch: self.launch_metadata(run_id)?,
         })
