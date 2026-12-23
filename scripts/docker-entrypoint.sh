@@ -26,6 +26,14 @@ SSH_PRIVATE_KEY_PATH="${SSH_DIR}/id_ed25519"
 SSH_PUBLIC_KEY_PATH="${SSH_PRIVATE_KEY_PATH}.pub"
 
 mkdir -p "${VARIN_DATA_DIR}" "${VARIN_WORKSPACE_ROOT}" "${SSH_DIR}"
+# Keep global skills, their install metadata and user loops on the data volume.
+# A separately mounted .agents directory belongs to the operator.
+if [ ! -e "${HOME}/.agents" ] && [ ! -L "${HOME}/.agents" ]; then
+  if ! mkdir -p "${VARIN_DATA_DIR}/.agents" || ! ln -s "${VARIN_DATA_DIR}/.agents" "${HOME}/.agents"; then
+    echo "[varin-entrypoint] warning: cannot persist ~/.agents on the data volume; mount ~/.agents separately" >&2
+  fi
+fi
+
 if ! chmod 700 "${SSH_DIR}" 2>/dev/null; then
   echo "[varin-entrypoint] warning: cannot chmod ${SSH_DIR}; continuing with existing permissions" >&2
 fi

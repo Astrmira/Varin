@@ -106,6 +106,10 @@ const parser = marked.use({
       // so nested HTML uses the same escaping boundary as the rest of a message.
       const label = autolink ? escapeRawMarkdownHtml(text) : this.parser.parseInline(tokens);
       const target = href ?? '';
+      const file = parseFileLink(target);
+      if (file?.deliveryOnly) {
+        return `<a data-md-file-href="${escapeAttr(target)}" class="external-link">${label}</a>`;
+      }
       if (isImageHref(target)) {
         const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
         return `<a href="${escapeAttr(target)}" data-md-image-href="${escapeAttr(target)}"${titleAttr}>${label}</a>`;
@@ -127,7 +131,7 @@ const parser = marked.use({
       const titleAttr = source ? ` title="${escapeAttr(source)}"` : '';
       // A drive-letter path can lose its href during HTML sanitization. The
       // data attribute carries the authored file name without granting URL navigation.
-      const fileAttr = parseFileLink(target) ? ` data-md-file-href="${escapeAttr(target)}"` : '';
+      const fileAttr = file ? ` data-md-file-href="${escapeAttr(target)}"` : '';
       return `<a href="${escapeAttr(target)}"${titleAttr}${fileAttr}${citation ? ' data-md-citation' : ''} class="external-link" target="_blank" rel="noopener noreferrer">${label}</a>`;
     },
   },

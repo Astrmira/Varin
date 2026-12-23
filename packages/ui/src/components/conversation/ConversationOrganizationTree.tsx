@@ -10,7 +10,7 @@ import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useOrganizationNavigation } from '@/hooks/useOrganizationNavigation';
 import { useConversationOrganizationEntry } from '@/hooks/useConversationOrganizationEntry';
 import { startThreadFromNavigation, openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
-import { projectOrganization, projectRecentConversations, organizationObjectKey, organizationContainerPath, nearestOrganizationProject, organizationDropAllowed, type OrganizationNode } from './organizationProjection';
+import { groupTaskRows, projectOrganization, projectRecentConversations, organizationObjectKey, organizationContainerPath, nearestOrganizationProject, organizationDropAllowed, type OrganizationNode, type TaskFolder } from './organizationProjection';
 import { useSidebarCatalog } from './sidebarCatalog';
 import { sortConversationSessionWorkspaceProjects } from './sessionPresentation';
 import { OrganizationRow } from './OrganizationRow';
@@ -150,28 +150,44 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
     };
     return sort(projected.filter(node => showRoot || query.trim() || node.container));
   }, [namedVisibleSnapshot, recent, query, archived, botId, flat, projects, sortOrder, showRoot, excludeBotConversations]);
-  const expandedRevision = React.useRef(0);
-  React.useEffect(() => {
-    if (!snapshot || !expansion || expansion.revision === expandedRevision.current) return;
-    expandedRevision.current = expansion.revision;
-    const knownKeys = [...snapshot.containers.map(c => organizationObjectKey({ kind: 'container', id: c.id })), ...snapshot.conversations.map(e => organizationObjectKey(e.conversation))];
-    setPreference({ expanded: Object.fromEntries(knownKeys.map(key => [key, expansion.expanded])) });
-  // Only an explicit expand/collapse command changes the loaded nodes' choices.
-  }, [expansion?.revision, snapshot]);
   const nodes = new Map<string, OrganizationNode>();
   const walk = (items: OrganizationNode[]) => { for (const node of items) { nodes.set(node.key, node); walk(node.children); } }; walk(roots);
   const focused = preference.focus ? nodes.get(organizationObjectKey({ kind: 'container', id: preference.focus })) : null;
   const shown = focused && !query.trim() ? focused.children : roots;
+  const rows = React.useMemo(() => {
+    if (query.trim() || preference.focus || (!recent && flat)) return shown;
+    const grouped = groupTaskRows(shown);
+    if (recent) return grouped;
+    const rank = (row: OrganizationNode | TaskFolder) => 'members' in row ? 1 : row.container ? 0 : 2;
+    return grouped.sort((a, b) => rank(a) - rank(b));
+  }, [shown, query, preference.focus, recent, flat]);
+  const folders = rows.filter((row): row is TaskFolder => 'members' in row);
+  const containsSelected = (node: OrganizationNode): boolean => node.object.id === selectedObject?.id || node.children.some(containsSelected);
+  const selectedFolder = selectedObject && folders.find(folder => folder.members.some(containsSelected))?.key;
+  React.useEffect(() => {
+    if (selectedFolder) setPreference({ expanded: { [selectedFolder]: true } });
+  }, [selectedFolder, selectedObject?.id, setPreference]);
+  const expandedRevision = React.useRef(0);
+  React.useEffect(() => {
+    if (!snapshot || !expansion || expansion.revision === expandedRevision.current) return;
+    expandedRevision.current = expansion.revision;
+    const knownKeys = [...folders.map(folder => folder.key), ...snapshot.containers.map(c => organizationObjectKey({ kind: 'container', id: c.id })), ...snapshot.conversations.map(e => organizationObjectKey(e.conversation))];
+    setPreference({ expanded: Object.fromEntries(knownKeys.map(key => [key, expansion.expanded])) });
+  // Only an explicit expand/collapse command changes the loaded nodes' choices.
+  }, [expansion?.revision, snapshot]);
   // Loading a replacement view is one transition, even if its first page arrives later.
   const listContentKey = JSON.stringify([state.host, viewPageKey, visibleSnapshot !== null]);
-  const listLayoutKey = JSON.stringify([listContentKey, [...nodes.values()].map(node => [node.key, node.children.length, !!preference.expanded[node.key]])]);
+  const listLayoutKey = JSON.stringify([listContentKey, folders.map(folder => [folder.key, !!preference.expanded[folder.key]]), [...nodes.values()].map(node => [node.key, node.children.length, !!preference.expanded[node.key]])]);
   useSelectionGlide(list, selectedObject ? organizationObjectKey(selectedObject) : null, listLayoutKey);
   useHoverPill(list);
   const openedContainers: string[] = [];
   const openedConversations: ConversationOrganizationRef[] = [];
   const collectOpened = (items: OrganizationNode[]) => { for (const node of items) if (query.trim() || preference.expanded[node.key]) { if (node.container) openedContainers.push(node.container.id); if (recent && node.conversation?.hasChildren) openedConversations.push(node.conversation.conversation); collectOpened(node.children); } };
-  if (recent) collectOpened(shown);
-  else if (!query.trim()) { if (preference.focus) openedContainers.push(preference.focus); collectOpened(shown); }
+  if (!recent && !query.trim() && preference.focus) openedContainers.push(preference.focus);
+  if (recent || !query.trim()) for (const row of rows) {
+    if (!('members' in row)) collectOpened([row]);
+    else if (preference.expanded[row.key]) collectOpened(row.members);
+  }
   const openedKey = JSON.stringify({ containers: openedContainers, conversations: openedConversations });
   React.useEffect(() => {
     const opened = JSON.parse(openedKey) as { containers: string[]; conversations: ConversationOrganizationRef[] };
@@ -334,13 +350,39 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
   }, [undo]);
   const searching = Boolean(query.trim());
   const showRowPath = recent || flat || searching;
+  const rowKeys = (expanded: boolean, toggle: () => void, open = toggle, select?: () => void) =>
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.target !== event.currentTarget) return;
+      if (event.key === 'Enter') open();
+      if ((event.key === 'ArrowRight' && !expanded) || (event.key === 'ArrowLeft' && expanded)) {
+        event.preventDefault(); toggle();
+      }
+      if (event.key === ' ' && (!select || event.ctrlKey || event.metaKey)) {
+        event.preventDefault(); (select ?? toggle)();
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const visible = [...(list.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])].filter(row => !row.closest('[inert]'));
+        visible[visible.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
+      }
+    };
+  const taskLabel = (folder: TaskFolder) => {
+    const { source } = folder;
+    if (source.kind === 'schedule') return source.name || t('organization.scheduledTasks');
+    const owner = state.bots?.find(bot => bot.id === source.botId)?.name;
+    return [owner, t('organization.delegatedTasks')].filter(Boolean).join(' · ');
+  };
+  const folderLabels = new Map(folders.flatMap(folder => {
+    const label = folder.source.kind === 'schedule' ? t('organization.scheduledTasks') : taskLabel(folder);
+    return folder.members.map(member => [member.key, label] as const);
+  }));
   const render = (node: OrganizationNode): React.ReactNode => {
     const entry = node.conversation, container = node.container;
     const project = container?.kind === 'project' && container.projectId ? projectById.get(container.projectId) : undefined;
     const title = name(node), expanded = searching || preference.expanded[node.key] === true;
     const thread = entry ? threadById.get(node.object.id) : undefined;
     const active = !!entry && selectedObject?.kind === entry.conversation.kind && selectedObject.id === entry.conversation.id;
-    const pathLabel = showRowPath && entry ? entry.path.map(id => namedContainers.get(id)?.name).filter(Boolean).join(' / ') || t('organization.uncategorized') : '';
+    const pathLabel = showRowPath && entry ? entry.path.map(id => namedContainers.get(id)?.name).filter(Boolean).join(' / ') || folderLabels.get(node.key) || t('organization.uncategorized') : '';
     const inheritedFrom = entry?.position.inheritedFrom;
     const originatingTitle = showRowPath && !recent && inheritedFrom ? allNodes.get(organizationObjectKey(inheritedFrom))?.conversation?.title ?? threadById.get(inheritedFrom.id)?.title : null;
     const toggle = () => { if (searching) return; setPreference({ expanded: { [node.key]: !expanded } }); };
@@ -412,7 +454,7 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
         <ContextMenu><ContextMenuTrigger asChild><div className={cn(stickyHeaders && container && 'sticky top-0 z-10 bg-sidebar/95 backdrop-blur-sm')}>
           <OrganizationRow id={node.key} title={title} icon={rowIcon} origin={entry && <ConversationOrigin origin={entry.origin} />} active={active} container={!!container} recent={recent} expanded={expanded} expandable={!!(node.children.length || container || entry?.hasChildren)} selected={selection.has(node.key)} selecting={selection.size > 0 || selectionMode}
             busy={busy} waiting={waiting} attention={attention} pinned={entry?.pinned} path={showRowPath && entry ? [pathLabel, originatingTitle].filter(Boolean).join(' · ') : undefined} time={recent && updated !== undefined ? formatSessionCompactDateLabel(updated) : undefined} summary={summaryByKey.get(node.key)} onOpen={open} onToggle={toggle} onSelect={() => selectNode(node)}
-            onKeyDown={event => { if (event.target !== event.currentTarget) return; if (event.key === 'Enter') open(); if (event.key === 'ArrowRight' && !expanded || event.key === 'ArrowLeft' && expanded) { event.preventDefault(); toggle(); } if (event.key === ' ' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); selectNode(node); } if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); const rows = [...(list.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])].filter(row => !row.closest('[inert]')); rows[rows.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)]?.focus(); } }}
+            onKeyDown={rowKeys(expanded, toggle, open, () => selectNode(node))}
             menu={menuItems(false)}
             actions={!recent && <>{handle}{container && <button type="button" className="organization-icon-button organization-row-new" aria-label={t('organization.newIn', { name: title })} onClick={() => newConversation(container.id)}><Icon name="add" className="size-3.5" /></button>}{project && <ProjectActionsButton projectRef={{ id: project.id, path: project.path, resourceOwner: project.source?.resourceOwner, source: project.source, versionedWorkspace: project.versionedWorkspace }} directory={project.path} allowMobile menuTrigger={<button type="button" className="organization-icon-button" aria-label={t('sessions.sidebar.project.actions.projectMenu')}><Icon name="play" className="size-3.5" /></button>} />}</>} />
         </div></ContextMenuTrigger><ContextMenuContent className="min-w-48">{menuItems(true)}</ContextMenuContent></ContextMenu>
@@ -453,15 +495,35 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
       }
     });
   };
-  const firstRootConversation = shown.findIndex(node => node.conversation);
-  const lastContainer = shown.reduce((last, node, index) => node.container ? index : last, -1);
+  const renderFolder = (folder: TaskFolder) => {
+    const { key, members, source } = folder;
+    const expanded = !!preference.expanded[key];
+    const toggle = () => setPreference({ expanded: { [key]: !expanded } });
+    const summaries = members.map(node => threadById.get(node.object.id));
+    const waiting = summaries.some(thread => thread?.branches.some(branch => isWaitingStatus(runStatus(branch.latest_run))));
+    const busy = summaries.some(thread => thread?.branches.some(branch => branch.active_run_id));
+    const unread = summaries.find(thread => thread?.unread);
+    const failed = summaries.some(thread => thread?.unread && thread.branches.some(branch => branch.latest_run?.state === 'failed'));
+    return <div key={key} data-flip-key={key} data-flip-arrive="">
+      <OrganizationRow id={key} title={taskLabel(folder)} container expanded={expanded} expandable selected={false} selecting={false}
+        icon={<Icon name={source.kind === 'schedule' ? 'calendar-schedule' : 'folder-open'} className="size-4" />}
+        origin={!state.pages[viewPageKey]?.snapshot?.nextCursor && <span className="shrink-0 typography-micro tabular-nums text-muted-foreground">{members.length}</span>}
+        busy={busy} waiting={waiting} attention={unread && !expanded ? { kind: failed ? 'error' : 'complete', updatedAt: unread.updated_at_ms } : undefined}
+        menu={null} onOpen={toggle} onToggle={toggle} onSelect={toggle}
+        onKeyDown={rowKeys(expanded, toggle)} />
+      <div className="organization-fold" style={{ gridTemplateRows: expanded ? '1fr' : '0fr', opacity: expanded ? 1 : 0 }} inert={!expanded}>
+        <div className="min-h-0 overflow-hidden"><div role="group" className="organization-children">{members.map(render)}</div></div>
+      </div>
+    </div>;
+  };
+  const firstRootConversation = rows.findIndex(node => 'conversation' in node && node.conversation);
   const listEnd = <div className="min-h-8 px-2 py-2 typography-micro text-muted-foreground">
     {shown.length || !visibleSnapshot ? '' : t(archived ? 'organization.emptyArchive' : 'organization.empty')}
     {drag && t('organization.dropEnd')}
   </div>;
   const tree = <div role="tree" aria-label={t('organization.directory')} className="organization-view" data-ready={visibleSnapshot !== null}>
-    {shown.map((node, index) => <React.Fragment key={node.key}>
-      {!recent && !searching && !preference.focus && index === firstRootConversation && index > lastContainer && <p className="mb-1 mt-3 px-1.5 typography-micro text-muted-foreground">{t('organization.uncategorized')}</p>}
+    {rows.map((node, index) => 'members' in node ? renderFolder(node) : <React.Fragment key={node.key}>
+      {!recent && !searching && !preference.focus && index === firstRootConversation && index > 0 && <p className="mb-1 mt-3 px-1.5 typography-micro text-muted-foreground">{t('organization.uncategorized')}</p>}
       {render(node)}
     </React.Fragment>)}
     {pageControls(viewQuery)}

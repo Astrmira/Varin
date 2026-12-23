@@ -3,6 +3,8 @@
 The Host adapter connects authenticated navigation requests to the Rust Catalog's conversation tree.
 Catalog owns containers and conversation placement; Host Settings owns project registrations.
 Bot sidebar groups have their own [Bot organization](../bots/DOCUMENTATION.md).
+For new work created by a schedule, the directory includes its definition ID and name.
+Running a schedule inside an existing conversation leaves its original grouping intact.
 
 ## Key files
 

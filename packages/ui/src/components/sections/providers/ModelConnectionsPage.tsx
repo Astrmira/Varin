@@ -141,7 +141,7 @@ function ModelConnectionsEditor({ host }: { host: number }) {
     const target = snapshot.channels.find(channel => channel.id === focus.channelId);
     if (target) {
       choose(target);
-      if (target.models.some(model => model.id === focus.modelId)) {
+      if (focus.modelId && target.models.some(model => model.id === focus.modelId)) {
         setModelDetail({ channelId: target.id, modelId: focus.modelId });
       }
     }
@@ -213,17 +213,21 @@ function ModelConnectionsEditor({ host }: { host: number }) {
     setActivity('save');
     setConnectionFailure(null);
     const ok = await enqueue(async current => {
+      const latest = current.channels.find(value => value.id === originalId);
+      // A refresh advances the shared revision even while this form still holds
+      // an older credential reference. Never rebind it to a newer connection.
+      if (step === null && (!latest || JSON.stringify(connectionDraft(latest)) !== baseDraft)) {
+        throw new Error(t('settings.models.connectionChanged'));
+      }
       if (secret && connection.authentication.kind === 'credential') {
         const { reference } = await api.storeCredential(secret);
         connection = { ...connection, authentication: { kind: 'credential', reference } };
-        if (currentAction()) { setDraft(connection); setSecret(''); }
       }
-      const latest = current.channels.find(value => value.id === originalId) ?? preview;
-      return api.save({ ...latest, ...connection, ...(entries && type ? { models: addModels([], entries, type) } : {}) }, current.revision);
+      return api.save({ ...(latest ?? preview), ...connection, ...(entries && type ? { models: addModels([], entries, type) } : {}) }, current.revision);
     });
     if (currentAction()) {
       setActivity(null);
-      if (ok) { setBaseDraft(JSON.stringify(connection)); setDraft(previous => previous === originalDraft ? connection : previous); setStep(null); setNewChannel(null); setSelectedId(originalId); setConnectionResult(null); }
+      if (ok) { setSecret(''); setBaseDraft(JSON.stringify(connection)); setDraft(previous => previous === originalDraft ? connection : previous); setStep(null); setNewChannel(null); setSelectedId(originalId); setConnectionResult(null); }
     }
     return ok;
   };

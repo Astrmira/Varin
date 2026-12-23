@@ -48,7 +48,7 @@ export function createConversationOrganizationHttpAPI(): ConversationOrganizatio
       if (signal.aborted) { resolve(); return; }
       const stop = getThreadObservationBus(createThreadsHttpAPI()).subscribe({ kinds: [
         'organization.changed', 'thread.created', 'thread.updated', 'thread.deleted',
-        'external.created', 'external.changed', 'external.child_accepted',
+        'calendar.definition_changed',
         'run.accepted', 'run.changed', 'run.cancel_requested', 'assistant.output', 'history.appended', 'permission.opened', 'question.opened',
       ] }, event => { if (!('stream' in event) || event.stream === 'resync') listener(event); });
       const finish = () => { stop(); changed(); signal.removeEventListener('abort', finish); resolve(); };

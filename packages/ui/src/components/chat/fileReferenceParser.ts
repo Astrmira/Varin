@@ -4,6 +4,7 @@ export const HISTORY_FILE_LINK = 'data-varin-history-file';
 
 export type ParsedFileReference = {
     path: string;
+    deliveryOnly?: boolean;
     line?: number;
     column?: number;
     endLine?: number;
@@ -162,6 +163,12 @@ export const parseFileReference = (value: string): ParsedFileReference | null =>
 
 /** File paths authored as Markdown destinations, distinct from web URLs. */
 export function parseFileLink(href: string): ParsedFileReference | null {
+    // These destinations can only identify an attachment already delivered in chat.
+    if (/^(?:file:\d+|attachment:[^\s?#]+)$/.test(href)) return { path: href, deliveryOnly: true };
+    if (/^sandbox:\/(?!\/)/.test(href)) {
+        try { return { path: decodeURIComponent(href.slice('sandbox:'.length)), deliveryOnly: true }; }
+        catch { return null; }
+    }
     if (href.startsWith('//') || href.startsWith('#') || href.includes('?')
         || (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href))) return null;
     const reference = parseFileReference(href);

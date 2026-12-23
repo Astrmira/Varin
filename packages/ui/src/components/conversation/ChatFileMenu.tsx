@@ -23,7 +23,7 @@ export function ChatFileMenu({ target, conversation }: { target: ChatFileTarget;
   const availableApps = useOpenInAppsStore(state => state.availableApps);
   const selectedAppId = useOpenInAppsStore(state => state.selectedAppId);
   const initialize = useOpenInAppsStore(state => state.initialize);
-  const local = target.desktopPath !== false && isDesktopShell() && isDesktopLocalOriginActive();
+  const local = !target.delivery && target.desktopPath !== false && isDesktopShell() && isDesktopLocalOriginActive();
   React.useEffect(() => { if (local) initialize(); }, [initialize, local]);
   const editors = availableApps.filter(app => !['finder', 'terminal', 'iterm2', 'ghostty'].includes(app.id));
   const preferred = editors.find(app => app.id === selectedAppId) ?? editors.find(app => app.id === 'vscode') ?? editors[0];
@@ -57,6 +57,13 @@ export function ChatFileMenu({ target, conversation }: { target: ChatFileTarget;
     await copy(result.content);
   };
   const inset = 'pl-8';
+  const delivery = target.delivery;
+  if (delivery) return <>
+    <ContextMenuItem onClick={() => run(target.open)}>{t('chat.context.openFile')}</ContextMenuItem>
+    <ContextMenuItem onClick={() => run(delivery.download)}>{t('chat.media.download')}</ContextMenuItem>
+    {target.quote && <ContextMenuItem onClick={() => run(target.quote!)}>{t('chat.context.quoteFile')}</ContextMenuItem>}
+    <ContextMenuItem onClick={() => run(() => copy(delivery.ref))}>{t('chat.attachments.copyRef')}</ContextMenuItem>
+  </>;
   return <>
     {(target.quote || conversation) && <ContextMenuItem className={inset} onClick={() => run(async () => {
       if (target.quote) { await target.quote(); return; }

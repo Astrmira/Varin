@@ -602,7 +602,7 @@ interface UIStore {
   // Settings IA (new shell)
   settingsPage: string;
   settingsCatalogSelection: string | null;
-  settingsModelFocus: { channelId: string; modelId: string } | null;
+  settingsModelFocus: { channelId: string; modelId?: string } | null;
   settingsHasOpenedOnce: boolean;
   settingsTransitionOrigin: RecentPointer | null;
   settingsProjectsSelectedId: string | null;
@@ -775,7 +775,7 @@ interface UIStore {
   applyTheme: () => void;
   setSidebarSection: (section: SidebarSection) => void;
   setSettingsPage: (slug: string, selection?: string) => void;
-  setSettingsModelFocus: (focus: { channelId: string; modelId: string } | null) => void;
+  setSettingsModelFocus: (focus: { channelId: string; modelId?: string } | null) => void;
   setSettingsProjectsSelectedId: (projectId: string | null) => void;
   setSettingsRemoteInstancesSelectedId: (instanceId: string | null) => void;
   setEventStreamStatus: (status: EventStreamStatus, hint?: string | null) => void;

@@ -47,6 +47,13 @@ docker compose -f docker-compose.yml -f docker-compose.toolbelt.yml up -d
 | `data/cloudflared` | `/home/varin/.cloudflared` | Managed-local Cloudflare config/credentials |
 | `workspaces` | `/home/varin/workspaces` | User projects |
 
+The application entrypoint links `~/.agents` to `$VARIN_DATA_DIR/.agents` unless
+you supply your own directory or mount. Global skills installed with `npx skills add -g`,
+their metadata and user loops survive container replacement. Before replacing an older
+container with skills in its writable layer, copy them out while the container still
+exists (`docker cp varin:/home/varin/.agents ./saved-agents`). Merge the contents into
+`data/varin/.agents` as UID 1000, keeping any existing files.
+
 Verify readiness (checks `status: "ok"`, expected `varinVersion` / `releaseId`, and `kernel.ready: true`):
 
 ```bash

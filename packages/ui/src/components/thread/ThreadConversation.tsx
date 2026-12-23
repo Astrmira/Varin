@@ -351,7 +351,10 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const branch = snapshot?.thread.branches.find(value => value.branch_id === identity.branchId);
   const run = snapshot?.activeRun ?? branch?.latest_run;
   const runFailure = snapshot?.runFailure?.runId === run?.id ? snapshot?.runFailure : null;
-  const samplingModel = threadConfigurationModel(snapshot?.modelSelection.active?.configuration ?? run?.configuration);
+  const modelConfiguration = snapshot?.modelSelection.active?.configuration ?? run?.configuration;
+  const samplingModel = threadConfigurationModel(modelConfiguration);
+  const rejectedModel = runFailure?.code === 'http_401' && !harness ? samplingModel : undefined;
+  const anonymousRequest = rejectedModel && (modelConfiguration as { allowAnonymous?: boolean }).allowAnonymous;
   const active = Boolean(branch?.active_run_id);
   const canSteerHarness = active && harnessCapabilities?.steering === true &&
     (run?.state === 'generating' || run?.state === 'waiting');
@@ -791,6 +794,13 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         }); }} />}
       {run?.state === 'failed' && <ChatRunFailureCard label={t('chat.workProcess.failed')}
         message={runFailure ? runFailureMessage(runFailure, t) : t('harness.threads.state.failed')}
+        hint={rejectedModel ? t(anonymousRequest ? 'chat.workProcess.anonymousRejected' : 'chat.workProcess.authRejected', { model: rejectedModel.modelId }) : undefined}
+        action={rejectedModel && !readOnly ? { label: t('chat.workProcess.checkConnection'), onClick() {
+          const ui = useUIStore.getState();
+          ui.setSettingsModelFocus({ channelId: rejectedModel.providerId });
+          ui.setSettingsPage('model-connections');
+          ui.setSettingsDialogOpen(true);
+        } } : undefined}
         detail={runFailure ? [runFailure.code, runFailure.toolName, runFailure.providerRequestId].filter(Boolean).join(' · ') : undefined}
         retry={!readOnly && !pending && launch?.startable && launch.requires_rebind && launch.preparation_failure ? () => void act(() => api.retryPreparation(run.id)) : undefined} />}
     {snapshot && !readOnly && <ThreadQuestions key={draftKey} scopeKey={draftKey} revealKey={questionReveal} revealOperationId={questionOperation} operations={snapshot.operations}

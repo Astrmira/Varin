@@ -238,7 +238,7 @@ export function useConversationOrganization<T>(active = true, selector?: (state:
         if (!valid()) return;
         if ('stream' in event) { if (event.stream === 'resync') void refresh(); return; }
         const pages = Object.values(useConversationOrganizationStore.getState().pages);
-        const metadata = ['organization.changed', 'thread.created', 'thread.updated', 'thread.deleted', 'external.created', 'external.changed', 'external.child_accepted'].includes(event.kind);
+        const metadata = ['organization.changed', 'thread.created', 'thread.updated', 'thread.deleted', 'calendar.definition_changed'].includes(event.kind);
         const activity = ['run.accepted', 'run.changed', 'run.cancel_requested', 'assistant.output', 'history.appended', 'permission.opened', 'question.opened'].includes(event.kind);
         if (metadata) void refresh(pages.length ? pages.map(page => page.query) : [rootQuery]);
         // Activity cannot change manual classification. Only already-loaded recent

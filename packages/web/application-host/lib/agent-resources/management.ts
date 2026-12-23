@@ -128,6 +128,10 @@ export function createResourceManagement(deps: ResourceManagementDependencies) {
       const candidates = new Map<string, ResourceCatalogCandidate>();
       const descriptors = new Map<string, NativeResourceDescriptor>();
       const writableRoots = new Map<string, string>();
+      const agentsRoot = deps.userAgentsDirectory ?? path.join(homedir(), '.agents');
+      const persistedAgents = path.join(dataRoot, '.agents');
+      const userRoots = [path.join(resourceDirectory(dataRoot), 'skills'), path.join(agentsRoot, 'skills')];
+      if (scope.userAgents?.displayRoot === persistedAgents) userRoots.push(path.join(persistedAgents, 'skills'));
       for (const candidate of result.candidates) {
         const id = resourceId(candidate.file.reference.canonicalId);
         if (candidates.has(id)) continue;
@@ -137,7 +141,7 @@ export function createResourceManagement(deps: ResourceManagementDependencies) {
         try { metadata = parseSkill(candidate.file.content, filePath).metadata; } catch { /* Invalid assets stay editable. */ }
         const sourceScope = nativeScope(candidate);
         const conventionalRoots = sourceScope === 'user'
-          ? [path.join(resourceDirectory(dataRoot), 'skills'), path.join(deps.userAgentsDirectory ?? path.join(homedir(), '.agents'), 'skills')]
+          ? userRoots
           : [path.join(resourceDirectory(dataRoot, projectRoot), 'skills'), path.join(projectRoot!, '.agents', 'skills')];
         const declaredPath = path.resolve(candidate.domain.displayRoot!, candidate.file.reference.path);
         // Configured external and package roots are read-only. Native convention roots are editable;

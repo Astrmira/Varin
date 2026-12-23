@@ -16,7 +16,7 @@ pub(crate) fn schema() -> ToolSchema {
         branch["properties"]["location"] = json!({"type":"string","minLength":1,"description":"Optional location returned by work_locations."});
     }
     ToolSchema { name: NAME.into(), version: "2".into(), requirements: None,
-        description: "Give the user a downloadable copy of a file in this chat. Pass the file ref from a read or write, or a path in the current workspace. The delivered version stays fixed.".into(),
+        description: "Give the user a downloadable copy of a file in this chat. Pass the file ref from a read or write, or a path in the current workspace. The delivered version stays fixed. To link it in your reply, use the returned attachment ref as the Markdown destination, e.g. [Download report](file:123).".into(),
         schema: selector, output_schema: None, metadata: None }
 }
 

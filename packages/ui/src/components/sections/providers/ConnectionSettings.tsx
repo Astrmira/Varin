@@ -28,6 +28,8 @@ interface Props {
 export function ConnectionSettings({ draft, type, busy, secret, authorization, edit, editConnection, validity, setSecret, cancelAuthorization, onSignIn, onSignOut, onAuthorizationReply, onAuthorizationCancel }: Props) {
   const { t } = useI18n();
   const { mobileLayout } = useSettingsShell();
+  const [replacing, setReplacing] = React.useState<string>();
+  const saved = draft.authentication.kind === 'credential' && draft.authentication.reference;
   const signInProviders = accountSignInProviders(type);
   const labels: Record<string, string> = { deployment: t('settings.models.parameter.deployment'), apiVersion: t('settings.models.parameter.apiVersion'), project: t('settings.models.parameter.project'), location: t('settings.models.parameter.location'), region: t('settings.models.parameter.region') };
   return <>
@@ -40,17 +42,25 @@ export function ConnectionSettings({ draft, type, busy, secret, authorization, e
           </Select></SettingsFieldRow>
           {draft.authentication.kind === 'credential' ? (
             <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.apiKey')}>
-              <Input
+              {saved && replacing !== saved && !secret ? <>
+                <span className="grow typography-meta text-muted-foreground">{t('settings.common.status.saved')}</span>
+                <Button type="button" size="sm" variant="outline" disabled={busy || authorization?.status === 'pending'}
+                  onClick={() => setReplacing(saved)}>{t('settings.models.replaceKey')}</Button>
+              </> : <Input
                 type="password"
                 aria-label={t('settings.models.apiKey')}
-                autoComplete="off"
+                autoComplete="new-password"
+                autoFocus={!!saved}
                 value={secret}
                 disabled={busy}
-                placeholder={draft.authentication.reference ? t('settings.models.credentialSaved') : ''}
+                placeholder={saved ? t('settings.models.credentialSaved') : ''}
                 className="grow basis-40"
                 onChange={event => setSecret(event.target.value)}
-              />
-              {draft.authentication.reference ? (
+              />}
+              {saved && (replacing === saved || secret) ? (
+                <Button type="button" size="sm" variant="ghost" disabled={busy}
+                  onClick={() => { setSecret(''); setReplacing(undefined); }}>{t('settings.common.actions.cancel')}</Button>
+              ) : saved ? (
                 <Button
                   type="button"
                   size="sm"

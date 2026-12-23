@@ -23,7 +23,8 @@ export interface ConversationOrganizationEntry {
   updatedAtMs?: number;
   /** Whether this tree scope has visible child tasks; children have their own page. */
   hasChildren?: boolean;
-  origin: { botId: string | null; conversation: ConversationOrganizationRef | null; directBotId: string | null };
+  origin: { botId: string | null; conversation: ConversationOrganizationRef | null; directBotId: string | null;
+    schedule?: { id: string; name: string } };
   path: string[];
 }
 export interface ConversationOrganizationQuery {
@@ -146,6 +147,10 @@ export function parseConversationOrganizationSnapshot(value: unknown): Conversat
     for (const field of ['revision', 'order']) number(position[field]);
     if (typeof position.explicit !== 'boolean') invalid(); if (position.inheritedFrom !== null) reference(position.inheritedFrom);
     const origin = record(c.origin); nullable(origin.botId); nullable(origin.directBotId); if (origin.conversation !== null) reference(origin.conversation);
+    if (origin.schedule !== undefined) {
+      const schedule = record(origin.schedule);
+      if (typeof schedule.id !== 'string' || typeof schedule.name !== 'string') invalid();
+    }
   }
   if (root.items !== undefined) {
     if (!Array.isArray(root.items)) invalid();

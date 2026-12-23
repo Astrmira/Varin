@@ -50,14 +50,33 @@ export function ThreadFileDrafts({ files = [], locked, onRemove, draftKey, onRef
   </div> : null;
 }
 
-function AttachmentCard({ attachment, data, api, identity, read, readPreview, draft, external, userImage }: { attachment: Attachment; data?: Blob; draft?: boolean; external?: ExternalQuote; userImage?: boolean } & Partial<Reader> & AttachmentReaders) {
+function saveAttachmentUrl(url: string, filename: string) {
+  const link = document.createElement('a'); link.href = url; link.download = filename;
+  link.hidden = true; document.body.append(link); link.click(); link.remove();
+}
+
+export async function downloadAttachment({ api, identity }: Reader, attachment: Attachment) {
+  const host = getRuntimeEndpointGeneration();
+  const blob = await api.attachments.read(identity, { ref: attachment.ref });
+  if (host !== getRuntimeEndpointGeneration()) return;
+  const url = URL.createObjectURL(blob);
+  try { saveAttachmentUrl(url, attachment.filename); }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 0); }
+}
+
+export function AttachmentPreview(props: Reader & { attachment: Attachment; onDismiss(): void }) {
+  return <AttachmentCard key={props.attachment.ref} {...props} />;
+}
+
+function AttachmentCard({ attachment, data, api, identity, read, readPreview, draft, external, userImage, onDismiss }: { attachment: Attachment; data?: Blob; draft?: boolean; external?: ExternalQuote; userImage?: boolean; onDismiss?(): void } & Partial<Reader> & AttachmentReaders) {
   const { t } = useI18n();
   const localId=React.useId();
   const host = getRuntimeEndpointGeneration();
   const image = attachment.mimeType.startsWith('image/');
   const pdf = attachment.mimeType === 'application/pdf';
   const text = attachment.mimeType.startsWith('text/') || ['application/json', 'application/xml'].includes(attachment.mimeType);
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(!!onDismiss);
+  const changeOpen = (next: boolean) => { setOpen(next); if (!next) onDismiss?.(); };
   const [url, setUrl] = React.useState<string>();
   const [imagePreview, setImagePreview] = React.useState<string>();
   const [preview, setPreview] = React.useState<string>();
@@ -109,9 +128,9 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
   const download = async () => {
     const blob = await load();
     if (!blob || !owner.current.url || host !== getRuntimeEndpointGeneration()) return;
-    const link = document.createElement('a'); link.href = owner.current.url; link.download = attachment.filename;
-    link.hidden = true; document.body.append(link); link.click(); link.remove();
+    saveAttachmentUrl(owner.current.url, attachment.filename);
   };
+  React.useEffect(() => { if (onDismiss) void load(); }, []);
   const previewReader = React.useRef<(signal: AbortSignal) => Promise<Blob | null | undefined>>(undefined);
   previewReader.current = async signal => {
     if (data) return data;
@@ -140,7 +159,7 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
   }, [data, host, image]);
   const photo = imagePreview ?? url;
   const imageViewer = open && url && image && <ConversationImageViewer src={url} identity={identity} sourceId={attachment.ref || localId}
-    sourceReference={identity ? captureReference().source : undefined} label={attachment.filename} onClose={() => setOpen(false)} />;
+    sourceReference={identity ? captureReference().source : undefined} label={attachment.filename} onClose={() => changeOpen(false)} />;
   if (image && userImage) return <div ref={node => { card.current = node; quoteTarget(node); }} data-chat-quote-object={hasTarget ? true : undefined}
     data-attachment-ref={attachment.ref} data-chat-image data-chat-user-image data-chat-image-filename={attachment.filename} className="chat-user-image work-image">
     <button type="button" data-chat-image-open className="chat-user-image-preview" disabled={busy}
@@ -152,6 +171,19 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
     {error && <span role="alert" className="sr-only">{error}</span>}
     {imageViewer}
   </div>;
+  const dialog = imageViewer || <Dialog open={open} onOpenChange={changeOpen}><DialogContent className="max-w-[90vw]" aria-describedby={undefined}><DialogTitle className="break-words">{attachment.filename}</DialogTitle>
+    {url && image ? <img src={url} alt={attachment.filename} className="max-h-[70vh] max-w-full object-contain" />
+      : url && pdf ? <iframe sandbox="" src={url} title={attachment.filename} className="h-[65vh] w-full" />
+        : preview !== undefined ? <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap break-words text-sm">{preview}</pre>
+          : busy ? <p role="status">{t('chat.media.loading')}</p> : !error ? <p>{t('chat.attachments.noPreview')}</p> : null}
+    {error && <p role="alert">{error}</p>}
+    <div className="flex gap-3 typography-meta">
+      {!draft && <WorkButton aria-label={`${t('chat.media.download')}: ${attachment.filename}`} disabled={busy} onClick={() => void download()}>{t('chat.media.download')}</WorkButton>}
+      {/* Do not open executable/HTML bytes under the application's Blob origin. */}
+      {url && (image && attachment.mimeType !== 'image/svg+xml' || pdf) && <a href={url} target="_blank" rel="noopener noreferrer">{t('chat.attachments.open')}</a>}
+    </div>
+  </DialogContent></Dialog>;
+  if (onDismiss) return dialog;
   return <div ref={node => { card.current = node; quoteTarget(node); }} data-chat-quote-object={hasTarget ? true : undefined} role="group" aria-label={attachment.filename} aria-busy={busy}
     className={draft ? 'min-w-0 max-w-full typography-meta' : 'work-file-tile typography-meta'} data-attachment-ref={attachment.ref || undefined}>
     <button type="button" title={attachment.filename} aria-label={t('chat.attachments.preview', { name: attachment.filename })}
@@ -167,17 +199,6 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
     </div>}
     {busy && <p role="status">{t('chat.media.loading')}</p>}
     {error && <p role="alert" className="break-words text-destructive">{error}</p>}
-    {imageViewer || <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-w-[90vw]" aria-describedby={undefined}><DialogTitle className="break-words">{attachment.filename}</DialogTitle>
-      {url && image ? <img src={url} alt={attachment.filename} className="max-h-[70vh] max-w-full object-contain" />
-        : url && pdf ? <iframe sandbox="" src={url} title={attachment.filename} className="h-[65vh] w-full" />
-          : preview !== undefined ? <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap break-words text-sm">{preview}</pre>
-            : !busy && !error ? <p>{t('chat.attachments.noPreview')}</p> : null}
-      {error && <p role="alert">{error}</p>}
-      <div className="flex gap-3 typography-meta">
-        {!draft && <WorkButton aria-label={`${t('chat.media.download')}: ${attachment.filename}`} disabled={busy} onClick={() => void download()}>{t('chat.media.download')}</WorkButton>}
-        {/* Do not open executable/HTML bytes under the application's Blob origin. */}
-        {url && (image && attachment.mimeType !== 'image/svg+xml' || pdf) && <a href={url} target="_blank" rel="noopener noreferrer">{t('chat.attachments.open')}</a>}
-      </div>
-    </DialogContent></Dialog>}
+    {dialog}
   </div>;
 }

@@ -61,6 +61,13 @@ pub struct Origin {
     pub bot_id: Option<String>,
     pub conversation: Option<ConversationRef>,
     pub direct_bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<ScheduleOrigin>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ScheduleOrigin {
+    pub id: String,
+    pub name: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1225,6 +1232,20 @@ fn direct_bot(db: &Connection, r: &ConversationRef) -> Result<Option<String>> {
             .optional()?),
     }
 }
+// Only a schedule that created a Thread owns its grouping. Later scheduled inputs
+// into an existing conversation do not change that conversation's origin.
+fn schedule_origins(db: &Connection, principal: Option<&str>, thread: Option<&str>) -> Result<BTreeMap<String, ScheduleOrigin>> {
+    let mut statement = db.prepare_cached(
+        "SELECT o.thread_id, d.id, json_extract(d.body,'$.view.name')
+         FROM calendar_occurrences o JOIN calendar_definitions d ON d.id=o.definition_id
+         JOIN threads t ON t.id=o.thread_id
+         WHERE (t.principal_id IS NULL OR t.principal_id IS ?1) AND t.deleted_at_ms IS NULL
+           AND (?2 IS NULL OR o.thread_id=?2) AND json_extract(o.body,'$.target.kind')='new_work'")?;
+    let rows = statement.query_map(params![principal, thread], |row| Ok((
+        row.get(0)?, ScheduleOrigin { id: row.get(1)?, name: row.get(2)? },
+    )))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
 fn origin(db: &Connection, principal: Option<&str>, r: &ConversationRef) -> Result<Origin> {
     let direct = direct_bot(db, r)?;
     let first = original_parent(db, r)?;
@@ -1249,6 +1270,9 @@ fn origin(db: &Connection, principal: Option<&str>, r: &ConversationRef) -> Resu
         bot_id: bot,
         conversation: first,
         direct_bot_id: direct,
+        schedule: if identity::kind(db, r.id())? == identity::ThreadKind::Calendar {
+            schedule_origins(db, principal, Some(r.id()))?.remove(r.id())
+        } else { None },
     })
 }
 pub(super) fn conversation(
@@ -1292,6 +1316,7 @@ struct DirectoryMetadata {
     owners: BTreeSet<String>,
     parents: BTreeMap<ConversationRef, ConversationRef>,
     bots: BTreeMap<String, String>,
+    schedules: BTreeMap<String, ScheduleOrigin>,
     positions: BTreeMap<ConversationRef, Position>,
     effective: BTreeMap<ConversationRef, (Option<String>, u64)>,
     origin_bots: BTreeMap<ConversationRef, Option<String>>,
@@ -1357,6 +1382,7 @@ impl DirectoryMetadata {
             owners,
             parents,
             bots,
+            schedules: schedule_origins(db, principal, None)?,
             positions: rows,
             effective: BTreeMap::new(),
             origin_bots: BTreeMap::new(),
@@ -1454,6 +1480,7 @@ impl DirectoryMetadata {
             bot_id: self.ancestor_bot(&r)?,
             conversation: self.parents.get(&r).cloned(),
             direct_bot_id: self.bots.get(r.id()).cloned(),
+            schedule: self.schedules.remove(r.id()),
         };
         Ok(ConversationEntry {
             conversation: r,

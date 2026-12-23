@@ -1,8 +1,21 @@
 import React from 'react';
+import type { Attachment } from '@varin/protocol';
 import type { ChatSessionEntry, ChatToolCall, ChatToolExecutionState } from './types';
 import { invocationData, invocationGateway, invocationOperationId, presentInvocation, toolRecord, toolText } from './toolInvocation';
 
-export interface ToolTargets { processes: Map<string, string>; children: Map<string, string>; threads: Map<string, string>; files?: Map<string, string> }
+export interface ToolTargets {
+  processes: Map<string, string>; children: Map<string, string>; threads: Map<string, string>; files: Map<string, string>;
+  deliveries: Map<string, Attachment | null>;
+}
+export function deliveredFile(targets: ToolTargets | null, run: string | null | undefined, path: string, deliveryOnly?: boolean) {
+  const files = targets?.deliveries;
+  if (!files?.size) return;
+  if (files.has(path)) return files.get(path);
+  if (!run) return;
+  const key = JSON.stringify([run, path]);
+  if (files.has(key)) return files.get(key);
+  if (deliveryOnly && path.startsWith('/')) return files.get(JSON.stringify([run, path.split('/').pop()]));
+}
 export const ToolTargetContext = React.createContext<ToolTargets | null>(null);
 export const useToolTargets = () => React.useContext(ToolTargetContext);
 export const processCommand = (args: Record<string, unknown>) => [toolText(args.command),
@@ -11,12 +24,27 @@ export const processCommand = (args: Record<string, unknown>) => [toolText(args.
 /** Resolve human-readable targets from already loaded calls. No extra history reads or global cache. */
 export function collectToolTargets(entries: readonly ChatSessionEntry[], executions: Record<string, ChatToolExecutionState>): ToolTargets {
   const files = new Map<string, string>();
-  const targets: ToolTargets = { processes: new Map(), children: new Map(), threads: new Map(), files };
+  const deliveries = new Map<string, Attachment | null>();
+  const targets: ToolTargets = { processes: new Map(), children: new Map(), threads: new Map(), files, deliveries };
   const receipts = new Map(entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult'
-    ? [[entry.message.toolCallId, entry.message.details] as const] : []));
+    ? [[entry.message.toolCallId, { message: entry.message, runId: entry.runId }] as const] : []));
   const add = (original: ChatToolCall, execution?: ChatToolExecutionState) => {
     const call = presentInvocation(original), args = toolRecord(call.arguments);
-    const receipt = receipts.get(call.id) ?? execution?.result;
+    const result = receipts.get(call.id);
+    const receipt = result?.message.details ?? execution?.result;
+    if (call.name === 'deliver_file' && result && !result.message.isError) {
+      for (const file of result.message.attachments ?? []) {
+        deliveries.set(file.ref, file);
+        if (file.modelRef) deliveries.set(file.modelRef, file);
+        if (!result.runId) continue;
+        for (const alias of [file.filename, args.path, args.ref]) {
+          if (typeof alias !== 'string' || !alias) continue;
+          const key = JSON.stringify([result.runId, alias]);
+          const previous = deliveries.get(key);
+          deliveries.set(key, previous === undefined || previous?.ref === file.ref ? file : null);
+        }
+      }
+    }
     const data = toolRecord(invocationData(receipt, call));
     if (['file_read', 'file_write', 'file_edit'].includes(call.name) && typeof data.ref === 'string' && typeof data.path === 'string') files.set(data.ref, data.path);
     const id = invocationGateway(receipt, call)?.operationId ?? invocationOperationId(call, execution);

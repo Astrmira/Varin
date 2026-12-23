@@ -740,6 +740,8 @@ export const settingsDict = {
   "settings.models.federation.workspaceId": "工作区 ID（可选）",
   "settings.models.apiKey": "API 密钥",
   "settings.models.credentialSaved": "已保存；填写新值以更换",
+  "settings.models.replaceKey": "更换密钥",
+  "settings.models.connectionChanged": "这条连接已在其他地方更改。请取消当前编辑，重新打开连接后再保存。",
   "settings.models.environment": "变量名称",
   "settings.models.credentialFile": "凭据文件（可选）",
   "settings.models.profile": "AWS profile（可选）",

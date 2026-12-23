@@ -740,6 +740,8 @@ export const settingsDict = {
   "settings.models.federation.workspaceId": "Workspace ID (optional)",
   "settings.models.apiKey": "API key",
   "settings.models.credentialSaved": "Saved; enter a value to replace",
+  "settings.models.replaceKey": "Replace key",
+  "settings.models.connectionChanged": "This connection changed elsewhere. Discard your draft and reopen the connection before saving.",
   "settings.models.environment": "Variable name",
   "settings.models.credentialFile": "Credential file (optional)",
   "settings.models.profile": "AWS profile (optional)",

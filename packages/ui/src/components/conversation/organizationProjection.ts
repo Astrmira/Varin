@@ -6,6 +6,37 @@ export type OrganizationNode = {
   container?: ConversationOrganizationContainer; conversation?: ConversationOrganizationEntry;
   children: OrganizationNode[];
 };
+
+/** These folders only organize otherwise loose rows. Keep real parents, pins and manual moves intact. */
+export type TaskFolder = {
+  key: string;
+  source: { kind: 'schedule'; name: string } | { kind: 'dispatch'; botId: string | null };
+  members: OrganizationNode[];
+};
+export function groupTaskRows(roots: OrganizationNode[]): (OrganizationNode | TaskFolder)[] {
+  const rows: (OrganizationNode | TaskFolder)[] = [];
+  const folders = new Map<string, TaskFolder>();
+  for (const node of roots) {
+    const entry = node.conversation;
+    const { schedule, conversation, botId } = entry?.origin ?? {};
+    // Catalog initialization and direct Bot dispatch both write an explicit
+    // root position at revision 1. A later move back to root takes precedence.
+    const initial = entry?.position.revision === 1 && (schedule || botId);
+    if (!entry || entry.pinned || (entry.position.explicit && !initial) || node.parentId || (!schedule && !conversation)) {
+      rows.push(node);
+      continue;
+    }
+    const key = schedule ? JSON.stringify(['schedule', schedule.id]) : JSON.stringify(['dispatch', botId]);
+    let folder = folders.get(key);
+    if (!folder) {
+      folder = { key, source: schedule ? { kind: 'schedule', name: schedule.name } : { kind: 'dispatch', botId: botId ?? null }, members: [] };
+      rows.push(folder);
+      folders.set(key, folder);
+    }
+    folder.members.push(node);
+  }
+  return rows;
+}
 /** Recent task ancestry follows dispatch, independently of explicit category moves. */
 export function projectRecentConversations(snapshot: ConversationOrganizationSnapshot, options: { archived?: boolean; botId?: string; excludeBotConversations?: boolean } = {}): OrganizationNode[] {
   const nodes = new Map<string, OrganizationNode>();

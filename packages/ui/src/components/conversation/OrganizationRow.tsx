@@ -51,7 +51,7 @@ export function OrganizationRow({ id, title, icon, origin, active, container, ex
       {recent && time && <span className="organization-row-time typography-micro text-muted-foreground">{time}</span>}
       <div className="organization-row-actions">
         {actions && <div className="organization-row-shortcuts">{actions}</div>}
-        <DropdownMenu modal={false}>
+        {menu && <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <button type="button" aria-label={t('organization.actions', { name: title })} className="organization-row-more">
               <span><Icon name="more" className="size-4" /></span>
@@ -60,7 +60,7 @@ export function OrganizationRow({ id, title, icon, origin, active, container, ex
           <DropdownMenuContent align="end" sideOffset={2} collisionBoundary={menuBoundary} className="organization-row-menu min-w-40 overflow-y-auto">
             {menu}
           </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
       </div>
     </div>
   </div>;

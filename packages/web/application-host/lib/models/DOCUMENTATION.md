@@ -45,6 +45,8 @@ child. [Delegation catalog](delegation-catalog.ts)
 
 Connections can use saved credentials, environment values, OAuth/device flows or supported cloud
 credential chains. The Host owns credentials and supplies them to the selected provider at dispatch.
+Replacing a saved key is explicit. A connection draft cannot overwrite a newer connection when
+the model list refreshes. On HTTP 401 the failure card opens the affected connection in Settings.
 Project trust controls access to project configuration. [Provider authentication](../../../../../kernel/crates/varin-runtime/src/providers/AUTH.md)
 
 ## Extension protocol and authentication contributions

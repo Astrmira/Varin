@@ -1,4 +1,8 @@
 import React from 'react';
+import type { Attachment } from '@varin/protocol';
+import { AttachmentPreview, downloadAttachment } from './ThreadAttachments';
+import { addChatObjectReference, captureAttachmentReference } from '@/components/conversation/chatQuoteObjects';
+import { deliveredFile, useToolTargets } from '@/components/conversation/toolTargetContext';
 import { getRuntimeEndpointGeneration, getRuntimeKey, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { parseFileLink, type ParsedFileReference } from '@/components/chat/fileReferenceParser';
@@ -20,9 +24,18 @@ export function ThreadFileMarkdown({ history, onFileOpened, ...props }: Markdown
   const mobile = useMobilePages();
   const request = React.useRef<AbortController | null>(null);
   const [failure, setFailure] = React.useState<string>();
+  const [previewFile, setPreviewFile] = React.useState<Attachment>();
+  const targets = useToolTargets();
+  const conversation = useTimelinePresentation();
   const resolveFileTarget = history?.fileTarget;
   const itemId = history?.itemId;
   const identity = history?.identity;
+  const delivery = (file: ParsedFileReference) => {
+    if (!targets?.deliveries.size || !conversation || !identity || file.line ||
+      identity.threadId !== conversation.identity.threadId || identity.branchId !== conversation.identity.branchId) return;
+    const run = conversation.snapshot?.history.find(item => item.id === itemId)?.run_id;
+    return deliveredFile(targets, run, file.path, file.deliveryOnly);
+  };
   const threadId = identity?.threadId, branchId = identity?.branchId, runtime = identity?.runtime;
   React.useLayoutEffect(() => () => request.current?.abort(), [resolveFileTarget, itemId, threadId, branchId, runtime, props.isStreaming]);
 
@@ -37,6 +50,9 @@ export function ThreadFileMarkdown({ history, onFileOpened, ...props }: Markdown
     if (!resolveFileTarget || !identity || !itemId) return;
     setFailure(undefined);
     request.current?.abort();
+    const attachment = delivery(file);
+    if (attachment) { setPreviewFile(attachment); return; }
+    if (file.deliveryOnly) { setFailure(t('chat.files.deliveryUnavailable')); return; }
     const controller = new AbortController();
     request.current = controller;
     const generation = getRuntimeEndpointGeneration();
@@ -64,6 +80,15 @@ export function ThreadFileMarkdown({ history, onFileOpened, ...props }: Markdown
   const fileOwner = useChatFileTarget(hasHistoryLinks ? (href): ChatFileTarget | null => {
     const file = parseFileLink(href);
     if (!file) return null;
+    const attachment = delivery(file);
+    if (attachment && conversation && identity) return {
+      path: attachment.filename,
+      runtimeKey: getRuntimeKey(),
+      open: () => setPreviewFile(attachment),
+      delivery: { ref: attachment.ref, download: () => downloadAttachment(conversation, attachment) },
+      quote: () => addChatObjectReference(identity, captureAttachmentReference(identity, attachment, itemId), conversation.api),
+    };
+    if (file.deliveryOnly) return null;
     return {
       path: file.path,
       runtimeKey: getRuntimeKey(),
@@ -80,6 +105,7 @@ export function ThreadFileMarkdown({ history, onFileOpened, ...props }: Markdown
   const markdown = <MarkdownRenderer {...props} openFileLink={hasHistoryLinks ? openFileLink : props.openFileLink} />;
   return <>
     {hasHistoryLinks ? <div ref={fileOwner} data-chat-history-file-owner className="contents">{markdown}</div> : markdown}
+    {previewFile && conversation && <AttachmentPreview attachment={previewFile} api={conversation.api} identity={conversation.identity} onDismiss={() => setPreviewFile(undefined)} />}
     {failure && <p role="alert" className="mt-2 typography-meta text-destructive">{failure}</p>}
   </>;
 }
@@ -90,6 +116,6 @@ export function AssistantFileMarkdown({ itemId, ...props }: MarkdownProps & { it
   const preview = React.useContext(ConversationPreviewContext);
   const history = !preview && conversation?.api?.fileTarget ? { fileTarget: conversation.api.fileTarget, identity: conversation.identity, itemId } : undefined;
   return <ThreadFileMarkdown {...props} {...(history ? { history } : {})}
-    openFileLink={!preview && !history && timeline && !props.isStreaming ? file => void timeline.openFile(itemId, file.path, file.line) : undefined}
+    openFileLink={!preview && !history && timeline && !props.isStreaming ? file => { if (!file.deliveryOnly) void timeline.openFile(itemId, file.path, file.line); } : undefined}
     enableFileReferences={!preview} />;
 }

@@ -10,9 +10,15 @@ rows expand beneath the initial files while the timeline keeps the summary in pl
 show the dispatcher's avatar and each assigned Agent's avatar. Questions, permissions, deliveries,
 reminders and interactive works remain available as cards.
 
+Recent and classified views fold loose scheduled conversations by schedule and delegated work
+by the originating Bot when its parent is outside the list. These are navigation groups.
+Pins and manual folder assignments stay visible, and search shows the matching conversations.
+
 The context menu provides actions for the selected text, message, link, image or attachment. Quotes
 retain their source conversation and item. Historical file links use the same file target for opening and
 context actions. The desktop can reveal a file on the local Host in the system file manager.
+Links to delivered files open the fixed attachment and offer download and quote actions.
+Filename matches are limited to unambiguous deliveries from the same Run.
 External session copies use a checkpoint when supported
 by the Agent. Hover, focus and touch provide access to actions. Motion respects the user's preference.
 
