@@ -46,7 +46,7 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
   const active = React.useRef(original?.id); active.current = original?.id ?? receipt?.id;
   const busy = React.useRef(false), mounted = React.useRef(true);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const permission = receipt && (!original || receipt.id === original.id) ? receipt.permission : original;
+  const permission = receipt && original && receipt.id === original.id ? receipt.permission : original;
   const call = record(permission?.call), scope = record(permission?.scope), persistent = record(scope?.persistent);
   const saved = savedDelivery(operation);
   if (saved) return <WorkCard icon="check" title={t('thread.delivery.saved')} id={workCardId(operation.id)}>
