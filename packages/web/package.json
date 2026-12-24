@@ -114,7 +114,7 @@
     "turndown": "7.2.5",
     "undici": "8.14.0",
     "web-push": "^4.0.0",
-    "web-tree-sitter": "0.27.2",
+    "web-tree-sitter": "0.27.3",
     "werift": "0.29.3",
     "ws": "^8.23.1",
     "yaml": "^2.9.1",
