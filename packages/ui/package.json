@@ -46,7 +46,7 @@
     "@pierre/diffs": "1.7.2",
     "@remixicon/react": "^4.7.0",
     "@replit/codemirror-vim": "^6.4.0",
-    "@simplewebauthn/browser": "14.0.0",
+    "@simplewebauthn/browser": "14.2.0",
     "@tanstack/react-virtual": "3.14.32",
     "@varin/application-client": "workspace:*",
     "@varin/extension-builtins": "workspace:*",
