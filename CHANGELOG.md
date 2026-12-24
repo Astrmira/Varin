@@ -3,6 +3,50 @@
 All notable changes to Varin are recorded here. The project is pre-1.0; the
 private runtime protocol and product surfaces still move together.
 
+## 0.9.66 - 2026-12-24
+
+### English
+
+#### Conversations and files
+
+- In Recent and Categories, conversations created by the same schedule now fold into one group. When the parent chat is outside the list, loose tasks delegated by a Bot are grouped under that Bot. Pins and manual folder assignments are preserved.
+- Open a delivered file from a link in the reply to preview the exact copy shared in chat. Right-click or long-press the link to download, quote or copy its attachment reference.
+- The return-to-latest button stays hidden while the end of the conversation is visible.
+
+#### Model connections and recovery
+
+- Choose **Replace key** to change a saved API key. An older settings draft can no longer overwrite a connection updated elsewhere. An HTTP 401 error now links to the affected model connection.
+- Fixed cancellation getting stuck after the available tools changed. Resolved permission requests now disappear when the operation recovers.
+
+#### Docker upgrade
+
+Global skills and user loops under `~/.agents` now persist on the Varin data volume unless you mount that directory separately. **Before recreating an older container**, [back up its existing skills and merge them into the data volume](https://github.com/Astrmira/Varin/blob/v0.9.66/docs/ops/cloud-deployment.md#docker-compose).
+
+Thanks to @xgzhang83 for #524, #525 and #526, and @liangxyz for reporting #503.
+
+[Changes since 0.9.65](https://github.com/Astrmira/Varin/compare/v0.9.65...v0.9.66)
+
+### 中文
+
+#### 会话与文件
+
+- 在「最近」和「分类」中，同一定时任务创建的会话可以折叠到一组。父会话不在列表里时，未分类的 Bot 派发任务会按来源 Bot 归组。已有的置顶和手动分类保持不变。
+- 点击回复正文中的交付文件链接，即可预览当时交付的那份文件。右键或长按链接，可以下载、引用文件或复制附件引用。
+- 当屏幕上已经能看到最后一条消息时，不再显示「滚动到底部」按钮。
+
+#### 模型连接与任务恢复
+
+- 更换已保存的 API 密钥时，先点「更换密钥」。其他页面更新过连接后，旧页面的草稿不会再把原来的凭据写回去。遇到 HTTP 401 时，可以从报错卡片直接打开对应的模型连接。
+- 修复了可用工具变化后，取消任务可能卡住的问题。操作恢复后，已处理的权限请求也会及时从会话中消失。
+
+#### Docker 升级提醒
+
+`~/.agents` 下的全局技能和用户定时任务现在随 Varin 数据卷保留。已单独挂载该目录的部署继续使用原挂载。**首次重建旧版容器前**，请先[备份旧容器里的技能并合入数据卷](https://github.com/Astrmira/Varin/blob/v0.9.66/docs/ops/cloud-deployment.md#docker-compose)。
+
+感谢 @xgzhang83 贡献 #524、#525 和 #526，感谢 @liangxyz 在 #503 中提供反馈。
+
+[查看 0.9.65 以来的改动](https://github.com/Astrmira/Varin/compare/v0.9.65...v0.9.66)
+
 ## 0.9.65 - 2026-12-12
 
 ### English
