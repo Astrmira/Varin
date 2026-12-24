@@ -94,7 +94,7 @@
     "google-auth-library": "^11.3.4",
     "http-proxy-middleware": "^4.2.2",
     "ignore": "7.0.17",
-    "jose": "^6.2.19",
+    "jose": "^6.3.1",
     "jsonc-parser": "^3.3.1",
     "linkedom": "0.18.15",
     "luxon": "^3.5.0",
